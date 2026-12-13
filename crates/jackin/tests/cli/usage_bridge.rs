@@ -177,6 +177,7 @@ fn target_result(account_id: Uuid, status: BridgeTargetStatus) -> BridgeTargetRe
         account_id,
         status,
         code: None,
+        retry_after_seconds: None,
     }
 }
 
@@ -185,6 +186,7 @@ fn failed_target(account_id: Uuid, code: BridgeFailureCode) -> BridgeTargetResul
         account_id,
         status: BridgeTargetStatus::Error,
         code: Some(code),
+        retry_after_seconds: None,
     }
 }
 
@@ -1035,5 +1037,138 @@ async fn active_refresh_reports_every_selected_account_when_bridge_omits_targets
     assert_eq!(reported.len(), 2);
     assert_eq!(outcome(&report, ids[0])?, &json!({"state": "ok"}));
     assert_eq!(outcome(&report, ids[1])?["state"], "failed");
+    chrome.finish().await
+}
+
+impl BridgeFixture {
+    async fn refresh_args(
+        &self,
+        config: &Path,
+        extra: &[&str],
+    ) -> Result<(Output, Value), Failure> {
+        let mut command = Command::new("/usr/bin/env");
+        command
+            .arg(env!("CARGO_BIN_EXE_jackin"))
+            .args(["usage", "refresh"])
+            .args(extra)
+            .arg("--json")
+            .env_clear()
+            .env("HOME", self.root.path())
+            .env("XDG_CONFIG_HOME", config)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(runtime) = &self.runtime {
+            command.env("XDG_RUNTIME_DIR", runtime);
+        }
+        let output = command.output().await?;
+        let report = serde_json::from_slice(&output.stdout).map_err(|error| {
+            format!(
+                "invalid refresh output ({error}): {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })?;
+        Ok((output, report))
+    }
+}
+
+#[tokio::test]
+async fn browser_capture_honors_retry_after_holds_and_clears_stale_timeout_on_sign_in_required()
+-> TestResult {
+    let fixture = BridgeFixture::new()?;
+    let database = fixture.database();
+    let ids = add_accounts(
+        &database,
+        &[
+            (UsageProvider::OpenAiPlatform, "org-alpha"),
+            (UsageProvider::OpenAiPlatform, "org-beta"),
+        ],
+    )?;
+    let mut chrome = fixture.connect(&database).await?;
+
+    let extension = async {
+        let (request_id, _) = refresh_request(&mut chrome).await?;
+        refresh_done(
+            &mut chrome,
+            &request_id,
+            &[
+                BridgeTargetResult {
+                    account_id: ids[0],
+                    status: BridgeTargetStatus::Error,
+                    code: Some(BridgeFailureCode::RateLimited),
+                    retry_after_seconds: Some(180),
+                },
+                failed_target(ids[1], BridgeFailureCode::Timeout),
+            ],
+        )
+        .await
+    };
+    let ((output, _report), ()) = tokio::try_join!(fixture.refresh(&fixture.config), extension)?;
+    assert!(!output.status.success());
+
+    let db = registry(&database)?;
+    let first_rate_limit = db.failure(ids[0])?.ok_or("missing rate limit failure")?;
+    assert_eq!(first_rate_limit.kind, FailureKind::RateLimited);
+    assert_eq!(first_rate_limit.failures, 1);
+    let first_failed_at = first_rate_limit.failed_at.ok_or("missing failed_at")?;
+    assert_eq!(first_rate_limit.retry_at, first_failed_at + 180);
+    let first_timeout = db.failure(ids[1])?.ok_or("missing timeout failure")?;
+    assert_eq!(first_timeout.kind, FailureKind::Timeout);
+    drop(db);
+
+    let (sched_output, sched_report) = fixture
+        .refresh_args(&fixture.config, &["--scheduled"])
+        .await?;
+    assert_success(&sched_output);
+    assert_eq!(
+        outcome(&sched_report, ids[0])?,
+        &json!({"state": "skipped", "reason": "rate_limit_hold", "retry_at": first_rate_limit.retry_at})
+    );
+    assert_eq!(
+        outcome(&sched_report, ids[1])?,
+        &json!({"state": "skipped", "reason": "rate_limit_hold", "retry_at": first_timeout.retry_at})
+    );
+
+    let second_extension = async {
+        let (request_id, targets) = refresh_request(&mut chrome).await?;
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].account_id, ids[1]);
+        refresh_done(
+            &mut chrome,
+            &request_id,
+            &[target_result(ids[1], BridgeTargetStatus::NotSignedIn)],
+        )
+        .await
+    };
+    let ((manual_output, manual_report), ()) =
+        tokio::try_join!(fixture.refresh(&fixture.config), second_extension)?;
+    assert_success(&manual_output);
+    assert_eq!(
+        outcome(&manual_report, ids[0])?,
+        &json!({"state": "skipped", "reason": "rate_limit_hold", "retry_at": first_rate_limit.retry_at})
+    );
+    assert_eq!(
+        outcome(&manual_report, ids[1])?,
+        &json!({"state": "skipped", "reason": "browser_sign_in_required"})
+    );
+
+    let db = registry(&database)?;
+    assert_eq!(
+        db.failure(ids[0])?
+            .ok_or("rate limit hold should remain")?
+            .failures,
+        1
+    );
+    assert!(db.failure(ids[1])?.is_none());
+    drop(db);
+
+    let (ondemand_output, ondemand_report) = fixture
+        .refresh_args(&fixture.config, &["--scheduled"])
+        .await?;
+    assert_success(&ondemand_output);
+    assert_eq!(
+        outcome(&ondemand_report, ids[1])?,
+        &json!({"state": "skipped", "reason": "browser_on_demand_only"})
+    );
+
     chrome.finish().await
 }

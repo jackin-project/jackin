@@ -829,12 +829,12 @@ test("Google captures subframe onCompleted requests, retains authUser after sess
 
     postStatus = 403;
     expect((await worker.refresh("missing-key-403", [googleTarget])).results[0]).toEqual({
-      account_id: "google", status: "error", code: "capture_unavailable",
+      account_id: "google", status: "not_signed_in",
     });
 
     postStatus = 401;
     expect((await worker.refresh("missing-key-401", [googleTarget])).results[0]).toEqual({
-      account_id: "google", status: "error", code: "capture_unavailable",
+      account_id: "google", status: "not_signed_in",
     });
   }, { tabs: () => [currentTab] });
 });
@@ -939,12 +939,12 @@ test("Google Free Trial batchGraphql resolves account from onCompleted, replays 
     worker.session.data.clear();
     replayStatus = 403;
     expect((await worker.refresh("trial-missing-key-403", [googleTarget])).results[0]).toEqual({
-      account_id: "google", status: "error", code: "capture_unavailable",
+      account_id: "google", status: "not_signed_in",
     });
 
     replayStatus = 401;
     expect((await worker.refresh("trial-missing-key-401", [googleTarget])).results[0]).toEqual({
-      account_id: "google", status: "error", code: "capture_unavailable",
+      account_id: "google", status: "not_signed_in",
     });
   }, { tabs: () => [currentTab] });
 });
@@ -1319,7 +1319,7 @@ test("OpenAI enforces reload cooldown when billing tab reload yields no fresh be
       };
 
       const firstPending = worker.refresh("cooldown-first", [openAiTarget]);
-      await clock.advance(3500);
+      await clock.advance(6000);
       expect((await firstPending).results[0]).toEqual({ account_id: "openai", status: "not_signed_in" });
 
       token = "expired-2";
@@ -1355,7 +1355,7 @@ test("OpenAI enforces reload cooldown when billing tab reload yields no fresh be
         execToken = "fresh-exec";
       };
       const recoveredPending = worker.refresh("exec-fallback", [openAiTarget]);
-      await clock.advance(3500);
+      await clock.advance(6000);
       expect((await recoveredPending).results[0]).toEqual({ account_id: "openai", status: "captured" });
     }, {
       openAiCookie: () => "exec-fallback-cookie",
@@ -1552,7 +1552,7 @@ test("OpenAI budgets tab queries and reload wait inside REFRESH_TIMEOUT_MS", asy
     let tightReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
     await withWorker("openai-reload-budget-exhausted", async (url) => {
       if (url !== openAiGrants) return Response.json({}, { status: 404 });
-      await clock.delay(3200);
+      await clock.delay(5700);
       return Response.json({}, { status: 401 });
     }, async (worker) => {
       tightReloadHandler = (tabId) => {
@@ -1563,10 +1563,10 @@ test("OpenAI budgets tab queries and reload wait inside REFRESH_TIMEOUT_MS", asy
       await clock.advance(0);
       const start = clock.now();
       const pending = worker.refresh("budget-exhausted", [openAiTarget]);
-      await clock.advance(6500);
+      await clock.advance(10_200);
       expect((await pending).results[0]).toEqual({ account_id: "openai", status: "not_signed_in" });
       expect(tightReloadCalled).toBe(false);
-      expect(clock.now() - start).toBe(6500);
+      expect(clock.now() - start).toBe(10_200);
     }, {
       openAiCookie: () => "budget-exhausted-cookie",
       tabs: () => [
@@ -1581,7 +1581,7 @@ test("OpenAI budgets tab queries and reload wait inside REFRESH_TIMEOUT_MS", asy
     let partialReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
     await withWorker("openai-reload-partial-budget", async (url) => {
       if (url !== openAiGrants) return Response.json({}, { status: 404 });
-      await clock.delay(3000);
+      await clock.delay(5000);
       return Response.json({}, { status: 401 });
     }, async (worker) => {
       partialReloadHandler = () => {
@@ -1590,7 +1590,7 @@ test("OpenAI budgets tab queries and reload wait inside REFRESH_TIMEOUT_MS", asy
       worker.emitOpenAiSession("expired-partial");
       await clock.advance(0);
       const pending = worker.refresh("partial-budget", [openAiTarget]);
-      await clock.advance(6500);
+      await clock.advance(10_500);
       expect((await pending).results[0]).toEqual({ account_id: "openai", status: "not_signed_in" });
       expect(partialReloadCount).toBe(1);
     }, {
@@ -1610,7 +1610,7 @@ test("OpenAI budgets tab queries and reload wait inside REFRESH_TIMEOUT_MS", asy
         : Response.json({}, { status: 401 });
     }, async (worker) => {
       const pending = worker.refresh("hung-tab-recovery", [openAiTarget]);
-      await clock.advance(2000);
+      await clock.advance(3000);
       expect((await pending).results[0]).toEqual({ account_id: "openai", status: "captured" });
     }, {
       openAiCookie: () => "hung-tab-cookie",
@@ -1619,5 +1619,109 @@ test("OpenAI budgets tab queries and reload wait inside REFRESH_TIMEOUT_MS", asy
         { id: 8, url: openAiPage, incognito: false, token: "fallback-tab-token" },
       ],
     });
+
+    let slowToken = "expired-slow-15s";
+    let slowReloadHandler: ((tabId: number) => void | Promise<void>) | undefined;
+    await withWorker("openai-reload-past-8s-within-15s", async (url, init) => {
+      if (url !== openAiGrants) return Response.json({}, { status: 404 });
+      const authorization = new Headers(init?.headers).get("Authorization");
+      if (authorization === "Bearer fresh-slow-15s") {
+        await clock.delay(3000);
+        expect(init?.signal?.aborted).toBe(false);
+        return Response.json({ total_available: 66 });
+      }
+      await clock.delay(4500);
+      expect(init?.signal?.aborted).toBe(false);
+      return Response.json({}, { status: 401 });
+    }, async (worker) => {
+      slowReloadHandler = async (tabId) => {
+        await clock.delay(3500);
+        slowToken = "fresh-slow-15s";
+        worker.emitOpenAiSession("fresh-slow-15s", { id: tabId, url: openAiPage, incognito: false });
+      };
+
+      const start = clock.now();
+      const pending = worker.refresh("slow-15s-success", [openAiTarget]);
+      await clock.advance(11_000);
+      expect((await pending).results[0]).toEqual({ account_id: "openai", status: "captured" });
+      expect(clock.now() - start).toBe(11_000);
+    }, {
+      openAiCookie: () => "slow-15s-cookie",
+      tabs: () => [{ id: 7, url: openAiPage, incognito: false, token: slowToken }],
+      reloadTab: (tabId) => slowReloadHandler?.(tabId),
+    });
+  });
+});
+
+test("forwards Retry-After delta-seconds and HTTP-date on 429 through RefreshResult", async () => {
+  let retryAfterHeader: string | null = "120";
+  await withWorker("openai-retry-after-429", (url) => {
+    if (url !== openAiGrants) return Response.json({}, { status: 404 });
+    return Response.json({}, {
+      status: 429,
+      headers: retryAfterHeader !== null ? { "Retry-After": retryAfterHeader } : undefined,
+    });
+  }, async (worker) => {
+    worker.emitOpenAiSession("rate-limited-bearer");
+    expect((await worker.refresh("openai-429-seconds", [openAiTarget])).results[0]).toEqual({
+      account_id: "openai",
+      status: "error",
+      code: "rate_limited",
+      retry_after_seconds: 120,
+    });
+
+    const futureDate = new Date(Date.now() + 95_000).toUTCString();
+    retryAfterHeader = futureDate;
+    const dateResult = (await worker.refresh("openai-429-date", [openAiTarget])).results[0];
+    expect(dateResult?.status).toBe("error");
+    expect(dateResult?.code).toBe("rate_limited");
+    expect(
+      typeof dateResult?.retry_after_seconds === "number" &&
+      dateResult.retry_after_seconds >= 90 &&
+      dateResult.retry_after_seconds <= 96,
+    ).toBe(true);
+
+    retryAfterHeader = null;
+    expect((await worker.refresh("openai-429-missing", [openAiTarget])).results[0]).toEqual({
+      account_id: "openai",
+      status: "error",
+      code: "rate_limited",
+    });
+  }, {
+    openAiCookie: () => "openai-429-cookie",
+  });
+
+  const requestBody = JSON.stringify({ name: `billingAccounts/${account}` });
+  let google429 = false;
+  await withWorker("google-retry-after-429", () => {
+    if (google429) {
+      return Response.json({}, { status: 429, headers: { "Retry-After": "45" } });
+    }
+    return Response.json({
+      remainingAmount: { currencyCode: "USD", units: 20 },
+      billingAccountId: account,
+    });
+  }, async (worker) => {
+    const passive = worker.waitFor("capture");
+    worker.observeGoogle(
+      googlePost,
+      "POST",
+      [{ name: "X-Goog-Api-Key", value: apiKey }, { name: "Content-Type", value: "application/json" }],
+      requestBody,
+      undefined,
+      5,
+      200,
+    );
+    await passive;
+
+    google429 = true;
+    expect((await worker.refresh("google-429-seconds", [googleTarget])).results[0]).toEqual({
+      account_id: "google",
+      status: "error",
+      code: "rate_limited",
+      retry_after_seconds: 45,
+    });
+  }, {
+    tabs: () => [{ id: 42, url: googlePage, incognito: false }],
   });
 });

@@ -414,6 +414,7 @@ async fn browser_sign_in_checks_pkce_state_identity_and_duplicates() -> Result<(
         Route::json(200, &complete_body()).requires_header("authorization", "Bearer access-1"),
     );
     drop(fixture.service);
+    fixture.clock.advance(std::time::Duration::from_secs(30));
     let restarted = OwnedLogin::new(path, endpoints, clock, vault);
     let row = restarted
         .with_registry(|db| db.list())
@@ -587,13 +588,8 @@ async fn refresh_merges_fallback_buckets_and_retains_the_previous_reading() -> R
     assert_eq!(body["resources"]["3p-5h"]["remaining_fraction"], 0.6);
     assert_eq!(body["resources"]["gemini-5h"]["remaining_fraction"], 1.0);
     assert!(body["resources"].get("gemini-argon-wtu-weekly").is_none());
-    let observed = db(&fixture.path, &fixture.vault)?
-        .snapshots()?
-        .into_iter()
-        .find(|(row, _, _)| row.id == id)
-        .and_then(|(_, at, _)| at)
-        .ok_or("missing time")?;
 
+    fixture.clock.advance(std::time::Duration::from_secs(30));
     fixture.replace(
         Method::Post,
         "/daily/v1internal:retrieveUserQuotaSummary",
@@ -605,7 +601,14 @@ async fn refresh_merges_fallback_buckets_and_retains_the_previous_reading() -> R
         .await?;
     let body = stored(&db(&fixture.path, &fixture.vault)?)?;
     assert_eq!(body["resources"]["3p-weekly"]["remaining_fraction"], 0.8);
+    let observed = db(&fixture.path, &fixture.vault)?
+        .snapshots()?
+        .into_iter()
+        .find(|(row, _, _)| row.id == id)
+        .and_then(|(_, at, _)| at)
+        .ok_or("missing time")?;
 
+    fixture.clock.advance(std::time::Duration::from_secs(30));
     fixture.replace(
         Method::Post,
         "/daily/v1internal:retrieveUserQuotaSummary",
@@ -780,6 +783,7 @@ async fn token_refusal_renews_once_and_subscription_refusal_does_not() -> Result
     let saved = db(&fixture.path, &fixture.vault)?.credential(id)?.1;
     let parsed: Value = serde_json::from_slice(saved.expose())?;
     assert_eq!(parsed["access"], "access-2");
+    fixture.clock.advance(std::time::Duration::from_secs(30));
     fixture.replace(
         Method::Post,
         "/daily/v1internal:retrieveUserQuotaSummary",
@@ -1369,6 +1373,7 @@ async fn a_grant_with_an_escaped_slash_refreshes_and_the_stored_grant_reopens() 
     let vault: Arc<dyn jackin_usage::accounts::CredentialVault> = vault;
     let clock: Arc<dyn Clock> = clock;
     drop(fixture.service);
+    fixture.clock.advance(std::time::Duration::from_secs(30));
     let restarted = OwnedLogin::new(path, endpoints, clock, vault);
     let row = restarted
         .with_registry(|db| db.list())
@@ -1547,7 +1552,7 @@ async fn disabled_flags_do_not_remove_shared_windows() -> Result<()> {
     assert_eq!(body["resources"]["3p-weekly"]["remaining_fraction"], 0.5);
     assert!(body["resources"].get("gemini-argon-wtu-weekly").is_none());
 
-    fixture.clock.advance(std::time::Duration::from_secs(5));
+    fixture.clock.advance(std::time::Duration::from_secs(30));
     fixture.replace(
         Method::Post,
         "/daily/v1internal:retrieveUserQuotaSummary",
@@ -1567,7 +1572,7 @@ async fn disabled_flags_do_not_remove_shared_windows() -> Result<()> {
         .into_iter()
         .find(|(row, _, _)| row.id == id)
         .ok_or("missing snapshot")?;
-    assert_eq!(at, Some(observed + 5));
+    assert_eq!(at, Some(observed + 30));
     let disabled = disabled.ok_or("empty snapshot")?;
     assert_eq!(
         disabled["resources"]["gemini-5h"]["remaining_fraction"],
@@ -1583,7 +1588,7 @@ async fn disabled_flags_do_not_remove_shared_windows() -> Result<()> {
         0.875
     );
 
-    fixture.clock.advance(std::time::Duration::from_secs(5));
+    fixture.clock.advance(std::time::Duration::from_secs(30));
     fixture.replace(
         Method::Post,
         "/daily/v1internal:retrieveUserQuotaSummary",
@@ -1603,7 +1608,7 @@ async fn disabled_flags_do_not_remove_shared_windows() -> Result<()> {
         .into_iter()
         .find(|(row, _, _)| row.id == id)
         .ok_or("missing snapshot")?;
-    assert_eq!(at, Some(observed + 10));
+    assert_eq!(at, Some(observed + 60));
     let resources = emptied.ok_or("empty snapshot")?["resources"].clone();
     let map = resources.as_object().ok_or("resources missing")?;
     assert!(map.is_empty());

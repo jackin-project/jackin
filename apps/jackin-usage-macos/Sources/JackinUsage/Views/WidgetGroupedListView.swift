@@ -210,7 +210,13 @@ struct WidgetGroupedListView: View {
     private func perform(_ command: DashboardCommand) {
         switch command {
         case .refresh(let accountIDs):
-            Task { await dataStore.refresh(providerIDs: accountIDs, force: true) }
+            if accountIDs.count == 1, let cardID = accountIDs.first {
+                Task { await container.refreshAccount(cardID: cardID) }
+            } else {
+                Task { await dataStore.refresh(providerIDs: accountIDs, force: true) }
+            }
+        case .refreshProvider(let slug):
+            Task { await container.refreshProvider(slug: slug) }
         case .manageAccounts:
             popover.openAccounts(nil)
         case .editAccount(let accountID):

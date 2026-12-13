@@ -62,12 +62,17 @@ pub(crate) async fn dispatch(app: &mut App, command: Command) -> Result<(), Comm
                 )
                 .await
             }
-            Some(crate::cli::UsageCommand::Refresh { filter, json }) => {
+            Some(crate::cli::UsageCommand::Refresh {
+                filter,
+                json,
+                scheduled,
+            }) => {
                 connections::usage(
                     app,
                     crate::cli::UsageCommand::Refresh {
                         filter,
                         json: json || arg.json,
+                        scheduled,
                     },
                 )
                 .await

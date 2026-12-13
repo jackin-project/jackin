@@ -184,6 +184,11 @@ pub enum UsageCommand {
         filter: UsageFilter,
         #[arg(long, help = "Print the refreshed snapshot as JSON")]
         json: bool,
+        #[arg(
+            long,
+            help = "Run a background scheduled refresh that honors cooldowns and skips browser capture"
+        )]
+        scheduled: bool,
     },
     #[command(about = "Confirm and spend one available reset from the account's saved inventory")]
     Redeem {

@@ -97,6 +97,7 @@ struct StubUsageSource: UsageSource {
     var descriptorsByAccount: @Sendable (Account) -> [WidgetDescriptor]
     var snapshotForAccount: @Sendable (Account) -> Result<ProviderSnapshot, RefreshFailure>
     var onBeginRefresh: (@Sendable (ValidatedJackinConnection, Bool) async -> UsageSourceRefresh?)?
+    var onBeginRefreshMode: (@Sendable (ValidatedJackinConnection, UsageRefreshMode) async -> UsageSourceRefresh?)?
     var onLatestSnapshots: (@Sendable (ValidatedJackinConnection) async -> [String: ProviderSnapshot]?)?
     var onSpendFirst: (@Sendable (ValidatedJackinConnection) async -> SpendFirst?)?
     var onAccountHealth: (@Sendable (ValidatedJackinConnection) async -> [String: AccountHealth]?)?
@@ -113,6 +114,7 @@ struct StubUsageSource: UsageSource {
             .failure(RefreshFailure("No usage."))
         },
         onBeginRefresh: (@Sendable (ValidatedJackinConnection, Bool) async -> UsageSourceRefresh?)? = nil,
+        onBeginRefreshMode: (@Sendable (ValidatedJackinConnection, UsageRefreshMode) async -> UsageSourceRefresh?)? = nil,
         onLatestSnapshots: (@Sendable (ValidatedJackinConnection) async -> [String: ProviderSnapshot]?)? = nil,
         onSpendFirst: (@Sendable (ValidatedJackinConnection) async -> SpendFirst?)? = nil,
         onAccountHealth: (@Sendable (ValidatedJackinConnection) async -> [String: AccountHealth]?)? = nil
@@ -121,6 +123,7 @@ struct StubUsageSource: UsageSource {
         self.descriptorsByAccount = descriptorsByAccount
         self.snapshotForAccount = snapshotForAccount
         self.onBeginRefresh = onBeginRefresh
+        self.onBeginRefreshMode = onBeginRefreshMode
         self.onLatestSnapshots = onLatestSnapshots
         self.onSpendFirst = onSpendFirst
         self.onAccountHealth = onAccountHealth
@@ -152,6 +155,12 @@ struct StubUsageSource: UsageSource {
 
     func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh? {
         await onBeginRefresh?(connection, force)
+    }
+    func beginRefresh(using connection: ValidatedJackinConnection, mode: UsageRefreshMode) async -> UsageSourceRefresh? {
+        if let onBeginRefreshMode {
+            return await onBeginRefreshMode(connection, mode)
+        }
+        return await onBeginRefresh?(connection, mode.isWriteRefresh)
     }
     func latestSnapshots(using connection: ValidatedJackinConnection) async -> [String: ProviderSnapshot]? {
         await onLatestSnapshots?(connection)

@@ -17,14 +17,14 @@ final class DashboardMenusTests: XCTestCase {
 
     func testTheProviderMenuRefreshesManagesAndSharesEveryAccount() {
         let sole = DashboardMenus.provider(DashboardFamily(id: "claude", provider: claude, accounts: [account]))
-        XCTAssertEqual(commands(sole), [[.refresh(["claude@1"])], [.manageAccounts], [.shareScreenshot(["claude@1"])]],
+        XCTAssertEqual(commands(sole), [[.refreshProvider("claude")], [.manageAccounts], [.shareScreenshot(["claude@1"])]],
                        "a one-account card's header has the provider's menu too")
 
         let other = Provider(id: "claude@2", kind: .claude, accountLabel: "AM 1")
         let family = DashboardFamily(id: "claude", provider: claude, accounts: [account, DashboardAccount(provider: other, lines: [])])
 
         XCTAssertEqual(commands(DashboardMenus.provider(family)), [
-            [.refresh(["claude@1", "claude@2"])],
+            [.refreshProvider("claude")],
             [.manageAccounts, .unifyAccounts(.claude, true)],
             [.shareScreenshot(["claude@1", "claude@2"])],
         ])

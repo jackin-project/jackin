@@ -106,10 +106,10 @@ impl OwnedLogin {
             }
             return result;
         }
-        let (access, org, version) = self.claim_access(account, false, lease).await?;
         let http = self
             .account_http_budget(account, self.http(account.provider).await?)
             .await?;
+        let (access, org, version) = self.claim_access(&http, account, false, lease).await?;
         let result = self
             .send_claim(db, selection, &http, &access, org.as_deref(), version)
             .await;
@@ -122,7 +122,7 @@ impl OwnedLogin {
             account.provider,
             UsageProvider::Claude | UsageProvider::ChatGpt
         ) {
-            let (access, org, version) = self.claim_access(account, true, lease).await?;
+            let (access, org, version) = self.claim_access(&http, account, true, lease).await?;
             return self
                 .send_claim(db, selection, &http, &access, org.as_deref(), version)
                 .await;
@@ -177,6 +177,7 @@ impl OwnedLogin {
 
     async fn claim_access(
         &self,
+        http: &jackin_usage_provider_core::Http,
         account: &ConnectedAccount,
         force: bool,
         lease: &std::fs::File,
@@ -208,8 +209,7 @@ impl OwnedLogin {
                     .expires_at
                     .is_some_and(|at| at.0 <= now.0.saturating_add(300)))
         {
-            tokens =
-                grants::renew(&self.http(account.provider).await?, provider, refresh, now).await?;
+            tokens = grants::renew(http, provider, refresh, now).await?;
             version = self
                 .rotate(account.id, version, pack(&tokens, org.as_deref())?, lease)
                 .await?;

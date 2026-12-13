@@ -14,7 +14,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     private var cachedOutcome: Result<JackinMappedOverview, JackinConnectionFailure>?
     private var lastSuccess: (connection: ValidatedJackinConnection, overview: JackinMappedOverview)?
     private var nextFlightID: UInt64 = 0
-    private var inFlight: (id: UInt64, connection: ValidatedJackinConnection, isForced: Bool, task: Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never>)?
+    private var inFlight: (id: UInt64, connection: ValidatedJackinConnection, mode: UsageRefreshMode, task: Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never>)?
 
     init(
         trust: FileTrust = .current,
@@ -37,7 +37,12 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
 
     @discardableResult
     func beginRefresh(using connection: ValidatedJackinConnection, force: Bool) async -> UsageSourceRefresh? {
-        switch await fetchOverview(using: connection, force: force) {
+        await beginRefresh(using: connection, mode: force ? .manual : .readCached)
+    }
+
+    @discardableResult
+    func beginRefresh(using connection: ValidatedJackinConnection, mode: UsageRefreshMode) async -> UsageSourceRefresh? {
+        switch await fetchOverview(using: connection, mode: mode) {
         case .success(let mapped):
             return UsageSourceRefresh(
                 hasAccounts: !mapped.accounts.isEmpty,
@@ -58,7 +63,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     }
 
     func cancelRefresh() async {
-        guard let existing = inFlight, existing.isForced else { return }
+        guard let existing = inFlight, existing.mode.isWriteRefresh else { return }
         existing.task.cancel()
     }
 
@@ -90,7 +95,8 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     }
 
     func snapshot(for account: Account, using connection: ValidatedJackinConnection, force: Bool) async -> Result<ProviderSnapshot, RefreshFailure> {
-        switch await fetchOverview(using: connection, force: force) {
+        let mode: UsageRefreshMode = force ? .account(account.id) : .readCached
+        switch await fetchOverview(using: connection, mode: mode) {
         case .success(let mapped):
             return mapped.snapshot(for: account)
         case .failure(let failure):
@@ -133,7 +139,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         case .failure(let failure):
             return .failure(failure)
         }
-        switch await invokeOverview(located: located, force: false) {
+        switch await invokeOverview(located: located, mode: .readCached) {
         case .success:
             return .success(JackinConnectionInfo(version: located.version, schema: JackinWire.supportedSchema))
         case .failure(let failure):
@@ -175,15 +181,15 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
     private func currentOverview(
         using connection: ValidatedJackinConnection
     ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
-        await fetchOverview(using: connection, force: false)
+        await fetchOverview(using: connection, mode: .readCached)
     }
 
     private func fetchOverview(
         using connection: ValidatedJackinConnection,
-        force: Bool
+        mode: UsageRefreshMode
     ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
         while let existing = inFlight, existing.connection == connection {
-            if !force || existing.isForced {
+            if !mode.isWriteRefresh || existing.mode == mode {
                 return await existing.task.value
             }
             _ = await existing.task.value
@@ -195,7 +201,7 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
             existing.task.cancel()
             inFlight = nil
         }
-        if force {
+        if mode.isWriteRefresh {
             if cachedConnection == connection {
                 cachedConnection = nil
                 cachedAt = nil
@@ -214,35 +220,63 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         nextFlightID += 1
         let flightID = nextFlightID
         let task = Task<Result<JackinMappedOverview, JackinConnectionFailure>, Never> {
-            let result: Result<JackinMappedOverview, JackinConnectionFailure>
+            let rawResult: Result<JackinMappedOverview, JackinConnectionFailure>
+            var refreshedFull: JackinMappedOverview?
             switch await locator.locate(using: connection) {
             case .success(let located):
-                result = await invokeOverview(located: located, force: force, fallbackProviderNames: fallbackNames)
+                rawResult = await invokeOverview(located: located, mode: mode, fallbackProviderNames: fallbackNames)
+                if !Task.isCancelled,
+                   mode.isScoped,
+                   case .success = rawResult,
+                   case .success(let full) = await invokeOverview(located: located, mode: .readCached, fallbackProviderNames: fallbackNames) {
+                    refreshedFull = full
+                }
             case .failure(let failure):
-                result = .failure(failure)
+                rawResult = .failure(failure)
             }
-            finishFlight(
+            return finishFlight(
                 id: flightID,
                 connection: connection,
-                result: result,
+                mode: mode,
+                result: rawResult,
+                refreshedFull: refreshedFull,
                 wasCancelled: Task.isCancelled
             )
-            return result
         }
-        inFlight = (flightID, connection, force, task)
+        inFlight = (flightID, connection, mode, task)
         return await task.value
     }
 
     private func finishFlight(
         id flightID: UInt64,
         connection: ValidatedJackinConnection,
+        mode: UsageRefreshMode,
         result: Result<JackinMappedOverview, JackinConnectionFailure>,
+        refreshedFull: JackinMappedOverview?,
         wasCancelled: Bool
-    ) {
-        guard inFlight?.id == flightID else { return }
+    ) -> Result<JackinMappedOverview, JackinConnectionFailure> {
+        let finalResult: Result<JackinMappedOverview, JackinConnectionFailure>
+        let shouldPersistPartial: Bool
+        if !wasCancelled, case .success(let mapped) = result, mode.isScoped {
+            if let refreshedFull {
+                finalResult = .success(Self.mergeScopedOverview(mapped, into: refreshedFull, spendFirst: refreshedFull.spendFirst))
+                shouldPersistPartial = true
+            } else if let previous = lastSuccess, previous.connection == connection {
+                finalResult = .success(Self.mergeScopedOverview(mapped, into: previous.overview, spendFirst: previous.overview.spendFirst))
+                shouldPersistPartial = true
+            } else {
+                finalResult = result
+                shouldPersistPartial = false
+            }
+        } else {
+            finalResult = result
+            shouldPersistPartial = true
+        }
+        guard inFlight?.id == flightID else { return finalResult }
         inFlight = nil
-        if wasCancelled { return }
-        switch result {
+        if wasCancelled { return finalResult }
+        guard shouldPersistPartial else { return finalResult }
+        switch finalResult {
         case .success(let mapped):
             lastSuccess = (connection, mapped)
         case .failure(let failure):
@@ -254,23 +288,59 @@ actor ProcessUsageSource: UsageSource, AccountDetailsProviding, JackinConnection
         }
         cachedConnection = connection
         cachedAt = now()
-        cachedOutcome = result
+        cachedOutcome = finalResult
+        return finalResult
+    }
+
+    private static func mergeScopedOverview(
+        _ scoped: JackinMappedOverview,
+        into existing: JackinMappedOverview,
+        spendFirst: SpendFirst
+    ) -> JackinMappedOverview {
+        var accounts = existing.accounts
+        var indexByCardID: [String: Int] = [:]
+        for (idx, account) in accounts.enumerated() {
+            indexByCardID[account.cardID] = idx
+        }
+        for account in scoped.accounts {
+            if let idx = indexByCardID[account.cardID] {
+                accounts[idx] = account
+            } else {
+                accounts.append(account)
+            }
+        }
+        let descriptors = existing.descriptorsByCardID.merging(scoped.descriptorsByCardID) { _, new in new }
+        let snapshots = existing.snapshotsByCardID.merging(scoped.snapshotsByCardID) { _, new in new }
+        let health = existing.healthByCardID.merging(scoped.healthByCardID) { _, new in new }
+        let providerNames = existing.providerNames.merging(scoped.providerNames) { _, new in new }
+        let hasUsage = snapshots.values.contains { if case .success = $0 { return true }; return false }
+        let hasFailures = health.values.contains { if case .failed = $0.outcome { return true }; return false }
+        return JackinMappedOverview(
+            generatedAt: scoped.generatedAt,
+            hasUsage: hasUsage,
+            hasFailures: hasFailures,
+            accounts: accounts,
+            descriptorsByCardID: descriptors,
+            snapshotsByCardID: snapshots,
+            healthByCardID: health,
+            spendFirst: spendFirst,
+            summary: scoped.summary,
+            providerNames: providerNames
+        )
     }
 
     private func invokeOverview(
         located: LocatedJackin,
-        force: Bool,
+        mode: UsageRefreshMode,
         fallbackProviderNames: [String: String] = [:]
     ) async -> Result<JackinMappedOverview, JackinConnectionFailure> {
         do {
             let trustedExecutable = try ValidatedJackinConnection.binaryPath(located.executablePath, trust: locator.trust)
-            let arguments = force ? ["usage", "refresh", "--json"] : ["usage", "--json"]
-            let timeout: Duration = force ? .seconds(180) : .seconds(15)
             let result = try await runner.run(
                 executable: trustedExecutable,
-                arguments: arguments,
+                arguments: mode.arguments,
                 environment: located.environment,
-                timeout: timeout
+                timeout: mode.timeout
             )
             return Self.decodeOverviewResult(result, fallbackProviderNames: fallbackProviderNames)
         } catch let failure as JackinConnectionFailure {

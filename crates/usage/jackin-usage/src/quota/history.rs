@@ -103,11 +103,11 @@ async fn ledger(
 ) -> Value {
     let prior = &ctx.prior["history"][key];
     let today = &span[0];
-    if !ctx.manual
-        && prior["today"].as_str() == Some(today)
+    let ttl = if ctx.manual { 900 } else { 3600 };
+    if prior["today"].as_str() == Some(today)
         && prior["readAt"]
             .as_i64()
-            .is_some_and(|at| ctx.now.saturating_sub(at) < 3600)
+            .is_some_and(|at| ctx.now.saturating_sub(at) < ttl)
     {
         return prior.clone();
     }
