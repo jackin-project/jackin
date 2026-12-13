@@ -6224,7 +6224,9 @@ impl<'a> TypeScopes<'a> {
         let dependency = name
             .and_then(|name| self.roots.get(name))
             .copied()
-            .map_or(DependencyRoot::Other, |root| root.with_visible_name(visible_name));
+            .map_or(DependencyRoot::Other, |root| {
+                root.with_visible_name(visible_name)
+            });
         if matches!(
             (dependency, evidence),
             (DependencyRoot::InferredRatatui, RootEvidence::ManifestOnly)
