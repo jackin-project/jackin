@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 use super::{Candidate, DeviceLoginError, LoginError, LoginPrompt};
 use crate::accounts::CandidateIdentity;
 
+const PROFILE_TTL_SECONDS: i64 = 3600;
+
 #[derive(Serialize, Deserialize)]
 struct Stored<'a> {
     region: &'a str,
@@ -94,37 +96,55 @@ impl Credential {
         }
         let tokens = kimi::renew(http, self.region, &self.client, &self.refresh).await?;
         self.update(tokens, now)?;
-        let stored = self.encode()?;
-        match kimi::identify(http, self.region, self.access.expose()).await {
-            Ok(profile) if profile.user_id == self.subject => Ok(Some(stored)),
-            Ok(_) => Err(crate::accounts::ConnectionError::DifferentIdentity.into()),
-            Err(_) => Ok(Some(stored)),
-        }
+        Ok(Some(self.encode()?))
     }
 
     pub(super) async fn snapshot_with_nickname(
         &self,
         http: &Http,
+        now: Timestamp,
+        previous: Option<&Value>,
+        force_profile: bool,
     ) -> Result<(Value, Option<String>), LoginError> {
-        let profile = kimi::identify(http, self.region, self.access.expose()).await?;
-        if self.subject != profile.user_id {
-            return Err(crate::accounts::ConnectionError::DifferentIdentity.into());
+        let profile_due = force_profile
+            || previous
+                .and_then(|p| p.get("planReadAt"))
+                .and_then(Value::as_i64)
+                .is_none_or(|at| now.0 >= at.saturating_add(PROFILE_TTL_SECONDS));
+        if profile_due {
+            let profile = kimi::identify(http, self.region, self.access.expose()).await?;
+            if self.subject != profile.user_id {
+                return Err(crate::accounts::ConnectionError::DifferentIdentity.into());
+            }
+            let mut snap =
+                crate::connected::kimi_snapshot(http, self.region, self.access.expose()).await?;
+            snap["authMethod"] = "device".into();
+            snap["planReadAt"] = now.0.into();
+            if let Some(plan) = profile
+                .plan
+                .as_deref()
+                .and_then(crate::quota::normalize_plan_name)
+            {
+                snap["plan"] = plan.into();
+            }
+            let nickname = profile
+                .nickname
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty());
+            return Ok((snap, nickname));
         }
         let mut snap =
             crate::connected::kimi_snapshot(http, self.region, self.access.expose()).await?;
         snap["authMethod"] = "device".into();
-        if let Some(plan) = profile
-            .plan
-            .as_deref()
-            .and_then(crate::quota::normalize_plan_name)
-        {
-            snap["plan"] = plan.into();
+        if let Some(previous) = previous {
+            if let Some(plan) = previous.get("plan") {
+                snap["plan"] = plan.clone();
+            }
+            if let Some(read_at) = previous.get("planReadAt") {
+                snap["planReadAt"] = read_at.clone();
+            }
         }
-        let nickname = profile
-            .nickname
-            .map(|n| n.trim().to_owned())
-            .filter(|n| !n.is_empty());
-        Ok((snap, nickname))
+        Ok((snap, None))
     }
 }
 
@@ -166,7 +186,9 @@ pub(super) async fn connect(
     let profile = kimi::identify(http, selected, tokens.access_token.expose()).await?;
     let mut snapshot =
         crate::connected::kimi_snapshot(http, selected, tokens.access_token.expose()).await?;
+    let now = clock.now().0;
     snapshot["authMethod"] = "device".into();
+    snapshot["planReadAt"] = now.into();
     if let Some(plan) = profile
         .plan
         .as_deref()
@@ -175,9 +197,7 @@ pub(super) async fn connect(
         snapshot["plan"] = plan.into();
     }
     let identity = format!("{}/{}", region_name(selected), profile.user_id);
-    let expires_at = clock
-        .now()
-        .0
+    let expires_at = now
         .checked_add(
             i64::try_from(tokens.expires_in.as_secs()).map_err(|_| ProviderError::OUT_OF_RANGE)?,
         )

@@ -86,10 +86,10 @@ pub(super) async fn read(
     }
     let mut out = json!({"resources":resources});
     let previous = previous.unwrap_or(&Value::Null);
-    let due = manual
-        || previous["secondaryReadAt"]
-            .as_i64()
-            .is_none_or(|t| now.saturating_sub(t) >= 3600);
+    let ttl = if manual { 1800 } else { 3600 };
+    let due = previous["secondaryReadAt"]
+        .as_i64()
+        .is_none_or(|t| now.saturating_sub(t) >= ttl);
     if due {
         let subscription = http
             .get(

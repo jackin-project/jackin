@@ -236,7 +236,7 @@ async fn opencode(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             id == "session" && used == 0.0 && reset.abs_diff(captured.saturating_add(period)) <= 2;
         out["resources"][id] = percent(used, (!placeholder).then_some(reset), period);
     }
-    if ctx.due("planReadAt", 3600, 0) {
+    if ctx.due("planReadAt", 86400, 3600) {
         if let Ok(plan) = ctx
             .get(
                 "https://opencode.ai/console/api/go/status",
@@ -320,7 +320,7 @@ async fn grok(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             }
         }
     }
-    if ctx.due("planReadAt", 3600, 0) {
+    if ctx.due("planReadAt", 86400, 3600) {
         if let Ok(settings) = ctx
             .get("https://cli-chat-proxy.grok.com/v1/settings", &headers)
             .await

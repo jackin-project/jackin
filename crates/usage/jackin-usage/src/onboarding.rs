@@ -1318,10 +1318,17 @@ impl OwnedLogin {
             && let Some(mut credential) = kimi_connection::Credential::decode(&bytes)
         {
             let http = self.http(account.provider).await?;
-            if let Some(rotated) = credential.renew(&http, self.clock.now()).await? {
+            let now = self.clock.now();
+            let previous = trigger.previous(db, id)?;
+            let mut renewed = false;
+            if let Some(rotated) = credential.renew(&http, now).await? {
                 *version = self.rotate(id, *version, rotated, lease).await?;
+                renewed = true;
             }
-            let (snap, nickname) = credential.snapshot_with_nickname(&http).await?;
+            let force_profile = renewed || account.label == account.provider.display_name();
+            let (snap, nickname) = credential
+                .snapshot_with_nickname(&http, now, previous.as_ref(), force_profile)
+                .await?;
             discovered_nickname = nickname;
             snap
         } else if matches!(

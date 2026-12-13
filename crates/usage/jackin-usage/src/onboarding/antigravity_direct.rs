@@ -169,6 +169,14 @@ impl Credential {
                     }),
                     Some(now.0),
                 ),
+                Err(LoadFailure::RateLimited(retry_after_seconds)) => {
+                    return Err(ReadError::Failed(
+                        ProviderError::RateLimited {
+                            retry_after_seconds,
+                        }
+                        .into(),
+                    ));
+                }
                 Err(LoadFailure::Auth | LoadFailure::Unavailable) => previous_plan(previous),
             }
         };
@@ -229,6 +237,7 @@ fn previous_plan(previous: Option<&Value>) -> (Option<String>, Option<String>, O
 enum LoadFailure {
     Auth,
     Unavailable,
+    RateLimited(Option<u64>),
 }
 
 async fn load_plan(http: &Http, token: &str) -> Result<Value, LoadFailure> {
@@ -247,6 +256,14 @@ async fn load_plan(http: &Http, token: &str) -> Result<Value, LoadFailure> {
         };
         match post_cloud(http, host, marker, LOAD, token, &payload).await {
             Ok(reply) if (200..300).contains(&reply.status) => return Ok(reply.body),
+            Ok(reply) if is_rate_limit(&reply) => {
+                return Err(LoadFailure::RateLimited(
+                    reply
+                        .retry_after_seconds
+                        .filter(|seconds| *seconds > 0)
+                        .map(|seconds| seconds.min(HOUR)),
+                ));
+            }
             Ok(reply) if is_auth_failure(&reply) => return Err(LoadFailure::Auth),
             Ok(_) | Err(_) => {}
         }
@@ -271,6 +288,9 @@ async fn quota_bodies(
     {
         match post_cloud(http, host, marker, QUOTA, token, &payload).await {
             Ok(reply) => {
+                if is_rate_limit(&reply) {
+                    return Err(ReadError::Failed(rate_limited_error(&reply).into()));
+                }
                 let complete =
                     index == 0 && (200..300).contains(&reply.status) && is_complete(&reply.body);
                 replies.push(reply);
@@ -313,19 +333,20 @@ async fn quota_bodies(
         return Err(ReadError::Failed(ProviderError::Unauthorized.into()));
     }
     if let Some(reply) = replies.iter().find(|reply| reply.status == 429) {
-        return Err(ReadError::Failed(
-            ProviderError::RateLimited {
-                retry_after_seconds: reply
-                    .retry_after_seconds
-                    .filter(|seconds| *seconds > 0)
-                    .map(|seconds| seconds.min(HOUR)),
-            }
-            .into(),
-        ));
+        return Err(ReadError::Failed(rate_limited_error(reply).into()));
     }
     Err(ReadError::Failed(
         ProviderError::Unsupported(UNAVAILABLE).into(),
     ))
+}
+
+fn rate_limited_error(reply: &JsonReply) -> ProviderError {
+    ProviderError::RateLimited {
+        retry_after_seconds: reply
+            .retry_after_seconds
+            .filter(|seconds| *seconds > 0)
+            .map(|seconds| seconds.min(HOUR)),
+    }
 }
 
 fn is_auth_failure(reply: &JsonReply) -> bool {

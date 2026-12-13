@@ -286,3 +286,91 @@ fn iso_epochs_accept_provider_separators_and_signed_offsets() {
     }
     assert_eq!(parse_iso_epoch("1970-01-01X00:00:00Z"), None);
 }
+
+#[tokio::test]
+async fn host_usage_rate_limited_without_retry_after_persists_fallback_hold() -> TestResult {
+    guard(async {
+        let (harness, account) = UsageHarness::with_codex(&codex_body(10)).await?;
+        harness.server.replace(
+            Provider::Codex,
+            Method::Get,
+            CODEX_PATH,
+            Route::status(429),
+        );
+        let first = harness.one(&account, Refresh::Cached).await?;
+        assert_eq!(
+            unavailable(&first.outcome),
+            &UnavailableReason::RateLimited { retry_at: None }
+        );
+        harness.server.replace(
+            Provider::Codex,
+            Method::Get,
+            CODEX_PATH,
+            codex_route(&codex_body(10)),
+        );
+        harness.advance(60);
+        let cached = harness.one(&account, Refresh::Cached).await?;
+        assert_eq!(
+            unavailable(&cached.outcome),
+            &limited_until(T0 + 120)
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn host_usage_serializes_claude_with_jitter_and_short_circuits_on_429() -> TestResult {
+    guard(async {
+        let mut harness = UsageHarness::new().await?;
+        harness.env("CLAUDE_KEY_1", "tok-1");
+        harness.env("CLAUDE_KEY_2", "tok-2");
+        harness.env("CLAUDE_KEY_3", "tok-3");
+        harness.server.serve(
+            Provider::Claude,
+            Method::Get,
+            "/api/oauth/usage?cedar_ember=1",
+            Route::status(429)
+                .reply_header("Retry-After", "90")
+                .requires_header("authorization", "Bearer tok-1"),
+        );
+        let accounts = vec![
+            crate::support::account(
+                "c1",
+                Provider::Claude,
+                crate::support::env_source("CLAUDE_KEY_1"),
+            ),
+            crate::support::account(
+                "c2",
+                Provider::Claude,
+                crate::support::env_source("CLAUDE_KEY_2"),
+            ),
+            crate::support::account(
+                "c3",
+                Provider::Claude,
+                crate::support::env_source("CLAUDE_KEY_3"),
+            ),
+        ];
+        let report = harness.report(&accounts, Refresh::Cached).await?;
+        assert_eq!(report.accounts.len(), 3);
+        assert!(
+            harness.server.mismatches().is_empty(),
+            "{:?}",
+            harness.server.mismatches()
+        );
+        assert_eq!(
+            unavailable(&report.accounts[0].outcome),
+            &limited_until(T0 + 90)
+        );
+        assert_eq!(
+            unavailable(&report.accounts[1].outcome),
+            &limited_until(T0 + 90)
+        );
+        assert_eq!(
+            unavailable(&report.accounts[2].outcome),
+            &limited_until(T0 + 90)
+        );
+        Ok(())
+    })
+    .await
+}

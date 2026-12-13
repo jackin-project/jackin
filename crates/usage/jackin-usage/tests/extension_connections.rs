@@ -74,7 +74,7 @@ async fn mimo_daily_history_preserves_partial_reads_and_exact_units() -> Result<
     server.replace(provider, Method::Get, usage, Route::status(500));
     server.replace(provider,Method::Get,bills,auth(r#"{"object":"list","data":[{"date":"2026-11-22","currency":"USD","original_amount":"1.50","discount_amount":"0.25","gift_amount":"0.11","final_paid_amount":"1.14"}]}"#));
     let second = method
-        .read_with_policy(&endpoints, &key, Timestamp(now + 300), Some(&first), false)
+        .read_with_policy(&endpoints, &key, Timestamp(now + 1800), Some(&first), false)
         .await?;
     assert_eq!(
         second["daily"]["bills"]["rows"][0]["final_paid_amount"],
@@ -108,7 +108,7 @@ async fn mimo_daily_history_preserves_partial_reads_and_exact_units() -> Result<
         .read_with_policy(
             &endpoints,
             &key,
-            Timestamp(now + 3902),
+            Timestamp(now + 5402),
             Some(&partial),
             false,
         )
