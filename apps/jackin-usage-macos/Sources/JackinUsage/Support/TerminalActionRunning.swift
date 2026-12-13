@@ -43,7 +43,7 @@ extension TerminalActionRunning {
             do throws(TerminalActionFailure) {
                 try await run(action)
             } catch {
-                AppLog.warn(.lifecycle, "terminal action failed: \(error)")
+                AppLog.warn(.lifecycle, "terminal action failed: \(LogRedaction.boundedSummary(error.message))", privacy: .private)
                 onFailure(error)
             }
         }
