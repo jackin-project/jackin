@@ -1247,6 +1247,7 @@ enum LogRedaction {
         let start: Int
         let end: Int
         let isHighEntropy: Bool
+        let hasDeferredKeywordSplit: Bool
         var matchedRange: Range<Int>?
     }
 
@@ -1283,44 +1284,79 @@ enum LogRedaction {
             index = max(index + 1, rawEnd)
         }
         guard !candidates.isEmpty else { return [] }
+        var resolved: [EntropyCandidate] = []
+        resolved.reserveCapacity(candidates.count)
         var markedBefore: [Range<Int>] = []
-        for idx in 0..<candidates.count {
-            if let existing = candidates[idx].matchedRange {
+        for var candidate in candidates {
+            if let existing = candidate.matchedRange {
+                resolved.append(candidate)
                 markedBefore.append(existing)
                 continue
             }
-            guard candidates[idx].isHighEntropy else { continue }
-            if containsKeywordBefore(in: scalars, before: candidates[idx].start, markedBefore: markedBefore)
-                || containsKeywordAfter(in: scalars, after: candidates[idx].end, markedAfterReversed: []) {
-                let range = candidates[idx].start..<candidates[idx].end
-                candidates[idx].matchedRange = range
+            guard candidate.isHighEntropy else {
+                resolved.append(candidate)
+                continue
+            }
+            if containsKeywordBefore(in: scalars, before: candidate.start, markedBefore: markedBefore)
+                || containsKeywordAfter(in: scalars, after: candidate.end, markedAfterReversed: []) {
+                let range = candidate.start..<candidate.end
+                candidate.matchedRange = range
+                resolved.append(candidate)
                 markedBefore.append(range)
+            } else if candidate.hasDeferredKeywordSplit {
+                var fallback: [EntropyCandidate] = []
+                appendHighEntropyCandidates(
+                    in: scalars,
+                    start: candidate.start,
+                    end: candidate.end,
+                    allowExternalBeforeDeferral: false,
+                    into: &fallback
+                )
+                for var item in fallback {
+                    if let existing = item.matchedRange {
+                        resolved.append(item)
+                        markedBefore.append(existing)
+                    } else if item.isHighEntropy,
+                              containsKeywordBefore(in: scalars, before: item.start, markedBefore: markedBefore)
+                                  || containsKeywordAfter(in: scalars, after: item.end, markedAfterReversed: []) {
+                        let range = item.start..<item.end
+                        item.matchedRange = range
+                        resolved.append(item)
+                        markedBefore.append(range)
+                    } else {
+                        resolved.append(item)
+                    }
+                }
+            } else {
+                resolved.append(candidate)
             }
         }
         var markedAfterReversed: [Range<Int>] = []
-        for idx in stride(from: candidates.count - 1, through: 0, by: -1) {
-            if let existing = candidates[idx].matchedRange {
+        for idx in stride(from: resolved.count - 1, through: 0, by: -1) {
+            if let existing = resolved[idx].matchedRange {
                 markedAfterReversed.append(existing)
                 continue
             }
-            guard candidates[idx].isHighEntropy else { continue }
-            if containsKeywordAfter(in: scalars, after: candidates[idx].end, markedAfterReversed: markedAfterReversed) {
-                let range = candidates[idx].start..<candidates[idx].end
-                candidates[idx].matchedRange = range
+            guard resolved[idx].isHighEntropy else { continue }
+            if containsKeywordAfter(in: scalars, after: resolved[idx].end, markedAfterReversed: markedAfterReversed) {
+                let range = resolved[idx].start..<resolved[idx].end
+                resolved[idx].matchedRange = range
                 markedAfterReversed.append(range)
             }
         }
-        return candidates.compactMap(\.matchedRange)
+        return resolved.compactMap(\.matchedRange)
     }
 
     private static func appendHighEntropyCandidates(
         in scalars: [Unicode.Scalar],
         start: Int,
         end: Int,
+        allowExternalBeforeDeferral: Bool = true,
         into candidates: inout [EntropyCandidate]
     ) {
         var local: [EntropyCandidate] = []
         var cachedFirstSplitDot: Int?? = nil
+        var deferredExternalSplit = false
         var currentEnd = end
         var pos = end - 1
         var tracker = EntropyTracker()
@@ -1347,9 +1383,13 @@ enum LogRedaction {
                     let preservesShortPrefixedHead: Bool
                     if let firstDot, firstDot < kwEnd {
                         preservesShortPrefixedHead = kwEnd - (firstDot + 1) < 32
+                    } else if allowExternalBeforeDeferral,
+                              kwEnd - start < 32,
+                              containsKeywordBefore(in: scalars, before: start, markedBefore: []) {
+                        preservesShortPrefixedHead = true
+                        deferredExternalSplit = true
                     } else {
-                        preservesShortPrefixedHead = kwEnd - start < 32
-                            && containsKeywordBefore(in: scalars, before: start, markedBefore: [])
+                        preservesShortPrefixedHead = false
                     }
                     if !preservesShortPrefixedHead {
                         let matchedStart = pos + 1
@@ -1358,6 +1398,7 @@ enum LogRedaction {
                                 start: matchedStart,
                                 end: currentEnd,
                                 isHighEntropy: true,
+                                hasDeferredKeywordSplit: false,
                                 matchedRange: matchedStart..<currentEnd
                             )
                         )
@@ -1372,7 +1413,15 @@ enum LogRedaction {
             pos -= 1
         }
         if currentEnd - start >= 32, tracker.isHighEntropy {
-            local.append(EntropyCandidate(start: start, end: currentEnd, isHighEntropy: true, matchedRange: nil))
+            local.append(
+                EntropyCandidate(
+                    start: start,
+                    end: currentEnd,
+                    isHighEntropy: true,
+                    hasDeferredKeywordSplit: deferredExternalSplit,
+                    matchedRange: nil
+                )
+            )
         }
         candidates.append(contentsOf: local.reversed())
     }

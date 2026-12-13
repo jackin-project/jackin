@@ -1065,6 +1065,19 @@ final class LogRedactionTests: XCTestCase {
         let nonKeywordHeadDottedSplit = "foo.bar." + "key" + "." + opaqueVal
         XCTAssertEqual(LogRedaction.redactLogMessage(nonKeywordHeadDottedSplit), "foo.bar.key.[REDACTED]")
         XCTAssertEqual(LogRedaction.boundedSummary(nonKeywordHeadDottedSplit), "foo.bar.key.[REDACTED]")
+        let revSecret = ["98765432", "10zyxwvu", "tSRQPONM", "LKJIHGFE", "DCBA"].joined()
+        let deferredSplitReproducers: [(String, String)] = [
+            (revSecret + "_Authorization a." + "key" + "." + revSecret, "[REDACTED] a.key.[REDACTED]"),
+            (revSecret + "_Authorization " + tokenKey + "." + ["12345", "67890"].joined() + "." + "key" + "." + revSecret, "[REDACTED] " + tokenKey + ".[REDACTED]"),
+            (opaquePrefix + "A1234567890abcdefghijk" + "key" + ".secret;secret." + revSecret, "[REDACTED];secret.[REDACTED]"),
+        ]
+        for (raw, expected) in deferredSplitReproducers {
+            let pass1 = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(pass1, expected, "Unexpected deferred split result for \(raw)")
+            XCTAssertFalse(pass1.contains(revSecret))
+            XCTAssertEqual(LogRedaction.redactLogMessage(pass1), pass1)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), expected)
+        }
         let skSample = "sk-" + "1234567890abcdef"
         let jwtSample = "eyJabc." + "def.ghi"
         let possessiveCases: [(String, String)] = [
