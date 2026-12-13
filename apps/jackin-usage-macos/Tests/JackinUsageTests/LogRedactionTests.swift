@@ -952,6 +952,96 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertEqual(LogRedaction.redactLogMessage(lowEntropy), lowEntropy)
     }
 
+    func testPostNormalizationRescanQuotedHeadersAndContractions() {
+        let tokenKey = "tok" + "en"
+        let passKey = "pass" + "word"
+        let sidKey = "si" + "d"
+        let respKey = "res" + "ponse"
+        let secretTail = "sec" + "ret_xyz"
+        let opaqueVal = "opaque" + "Token1234567890abcdefghijk"
+        let postEmailTokenNeighbor = "err a.'b@x.com " + tokenKey + "=';" + String(repeating: "a", count: 31) + "' " + opaqueVal
+        let expectedPostEmail = "err [EMAIL] " + tokenKey + "='[REDACTED]' [REDACTED]"
+        XCTAssertEqual(LogRedaction.redactLogMessage(postEmailTokenNeighbor), expectedPostEmail)
+        XCTAssertEqual(LogRedaction.redactLogMessage(expectedPostEmail), expectedPostEmail)
+        XCTAssertEqual(LogRedaction.boundedSummary(postEmailTokenNeighbor), expectedPostEmail)
+        let postZwEmail = "err 'o\u{200B}'brien@x.com 'hi " + tokenKey + "=';" + String(repeating: "a", count: 31) + "' " + opaqueVal
+        let zwRedacted = LogRedaction.redactLogMessage(postZwEmail)
+        XCTAssertFalse(zwRedacted.contains(opaqueVal))
+        XCTAssertFalse(zwRedacted.contains("aaaa"))
+        XCTAssertEqual(LogRedaction.redactLogMessage(zwRedacted), zwRedacted)
+        XCTAssertEqual(LogRedaction.boundedSummary(postZwEmail), zwRedacted)
+        let suffixAppendCases: [(String, String)] = [
+            ("Authorization: [REDACTED]\"" + secretTail + "\"", "Authorization: [REDACTED]"),
+            ("Authorization: [REDACTED]'" + secretTail + "'", "Authorization: [REDACTED]"),
+            ("Authorization: [REDACTED][" + secretTail + "]", "Authorization: [REDACTED]"),
+            ("Authorization: [REDACTED]." + secretTail, "Authorization: [REDACTED]"),
+            ("\"" + tokenKey + "\": \"[REDACTED]\\\"" + secretTail + "\"", "\"" + tokenKey + "\": \"[REDACTED]\""),
+            ("\"" + tokenKey + "\": \"[REDACTED]'" + secretTail + "'\"", "\"" + tokenKey + "\": \"[REDACTED]\""),
+            (tokenKey + "=[REDACTED]." + secretTail, tokenKey + "=[REDACTED]"),
+            (tokenKey + "=[REDACTED].extra", tokenKey + "=[REDACTED].extra"),
+            ("bearer [REDACTED].extra", "bearer [REDACTED].extra"),
+        ]
+        for (raw, expected) in suffixAppendCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected redacted tail result for \(raw)")
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let cookieEmpty = "Cookie: \"\"; " + sidKey + "=private-session-value"
+        let cookieMultiSemi = "Cookie: \"\"; ; " + sidKey + "=private-session-value"
+        let cookieSpace = "Cookie: \" \"; " + sidKey + "=private-session-value"
+        let setCookieEmpty = "Set-Cookie: \"\"; " + sidKey + "=private-session-value"
+        let cookieQuoted = "Cookie: \"a\"; " + sidKey + "=private-session-value"
+        let authDigestQuoted = "Authorization: \"Digest\", nonce=\"a" + "bc\", " + respKey + "=\"" + secretTail + "\""
+        let quotedHeaderCases: [(String, String)] = [
+            (cookieEmpty, "Cookie: [REDACTED]"),
+            (cookieMultiSemi, "Cookie: [REDACTED]"),
+            (cookieSpace, "Cookie: [REDACTED]"),
+            (setCookieEmpty, "Set-Cookie: [REDACTED]"),
+            (cookieQuoted, "Cookie: [REDACTED]"),
+            (authDigestQuoted, "Authorization: [REDACTED]"),
+            ("Cookie: \"\"", "Cookie: \"\""),
+        ]
+        for (raw, expected) in quotedHeaderCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected quoted header result for \(raw)")
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+        let bangSecret = "!a" + "bc123"
+        let eqContraction = "Authorization=" + secretTail + " can't login: " + passKey + "='" + bangSecret + "'"
+        let jsonKeyContraction = "\"Authorization\": " + secretTail + " can't login: " + passKey + "='" + bangSecret + "'"
+        let contractionCases: [(String, String)] = [
+            (eqContraction, "Authorization=[REDACTED]"),
+            (jsonKeyContraction, "\"Authorization\": [REDACTED]"),
+        ]
+        for (raw, expected) in contractionCases {
+            let redacted = LogRedaction.redactLogMessage(raw)
+            XCTAssertEqual(redacted, expected, "Unexpected contraction result for \(raw)")
+            XCTAssertFalse(redacted.contains(bangSecret))
+            XCTAssertEqual(LogRedaction.redactLogMessage(redacted), redacted)
+            XCTAssertEqual(LogRedaction.boundedSummary(raw), redacted)
+        }
+    }
+
+    func testRepeatedPlaceholderDotScalesLinearly() {
+        let start = ContinuousClock.now
+        let tokenKey = "tok" + "en"
+        let tokenDot = String(repeating: tokenKey + "=[REDACTED].", count: 4_000)
+        let authDot = String(repeating: "Authorization=[REDACTED].", count: 4_000)
+        let bearerDot = String(repeating: "bearer:[REDACTED].", count: 4_000)
+        let tokenExtraSpaced = String(repeating: tokenKey + "=[REDACTED].extra ", count: 4_000)
+        let authComma = String(repeating: "Authorization=[REDACTED]., ", count: 4_000)
+        let bearerExtraSpaced = String(repeating: "bearer:[REDACTED].extra ", count: 4_000)
+        XCTAssertEqual(LogRedaction.redactLogMessage(tokenDot), tokenKey + "=[REDACTED]")
+        XCTAssertEqual(LogRedaction.redactLogMessage(authDot), "Authorization=[REDACTED]")
+        XCTAssertEqual(LogRedaction.redactLogMessage(bearerDot), "bearer:[REDACTED]")
+        XCTAssertTrue(LogRedaction.redactLogMessage(tokenExtraSpaced).hasSuffix(ScrubbedText.ellipsis))
+        XCTAssertTrue(LogRedaction.redactLogMessage(authComma).hasSuffix(ScrubbedText.ellipsis))
+        XCTAssertTrue(LogRedaction.redactLogMessage(bearerExtraSpaced).hasSuffix(ScrubbedText.ellipsis))
+        XCTAssertLessThan(start.duration(to: .now), .seconds(5))
+    }
+
     func testAMillionRepeatedPeriodsScaleLinearlyWithoutQuadraticRescanning() {
         let start = ContinuousClock.now
         let millionDots = "key " + String(repeating: ".", count: 1_000_000)

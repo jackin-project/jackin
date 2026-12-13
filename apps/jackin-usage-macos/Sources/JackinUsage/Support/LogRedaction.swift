@@ -121,15 +121,31 @@ enum LogRedaction {
             with: "[EMAIL]"
         )
         let withoutNormalized = masking(paths, in: masking(accounts, in: withoutEmails, with: redacted), with: "[PATH]")
-        let withoutHighEntropy = ScrubbedText.masking(
-            withoutNormalized,
-            highEntropyNeighborRanges(in: withoutNormalized),
+        var current = withoutNormalized
+        for pass in 0..<3 {
+            let afterHighEntropy = ScrubbedText.masking(
+                current,
+                highEntropyNeighborRanges(in: current),
+                with: redacted
+            )
+            if pass == 0, afterHighEntropy == withoutCredentials {
+                return afterHighEntropy
+            }
+            let afterCredentials = ScrubbedText.masking(
+                afterHighEntropy,
+                credentialRanges(in: afterHighEntropy),
+                with: redacted
+            )
+            if afterCredentials == afterHighEntropy || afterCredentials == current {
+                return afterCredentials
+            }
+            current = afterCredentials
+        }
+        return ScrubbedText.masking(
+            current,
+            highEntropyNeighborRanges(in: current),
             with: redacted
         )
-        if withoutHighEntropy != withoutCredentials {
-            return ScrubbedText.masking(withoutHighEntropy, credentialRanges(in: withoutHighEntropy), with: redacted)
-        }
-        return withoutHighEntropy
     }
 
     private static func isEmailLocal(_ scalar: Unicode.Scalar) -> Bool {
@@ -177,6 +193,11 @@ enum LogRedaction {
         return result
     }
 
+    private enum CredentialScan {
+        case redact(Range<Int>)
+        case skip(to: Int)
+    }
+
     private static func credentialRanges(in scalars: [Unicode.Scalar]) -> [Range<Int>] {
         var ranges: [Range<Int>] = []
         var openQuotes: [QuoteDelimiter] = []
@@ -203,19 +224,31 @@ enum LogRedaction {
                 index += 1
                 continue
             }
-            if let match = matchHeaderOrKeyValue(in: scalars, at: index, openQuotes: openQuotes) {
-                ranges.append(match)
-                advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: match.lowerBound)
-                lastMatchEnd = match.upperBound
-                index = match.upperBound
+            if let scan = matchHeaderOrKeyValue(in: scalars, at: index, openQuotes: openQuotes) {
+                switch scan {
+                case .redact(let match):
+                    ranges.append(match)
+                    advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: match.lowerBound)
+                    lastMatchEnd = match.upperBound
+                    index = match.upperBound
+                case .skip(to: let nextIndex):
+                    advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: nextIndex)
+                    index = nextIndex
+                }
                 continue
             }
             if index == 0 || !isKeyChar(scalars[index - 1]),
-               let match = matchAuthScheme(in: scalars, at: index, openQuotes: openQuotes) {
-                ranges.append(match)
-                advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: match.lowerBound)
-                lastMatchEnd = match.upperBound
-                index = match.upperBound
+               let scan = matchAuthScheme(in: scalars, at: index, openQuotes: openQuotes) {
+                switch scan {
+                case .redact(let match):
+                    ranges.append(match)
+                    advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: match.lowerBound)
+                    lastMatchEnd = match.upperBound
+                    index = match.upperBound
+                case .skip(to: let nextIndex):
+                    advanceOpenQuotes(&openQuotes, in: scalars, from: index, to: nextIndex)
+                    index = nextIndex
+                }
                 continue
             }
             index += 1
@@ -227,7 +260,7 @@ enum LogRedaction {
         in scalars: [Unicode.Scalar],
         at index: Int,
         openQuotes: [QuoteDelimiter]
-    ) -> Range<Int>? {
+    ) -> CredentialScan? {
         let headerKey: [Unicode.Scalar]?
         let matchedKey: [Unicode.Scalar]?
         if index == 0 || !isKeyChar(scalars[index - 1]) {
@@ -275,47 +308,51 @@ enum LogRedaction {
         let valueStart: Int
         let valueTrimmedStart: Int
         let valueEnd: Int
+        var wasQuoted = false
         if let quoted = parseQuotedOrEscapedValue(in: scalars, at: cursor, outerOpenQuotes: effectiveOpenQuotes) {
             let trimmedStart = skipHorizontalWhitespace(in: scalars, from: quoted.start)
             let effectiveEnd = (!quoted.closed && quoted.end == scalars.count && quoted.end > quoted.start && scalars[quoted.end - 1] == ellipsisScalar)
                 ? quoted.end - 1
                 : quoted.end
-            guard trimmedStart < effectiveEnd else { return nil }
+            var continuedEnd: Int?
             if headerKey != nil,
                !hasClosingKeyQuote,
                separator == ":",
                quoted.closed,
                let closeDelim = quoteDelimiterForward(in: scalars, at: quoted.end) {
                 let afterQuote = skipHorizontalWhitespace(in: scalars, from: closeDelim.delimiterEnd)
-                if afterQuote < scalars.count,
-                   !isHeaderContinuationStop(
-                       in: scalars,
-                       at: afterQuote,
-                       enclosingBracket: enclosingBracket,
-                       effectiveOpenQuotes: effectiveOpenQuotes
-                   ) {
-                    let tailEnd = unquotedHeaderValueEnd(
-                        in: scalars,
-                        from: afterQuote,
-                        enclosingBracket: enclosingBracket,
-                        effectiveOpenQuotes: effectiveOpenQuotes,
-                        stopAtStructDelimiter: false
-                    )
-                    if tailEnd > afterQuote {
-                        valueStart = cursor
-                        valueTrimmedStart = cursor
-                        valueEnd = tailEnd
-                    } else {
-                        valueStart = quoted.start
-                        valueTrimmedStart = trimmedStart
-                        valueEnd = quoted.end
+                if afterQuote < scalars.count {
+                    var probeStart = afterQuote
+                    while probeStart < scalars.count, scalars[probeStart] == ";" || scalars[probeStart] == "," {
+                        probeStart = skipHorizontalWhitespace(in: scalars, from: probeStart + 1)
                     }
-                } else {
-                    valueStart = quoted.start
-                    valueTrimmedStart = trimmedStart
-                    valueEnd = quoted.end
+                    if probeStart < scalars.count,
+                       !isHeaderContinuationStop(
+                           in: scalars,
+                           at: probeStart,
+                           enclosingBracket: enclosingBracket,
+                           effectiveOpenQuotes: effectiveOpenQuotes
+                       ) {
+                        let tailEnd = unquotedHeaderValueEnd(
+                            in: scalars,
+                            from: probeStart,
+                            enclosingBracket: enclosingBracket,
+                            effectiveOpenQuotes: effectiveOpenQuotes,
+                            stopAtStructDelimiter: false
+                        )
+                        if tailEnd > probeStart {
+                            continuedEnd = tailEnd
+                        }
+                    }
                 }
+            }
+            if let continuedEnd {
+                valueStart = cursor
+                valueTrimmedStart = cursor
+                valueEnd = continuedEnd
             } else {
+                guard trimmedStart < effectiveEnd else { return nil }
+                wasQuoted = true
                 valueStart = quoted.start
                 valueTrimmedStart = trimmedStart
                 valueEnd = quoted.end
@@ -335,13 +372,17 @@ enum LogRedaction {
             valueTrimmedStart = valueStart
             valueEnd = unquotedScanEnd(in: scalars, from: valueStart, stopPredicate: isUnquotedStop)
         }
-        guard valueEnd > valueStart,
-              !isPlaceholderOnlyValue(in: scalars, range: valueTrimmedStart..<valueEnd),
-              !isTruncatedPlaceholder(in: scalars, range: valueTrimmedStart..<valueEnd),
-              !isTerminalEllipsisOnly(in: scalars, range: valueTrimmedStart..<valueEnd) else {
-            return nil
+        guard valueEnd > valueStart else { return nil }
+        if isPlaceholderOnlyValue(
+            in: scalars,
+            range: valueTrimmedStart..<valueEnd,
+            allowRedactedDotTail: !wasQuoted && headerKey == nil
+        )
+            || isTruncatedPlaceholder(in: scalars, range: valueTrimmedStart..<valueEnd)
+            || isTerminalEllipsisOnly(in: scalars, range: valueTrimmedStart..<valueEnd) {
+            return .skip(to: valueEnd)
         }
-        return valueStart..<valueEnd
+        return .redact(valueStart..<valueEnd)
     }
 
     private static func isHeaderContinuationStop(
@@ -370,7 +411,7 @@ enum LogRedaction {
         in scalars: [Unicode.Scalar],
         at index: Int,
         openQuotes: [QuoteDelimiter]
-    ) -> Range<Int>? {
+    ) -> CredentialScan? {
         guard let scheme = authSchemes.first(where: { matchesASCIICaseInsensitive($0, in: scalars, at: index) }) else {
             return nil
         }
@@ -385,24 +426,31 @@ enum LogRedaction {
         let valueStart: Int
         let valueTrimmedStart: Int
         let valueEnd: Int
+        let wasQuoted: Bool
         if let quoted = parseQuotedOrEscapedValue(in: scalars, at: cursor, outerOpenQuotes: openQuotes) {
             let trimmedStart = skipHorizontalWhitespace(in: scalars, from: quoted.start)
             guard isPlausibleQuotedValue(in: scalars, range: quoted.start..<quoted.end) else {
                 return nil
             }
+            wasQuoted = true
             valueStart = quoted.start
             valueTrimmedStart = trimmedStart
             valueEnd = quoted.end
         } else {
+            wasQuoted = false
             valueStart = cursor
             valueTrimmedStart = valueStart
             valueEnd = unquotedScanEnd(in: scalars, from: valueStart, stopPredicate: isAuthTokenStop)
         }
-        guard valueEnd > valueStart,
-              !isPlaceholderOnlyValue(in: scalars, range: valueTrimmedStart..<valueEnd),
-              !isTruncatedPlaceholder(in: scalars, range: valueTrimmedStart..<valueEnd),
-              !isTerminalEllipsisOnly(in: scalars, range: valueTrimmedStart..<valueEnd) else {
-            return nil
+        guard valueEnd > valueStart else { return nil }
+        if isPlaceholderOnlyValue(
+            in: scalars,
+            range: valueTrimmedStart..<valueEnd,
+            allowRedactedDotTail: !wasQuoted
+        )
+            || isTruncatedPlaceholder(in: scalars, range: valueTrimmedStart..<valueEnd)
+            || isTerminalEllipsisOnly(in: scalars, range: valueTrimmedStart..<valueEnd) {
+            return .skip(to: valueEnd)
         }
         let hasTerminalEllipsis = valueEnd == scalars.count
             && valueEnd > valueTrimmedStart
@@ -431,7 +479,7 @@ enum LogRedaction {
             }
             guard hasMarker else { return nil }
         }
-        return valueStart..<valueEnd
+        return .redact(valueStart..<valueEnd)
     }
 
     private static func resolveKeyStart(in scalars: [Unicode.Scalar], from index: Int, isHeader: Bool) -> Int {
@@ -547,15 +595,24 @@ enum LogRedaction {
             return index + bs
         }
         if !afterMaskedSpan,
-           scalars[index] == "'",
-           index > 0,
-           ScrubbedText.isWord(scalars[index - 1]),
-           index + 1 < limit,
-           ScrubbedText.isWord(scalars[index + 1]) {
+           isWordContraction(in: scalars, at: index, minBefore: 0, limit: limit) {
             return index + 1
         }
         applyQuoteEvent(quote: scalars[index], depth: 0, openQuotes: &openQuotes)
         return index + 1
+    }
+
+    private static func isWordContraction(
+        in scalars: [Unicode.Scalar],
+        at index: Int,
+        minBefore: Int,
+        limit: Int
+    ) -> Bool {
+        scalars[index] == "'"
+            && index > minBefore
+            && ScrubbedText.isWord(scalars[index - 1])
+            && index + 1 < limit
+            && ScrubbedText.isWord(scalars[index + 1])
     }
 
     private static func advanceOpenQuotes(
@@ -828,9 +885,9 @@ enum LogRedaction {
                             end += bs + 1
                             continue
                         }
-                        if info.depth == 0
-                            || (stopAtStructDelimiter
-                                && !isUnclosedInnerQuoteStart(in: scalars, at: end, start: start, delimiterEnd: end + bs + 1)) {
+                        if stopAtStructDelimiter
+                            && (info.depth == 0
+                                || !isUnclosedInnerQuoteStart(in: scalars, at: end, start: start, delimiterEnd: end + bs + 1)) {
                             end += info.textSlashes
                             break
                         }
@@ -846,6 +903,7 @@ enum LogRedaction {
             if stopAtStructDelimiter, isHeaderEqualsDelimiter(current) { break }
             if stopAtStructDelimiter,
                (current == "\"" || current == "'"),
+               !isWordContraction(in: scalars, at: end, minBefore: start, limit: scalars.count),
                !isUnclosedInnerQuoteStart(in: scalars, at: end, start: start, delimiterEnd: end + 1) {
                 break
             }
@@ -931,7 +989,8 @@ enum LogRedaction {
 
     private static func isPlaceholderOnlyValue(
         in scalars: [Unicode.Scalar],
-        range: Range<Int>
+        range: Range<Int>,
+        allowRedactedDotTail: Bool = false
     ) -> Bool {
         var pos = range.lowerBound
         var sawPlaceholder = false
@@ -958,13 +1017,14 @@ enum LogRedaction {
             || isTruncatedPlaceholder(in: scalars, range: pos..<range.upperBound) {
             return true
         }
-        if startedWithRedacted, pos == range.lowerBound + redactedLength {
-            let next = scalars[pos]
-            if next == "\"" || next == "'" || next == "\\" || next == "[" {
-                return true
-            }
-            if next == "." {
-                return !scalars[pos..<range.upperBound].contains(where: { $0.properties.isWhitespace })
+        if allowRedactedDotTail,
+           startedWithRedacted,
+           pos == range.lowerBound + redactedLength,
+           scalars[pos] == ".",
+           pos + 1 < range.upperBound {
+            let tail = (pos + 1)..<range.upperBound
+            return tail.count <= 16 && scalars[tail].allSatisfy {
+                ($0 >= "a" && $0 <= "z") || ($0 >= "A" && $0 <= "Z")
             }
         }
         return false
@@ -1376,11 +1436,7 @@ enum LogRedaction {
                         end += placeholderLength
                         continue
                     }
-                    if scalars[end] == "'",
-                       end > leadingEnd,
-                       ScrubbedText.isWord(scalars[end - 1]),
-                       end + 1 < scalars.count,
-                       ScrubbedText.isWord(scalars[end + 1]) {
+                    if isWordContraction(in: scalars, at: end, minBefore: leadingEnd, limit: scalars.count) {
                         end += 1
                         payloadCount += 1
                         continue
