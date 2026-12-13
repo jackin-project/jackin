@@ -4,6 +4,7 @@
 use super::{AccountRegistry, ConnectionError, CredentialVersion, uuid};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,16 +75,48 @@ impl AccountRegistry {
         expected: &BrowserRefreshRevision,
         now: i64,
         kind: FailureKind,
+        retry_after: Option<u64>,
         message: &str,
     ) -> Result<(), ConnectionError> {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if browser_refresh_revision(&tx, id)?.as_ref() == Some(expected) {
-            write_failure(&tx, id, expected.version, now, kind, None, message)?;
+            write_failure(
+                &tx,
+                id,
+                expected.version,
+                now,
+                kind,
+                retry_after,
+                true,
+                message,
+            )?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn clear_browser_timeout_failure(
+        &mut self,
+        id: Uuid,
+        expected: &BrowserRefreshRevision,
+    ) -> Result<bool, ConnectionError> {
+        let timeout_kind =
+            serde_json::to_string(&FailureKind::Timeout).map_err(|_| ConnectionError::Changed)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let cleared = if browser_refresh_revision(&tx, id)?.as_ref() == Some(expected) {
+            tx.execute(
+                "DELETE FROM refresh_failures WHERE id=?1 AND slot=?2 AND kind=?3",
+                params![id.to_string(), expected.version.0.to_string(), timeout_kind],
+            )? > 0
+        } else {
+            false
+        };
+        tx.commit()?;
+        Ok(cleared)
     }
 
     pub fn failure(&self, id: Uuid) -> Result<Option<RefreshFailure>, ConnectionError> {
@@ -128,12 +161,45 @@ impl AccountRegistry {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        write_failure(&tx, id, version, now, kind, retry_after, message)?;
+        write_failure(&tx, id, version, now, kind, retry_after, false, message)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn record_refresh_failure(
+        &mut self,
+        id: Uuid,
+        version: CredentialVersion,
+        now: i64,
+        kind: FailureKind,
+        retry_after: Option<u64>,
+        message: &str,
+    ) -> Result<(), ConnectionError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        write_failure(&tx, id, version, now, kind, retry_after, true, message)?;
         tx.commit()?;
         Ok(())
     }
 }
 
+fn jitter_basis_points(id: Uuid, now: i64, failures: u32) -> u64 {
+    let mut hasher = Sha256::new();
+    hasher.update(id.as_bytes());
+    hasher.update(now.to_le_bytes());
+    hasher.update(failures.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    let hash = u64::from_le_bytes(bytes);
+    8500 + (hash % 3001)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal failure persistence helper with explicit jitter flag"
+)]
 pub(super) fn write_failure(
     tx: &rusqlite::Connection,
     id: Uuid,
@@ -141,6 +207,7 @@ pub(super) fn write_failure(
     now: i64,
     kind: FailureKind,
     retry_after: Option<u64>,
+    jitter: bool,
     message: &str,
 ) -> Result<(), ConnectionError> {
     let prior: u32 = tx
@@ -152,14 +219,26 @@ pub(super) fn write_failure(
         .optional()?
         .unwrap_or(0);
     let failures = prior.saturating_add(u32::from(kind != FailureKind::Network));
-    let default_wait = 300_i64
+    let base_wait = 300_u64
         .saturating_mul(1 << failures.saturating_sub(1).min(4))
         .min(3600);
+    let wait_secs = if jitter {
+        let bp = jitter_basis_points(id, now, failures);
+        (((u128::from(base_wait) * u128::from(bp)) / 10_000) as u64).min(3600)
+    } else {
+        base_wait
+    };
+    let default_wait = i64::try_from(wait_secs).unwrap_or(3600);
     let wait = match kind {
         FailureKind::Authentication | FailureKind::Limitation => 3600,
         FailureKind::Network => 300,
         FailureKind::RateLimited => retry_after.map_or(default_wait, |seconds| {
-            i64::try_from(seconds).unwrap_or(3600).clamp(0, 3600)
+            let secs = i64::try_from(seconds).unwrap_or(3600);
+            if secs == 0 {
+                default_wait
+            } else {
+                secs.clamp(1, 3600)
+            }
         }),
         _ => default_wait,
     };

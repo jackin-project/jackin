@@ -32,6 +32,7 @@ mod text;
 pub mod view;
 mod window;
 
+pub use accounts::claude_inter_account_delay;
 pub use deps::*;
 pub use host::*;
 pub use model::*;

@@ -25,6 +25,7 @@ import {
   normalizeIdentity,
   pageIdentity,
   parseHostMessage,
+  parseRetryAfterSeconds,
   readResponseText,
   safeOrigin,
   sanitizeRecipe,
@@ -48,11 +49,11 @@ const OPEN_AI_IGNORED_COOKIES = new Set(["__cf_bm", "_cfuvid", "__stripe_mid", "
 const KEEPALIVE_ALARM = "jackin-usage-keepalive";
 const RECONNECT_DELAYS = [1000, 2000, 5000, 15000, 30000] as const;
 const HANDSHAKE_TIMEOUT_MS = 15000;
-const REFRESH_TIMEOUT_MS = 8000;
-const FETCH_TIMEOUT_MS = 3500;
-const OPENAI_TAB_QUERY_TIMEOUT_MS = 1000;
-const OPENAI_RELOAD_WAIT_MS = 3500;
-const OPENAI_RETRY_RESERVE_MS = 2000;
+const REFRESH_TIMEOUT_MS = 15_000;
+const FETCH_TIMEOUT_MS = 6_000;
+const OPENAI_TAB_QUERY_TIMEOUT_MS = 1_500;
+const OPENAI_RELOAD_WAIT_MS = 6_000;
+const OPENAI_RETRY_RESERVE_MS = 5_000;
 const OPENAI_RELOAD_COOLDOWN_MS = 60_000;
 const REFRESH_CONCURRENCY = 4;
 const MAX_MANUAL_BATCHES = 4;
@@ -143,11 +144,11 @@ class BillingFailure extends Error {
 type BillingResult =
   | { status: "captured"; identity: string; pageUrl: string; observedAtMs: number; responses: ObservedResponse[] }
   | { status: "not_signed_in" | "identity_mismatch" }
-  | { status: "error"; code: RefreshFailure };
+  | { status: "error"; code: RefreshFailure; retryAfterSeconds?: number };
 
 type ReplayFailure =
   | { status: "unauthorized" | "redirected" }
-  | { status: "error"; code: RefreshFailure; httpStatus?: number };
+  | { status: "error"; code: RefreshFailure; httpStatus?: number; retryAfterSeconds?: number };
 
 type ReplayResult = { status: "observed"; response: ObservedResponse } | ReplayFailure;
 
@@ -1262,7 +1263,17 @@ function httpErrorCode(status: number): RefreshFailure {
 function httpFailure(response: Response): ReplayFailure | null {
   if (redirected(response)) return { status: "redirected" };
   if (response.status === 401) return { status: "unauthorized" };
-  return response.ok ? null : { status: "error", code: httpErrorCode(response.status), httpStatus: response.status };
+  if (response.ok) return null;
+  const code = httpErrorCode(response.status);
+  const retryAfterSeconds = response.status === 429
+    ? parseRetryAfterSeconds(response.headers.get("Retry-After"))
+    : undefined;
+  return {
+    status: "error",
+    code,
+    httpStatus: response.status,
+    ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+  };
 }
 
 function fetchBilling(
@@ -1444,7 +1455,13 @@ async function refreshOpenAi(
     if (replay.status === "unauthorized") await forgetBearer(bearer);
   }
   if (replay.status !== "captured") {
-    if (replay.status === "error") return { status: "error", code: replay.code };
+    if (replay.status === "error") {
+      return {
+        status: "error",
+        code: replay.code,
+        ...(replay.retryAfterSeconds !== undefined ? { retryAfterSeconds: replay.retryAfterSeconds } : {}),
+      };
+    }
     if (replay.status === "identity_mismatch") return { status: "identity_mismatch" };
     return { status: "not_signed_in" };
   }
@@ -1494,7 +1511,7 @@ async function replayGoogleRecipe(
   const replay = await fetchBilling(requestUrl, { method: recipe.method, headers, body: recipe.requestBody }, "google-cloud-billing", identity, signal);
   if (!apiKey && (origin === GOOGLE_API || origin === GOOGLE_CONSOLE_API) &&
       (replay.status === "unauthorized" || (replay.status === "error" && replay.httpStatus === 403))) {
-    return { status: "error", code: "capture_unavailable" };
+    return { status: "unauthorized" };
   }
   return replay;
 }
@@ -1517,11 +1534,19 @@ async function refreshGoogle(identity: string, observedAtMs: number, signal: Abo
     ? asRecord(asRecord(session[GOOGLE_HEADERS_KEY])?.[identity]) : null;
   const results = await Promise.all(recipes.map((recipe) =>
     replayGoogleRecipe(recipe, identity, authorization, headers, signal)
-      .catch((error: unknown): ReplayResult => ({ status: "error", code: failureCode(error) }))));
+      .catch((error: unknown): ReplayResult => ({
+        status: "error",
+        code: failureCode(error),
+      }))));
   const responses = results.flatMap((entry) => entry.status === "observed" ? [entry.response] : []);
   if (responses.length) return { status: "captured", identity, observedAtMs, pageUrl: `${GOOGLE_ORIGIN}/billing/${identity}`, responses };
   if (results.every((entry) => entry.status === "unauthorized" || entry.status === "redirected")) return { status: "not_signed_in" };
-  return { status: "error", code: results.find((entry) => entry.status === "error")?.code ?? "capture_unavailable" };
+  const firstError = results.find((entry) => entry.status === "error");
+  return {
+    status: "error",
+    code: firstError?.code ?? "capture_unavailable",
+    ...(firstError?.retryAfterSeconds !== undefined ? { retryAfterSeconds: firstError.retryAfterSeconds } : {}),
+  };
 }
 
 async function waitForSlot(signal: AbortSignal, manual: boolean): Promise<void> {
@@ -1607,8 +1632,20 @@ function startPassive(provider: Provider, identity: string | null, updated = fal
   });
 }
 
-function result(target: Target, status: RefreshResult["status"], code?: RefreshFailure): RefreshResult {
-  return { account_id: target.account_id, status, ...(code ? { code } : {}) };
+function result(
+  target: Target,
+  status: RefreshResult["status"],
+  code?: RefreshFailure,
+  retryAfterSeconds?: number,
+): RefreshResult {
+  return {
+    account_id: target.account_id,
+    status,
+    ...(code ? { code } : {}),
+    ...(status === "error" && code === "rate_limited" && retryAfterSeconds !== undefined
+      ? { retry_after_seconds: retryAfterSeconds }
+      : {}),
+  };
 }
 
 async function refreshTarget(current: Connection, requestId: string, target: Target, signal: AbortSignal): Promise<RefreshResult> {
@@ -1616,7 +1653,7 @@ async function refreshTarget(current: Connection, requestId: string, target: Tar
   if (!identity) return result(target, "identity_mismatch");
   try {
     const billing = await refreshBilling(target.provider, identity, signal, true);
-    if (billing.status === "error") return result(target, "error", billing.code);
+    if (billing.status === "error") return result(target, "error", billing.code, billing.retryAfterSeconds);
     if (billing.status !== "captured") return result(target, billing.status);
     signal.throwIfAborted();
     const capture = makeReplayCapture(target.provider, requestId, billing);

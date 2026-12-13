@@ -77,7 +77,7 @@ async fn claude_currency_grants_and_manual_read_floor() -> Result<()> {
     let http = http(&server, p)?;
     let grants = "/api/oauth/usage?cedar_ember=1&skip_spend=1";
     server.serve(p,Method::Get,"/api/oauth/usage",ok(json!({"limits":[{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":70}],"extra_usage":{"is_enabled":true,"currency":"EUR","decimal_places":2,"used_credits":0,"monthly_limit":100000}})).requires_header("anthropic-beta","oauth-2025-04-20"));
-    server.serve(p,Method::Get,grants,ok(json!({"cedar_ember":{"eligible":true,"next_grant_id":"g","grants":[{"id":"g","resets_left":2,"ends_at":1000,"type":"full","usable_now":true,"gives_back_weekly":true}]}})).requires_header("user-agent","claude-cli/2.1.294 (external, cli)"));
+    server.serve(p,Method::Get,grants,ok(json!({"cedar_ember":{"eligible":true,"next_grant_id":"g","grants":[{"id":"g","resets_left":2,"ends_at":2000,"type":"full","usable_now":true,"gives_back_weekly":true}]}})).requires_header("user-agent","claude-cli/2.1.294 (external, cli)"));
     server.serve(
         p,
         Method::Get,
@@ -112,7 +112,7 @@ async fn claude_currency_grants_and_manual_read_floor() -> Result<()> {
         grants,
         ok(json!({"cedar_ember":{"eligible":true,"grants":[]}})),
     );
-    for (now, count) in [(899, 2), (900, 0)] {
+    for (now, count) in [(1799, 2), (1800, 0)] {
         out = read_with_policy(
             UsageProvider::Claude,
             &http,
@@ -244,7 +244,7 @@ async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<
         &http,
         &key(),
         Some(org),
-        Timestamp(3700),
+        Timestamp(7300),
         Some(&cached),
     )
     .await?;
@@ -252,7 +252,7 @@ async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<
         failed["resources"]["prepaidCredits"],
         first["resources"]["prepaidCredits"]
     );
-    assert_eq!(failed["prepaidReadAt"], 3700);
+    assert_eq!(failed["prepaidReadAt"], 7300);
     server.replace(
         p,
         Method::Get,
@@ -264,7 +264,7 @@ async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<
         &http,
         &key(),
         Some(org),
-        Timestamp(3800),
+        Timestamp(7400),
         Some(&failed),
     )
     .await?;
@@ -278,7 +278,7 @@ async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<
         &http,
         &key(),
         Some(org),
-        Timestamp(7400),
+        Timestamp(14700),
         Some(&throttled),
     )
     .await?;
@@ -286,22 +286,21 @@ async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<
         forbidden["resources"]["prepaidCredits"],
         first["resources"]["prepaidCredits"]
     );
-    assert_eq!(forbidden["prepaidReadAt"], 7400);
+    assert_eq!(forbidden["prepaidReadAt"], 14700);
     server.replace(p, Method::Get, &prepaid_path, Route::status(429));
     let limited = read(
         UsageProvider::Claude,
         &http,
         &key(),
         Some(org),
-        Timestamp(11100),
+        Timestamp(22100),
         Some(&forbidden),
     )
-    .await?;
-    assert_eq!(
-        limited["resources"]["prepaidCredits"],
-        first["resources"]["prepaidCredits"]
-    );
-    assert_eq!(limited["prepaidReadAt"], 11100);
+    .await;
+    assert!(matches!(
+        limited,
+        Err(jackin_usage_provider_core::ProviderError::RateLimited { .. })
+    ));
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
@@ -423,12 +422,12 @@ async fn claude_prepaid_uses_only_context_org_and_currency_exponents() -> Result
         &http,
         &key(),
         Some(org),
-        Timestamp(3700),
+        Timestamp(7300),
         Some(&jpy),
     )
     .await?;
     assert!(invalid["resources"].get("prepaidCredits").is_none());
-    assert_eq!(invalid["prepaidReadAt"], 3700);
+    assert_eq!(invalid["prepaidReadAt"], 7300);
     server.replace(
         p,
         Method::Get,
@@ -440,7 +439,7 @@ async fn claude_prepaid_uses_only_context_org_and_currency_exponents() -> Result
         &http,
         &key(),
         Some(org),
-        Timestamp(7400),
+        Timestamp(14700),
         Some(&invalid),
     )
     .await?;
@@ -500,7 +499,7 @@ async fn claude_prepaid_expiry_ignores_exhausted_tranches() -> Result<()> {
         &http,
         &key(),
         Some(org),
-        Timestamp(3700),
+        Timestamp(7300),
         Some(&first),
     )
     .await?;
@@ -558,6 +557,35 @@ async fn claude_prepaid_resolves_organization_from_profile_when_context_has_none
         json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
     );
     assert_eq!(out["prepaidReadAt"], 0);
+    assert_eq!(out["profileOrg"], org);
+
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        Route::status(500).requires_header("x-must-not-be-called", "1"),
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &prepaid_path,
+        ok(json!({"amount":420,"currency":"USD","tranches":[{"remaining_amount_minor_units":420,"expires_at":"2028-01-01T00:00:00Z","currency":"USD"}]})),
+    );
+    let refreshed = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&out),
+    )
+    .await?;
+    assert_eq!(
+        refreshed["resources"]["prepaidCredits"],
+        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":420.0,"expires_at":1830297600})
+    );
+    assert_eq!(refreshed["prepaidReadAt"], 7200);
+    assert_eq!(refreshed["profileOrg"], org);
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
@@ -717,7 +745,7 @@ async fn claude_prepaid_per_org_primary_and_additional_with_sanitized_labels() -
         &http,
         &key(),
         Some(org),
-        Timestamp(3700),
+        Timestamp(7300),
         Some(&cached),
     )
     .await?;
@@ -726,7 +754,7 @@ async fn claude_prepaid_per_org_primary_and_additional_with_sanitized_labels() -
         refreshed["resources"][format!("prepaidCredits/{other}")],
         first["resources"][format!("prepaidCredits/{other}")]
     );
-    assert_eq!(refreshed["prepaidReadAt"], 3700);
+    assert_eq!(refreshed["prepaidReadAt"], 7300);
     server.replace(
         p,
         Method::Get,
@@ -738,7 +766,7 @@ async fn claude_prepaid_per_org_primary_and_additional_with_sanitized_labels() -
         &http,
         &key(),
         Some(org),
-        Timestamp(7400),
+        Timestamp(14700),
         Some(&refreshed),
     )
     .await?;
@@ -787,7 +815,7 @@ async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() ->
         &http,
         &key(),
         Some(org),
-        Timestamp(3700),
+        Timestamp(7300),
         Some(&prior),
     )
     .await?;
@@ -805,7 +833,7 @@ async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() ->
         &http,
         &key(),
         Some(org),
-        Timestamp(7400),
+        Timestamp(14700),
         Some(&prior),
     )
     .await?;
@@ -828,7 +856,7 @@ async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() ->
         &http,
         &key(),
         Some(org),
-        Timestamp(11100),
+        Timestamp(22100),
         Some(&prior),
     )
     .await?;
@@ -845,7 +873,7 @@ async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() ->
         &http,
         &key(),
         Some(org),
-        Timestamp(14800),
+        Timestamp(29500),
         Some(&prior),
     )
     .await?;
@@ -917,7 +945,7 @@ async fn claude_prepaid_uses_resolved_org_when_organizations_unusable() -> Resul
         &http,
         &key(),
         Some(org),
-        Timestamp(3700),
+        Timestamp(7300),
         Some(&first),
     )
     .await?;
@@ -995,7 +1023,7 @@ async fn claude_prepaid_primary_change_remaps_cached_balances() -> Result<()> {
         &http,
         &key(),
         None,
-        Timestamp(3700),
+        Timestamp(7300),
         Some(&first),
     )
     .await?;
@@ -1010,7 +1038,7 @@ async fn claude_prepaid_primary_change_remaps_cached_balances() -> Result<()> {
             .is_none()
     );
     assert_eq!(second["prepaidPrimary"], b);
-    assert_eq!(second["prepaidReadAt"], 3700);
+    assert_eq!(second["prepaidReadAt"], 7300);
     server.replace(
         p,
         Method::Get,
@@ -1028,7 +1056,7 @@ async fn claude_prepaid_primary_change_remaps_cached_balances() -> Result<()> {
         &http,
         &key(),
         None,
-        Timestamp(7400),
+        Timestamp(14700),
         Some(&second),
     )
     .await?;
@@ -1069,13 +1097,13 @@ async fn claude_prepaid_unusable_enumeration_without_resolved_org_keeps_prior() 
         &http,
         &key(),
         None,
-        Timestamp(3700),
+        Timestamp(7300),
         Some(&prior),
     )
     .await?;
     assert_eq!(out["resources"]["prepaidCredits"]["available"], 500.0);
     assert_eq!(out["prepaidPrimary"], a);
-    assert_eq!(out["prepaidReadAt"], 3700);
+    assert_eq!(out["prepaidReadAt"], 7300);
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
@@ -1371,5 +1399,788 @@ async fn grok_distinguishes_team_and_proto_zero_from_invalid_personal_quota() ->
         .await
         .expect_err("invalid quota percentages must be rejected");
     assert!(server.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_profile_receives_full_headers_and_caches_plan_by_trigger() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        ok(json!({"organization":{"organization_type":"claude_max"}}))
+            .requires_header("anthropic-beta", "oauth-2025-04-20")
+            .requires_header("content-type", "application/json")
+            .requires_header("user-agent", "claude-cli/2.1.294 (external, cli)"),
+    );
+    let first = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(first["plan"], "Max");
+    assert_eq!(first["planReadAt"], 0);
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        ok(json!({"organization":{"organization_type":"claude_pro"}})),
+    );
+    let manual_cached = read_with_policy(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(3599),
+        Some(&first),
+        true,
+    )
+    .await?;
+    assert_eq!(manual_cached["plan"], "Max");
+    let manual_due = read_with_policy(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(3600),
+        Some(&manual_cached),
+        true,
+    )
+    .await?;
+    assert_eq!(manual_due["plan"], "Pro");
+    assert_eq!(manual_due["planReadAt"], 3600);
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        ok(json!({"organization":{"organization_type":"claude_enterprise"}})),
+    );
+    let scheduled_cached = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(89999),
+        Some(&manual_due),
+    )
+    .await?;
+    assert_eq!(scheduled_cached["plan"], "Pro");
+    let scheduled_due = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(90000),
+        Some(&scheduled_cached),
+    )
+    .await?;
+    assert_eq!(scheduled_due["plan"], "Enterprise");
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_sub_request_429_halts_immediately_on_grants_and_profile() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        Route::status(429).reply_header("Retry-After", "45"),
+    );
+    let grants_err = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await
+    .err()
+    .ok_or("expected grants 429")?;
+    assert!(matches!(
+        grants_err,
+        jackin_usage_provider_core::ProviderError::RateLimited {
+            retry_after_seconds: Some(45)
+        }
+    ));
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        Route::status(429).reply_header("Retry-After", "60"),
+    );
+    let profile_err = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await
+    .err()
+    .ok_or("expected profile 429")?;
+    assert!(matches!(
+        profile_err,
+        jackin_usage_provider_core::ProviderError::RateLimited {
+            retry_after_seconds: Some(60)
+        }
+    ));
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_caches_working_endpoints_and_negative_caches_404s_for_6h() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(404),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/organizations",
+        ok(json!([{"uuid":org,"name":"Org"}])),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        Route::status(404),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/organizations/{org}/prepaid/credits"),
+        ok(json!({"amount":400,"currency":"USD"})),
+    );
+    let first = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        first["prepaidOrgUrl"],
+        "https://api.anthropic.com/api/organizations"
+    );
+    assert_eq!(first["prepaidCreditVariant"], "platform");
+    server.replace(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(404).requires_header("x-must-not-be-called", "1"),
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        Route::status(404).requires_header("x-must-not-be-called", "1"),
+    );
+    let second = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&first),
+    )
+    .await?;
+    assert_eq!(second["resources"]["prepaidCredits"]["available"], 400.0);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+
+    let server_neg = UsageServer::start().await?;
+    let http_neg = self::http(&server_neg, p)?;
+    server_neg.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server_neg.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server_neg.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server_neg.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(404),
+    );
+    server_neg.serve(p, Method::Get, "/api/organizations", Route::status(404));
+    let neg_first = read(
+        UsageProvider::Claude,
+        &http_neg,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(neg_first["prepaidNegativeAt"], 0);
+    server_neg.replace(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(404).requires_header("x-must-not-be-called", "1"),
+    );
+    server_neg.replace(
+        p,
+        Method::Get,
+        "/api/organizations",
+        Route::status(404).requires_header("x-must-not-be-called", "1"),
+    );
+    let neg_skip = read(
+        UsageProvider::Claude,
+        &http_neg,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&neg_first),
+    )
+    .await?;
+    assert_eq!(neg_skip["prepaidNegativeAt"], 0);
+    assert!(
+        server_neg.mismatches().is_empty(),
+        "{:?}",
+        server_neg.mismatches()
+    );
+    server_neg.replace(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(404),
+    );
+    server_neg.replace(p, Method::Get, "/api/organizations", Route::status(404));
+    let _neg_retry = read(
+        UsageProvider::Claude,
+        &http_neg,
+        &key(),
+        None,
+        Timestamp(21600),
+        Some(&neg_skip),
+    )
+    .await?;
+    assert!(
+        server_neg.mismatches().is_empty(),
+        "{:?}",
+        server_neg.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_multi_org_prepaid_negative_caches_only_404_org() -> Result<()> {
+    let p = Provider::Claude;
+    let multi_server = UsageServer::start().await?;
+    let multi_http = http(&multi_server, p)?;
+    let org_a = uuid::Uuid::from_u128(0xaaaa);
+    let org_b = uuid::Uuid::from_u128(0xbbbb);
+    multi_server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    multi_server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    multi_server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    multi_server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([
+            {"uuid": org_a.to_string(), "name": "Primary"},
+            {"uuid": org_b.to_string(), "name": "Missing"}
+        ])),
+    );
+    multi_server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org_a}/prepaid/credits"),
+        ok(json!({"amount":900,"currency":"USD"})),
+    );
+    multi_server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org_b}/prepaid/credits"),
+        Route::status(404),
+    );
+    multi_server.serve(
+        p,
+        Method::Get,
+        &format!("/api/organizations/{org_b}/prepaid/credits"),
+        Route::status(404),
+    );
+    let multi_first = read(
+        UsageProvider::Claude,
+        &multi_http,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        multi_first["resources"]["prepaidCredits"]["available"],
+        900.0
+    );
+    assert!(multi_first.get("prepaidNegativeAt").is_none());
+    multi_server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org_a}/prepaid/credits"),
+        ok(json!({"amount":1200,"currency":"USD"})),
+    );
+    multi_server.replace(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org_b}/prepaid/credits"),
+        Route::status(404).requires_header("x-must-not-be-called", "1"),
+    );
+    multi_server.replace(
+        p,
+        Method::Get,
+        &format!("/api/organizations/{org_b}/prepaid/credits"),
+        Route::status(404).requires_header("x-must-not-be-called", "1"),
+    );
+    let multi_second = read(
+        UsageProvider::Claude,
+        &multi_http,
+        &key(),
+        None,
+        Timestamp(7200),
+        Some(&multi_first),
+    )
+    .await?;
+    assert_eq!(
+        multi_second["resources"]["prepaidCredits"]["available"],
+        1200.0
+    );
+    assert!(
+        multi_server.mismatches().is_empty(),
+        "{:?}",
+        multi_server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn openrouter_caches_keys_and_activity_by_trigger() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Openrouter;
+    let now = time::macros::datetime!(2026-11-22 12:00 UTC).unix_timestamp();
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/key",
+        ok(json!({"data":{"is_management_key":true,"is_free_tier":false}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/credits",
+        ok(json!({"data":{"total_credits":100,"total_usage":10}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/keys?include_disabled=true&include_expired=true&offset=0",
+        ok(json!({"data":[{"usage":1.25,"usage_daily":0.5,"usage_weekly":1.0,"usage_monthly":1.25}]})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/activity",
+        ok(json!({"data":[{"date":"2026-11-21","model":"x","usage":0.5,"requests":1,"prompt_tokens":10,"completion_tokens":5,"reasoning_tokens":0}]})),
+    );
+    let method = jackin_usage::connected::KeyConnection::OpenRouter;
+    let secret = Secret::new("fixture-access".to_owned());
+    let first = method
+        .read_with_policy(&server.endpoints(), &secret, Timestamp(now), None, false)
+        .await?;
+    assert_eq!(first["keysReadAt"], now);
+    assert_eq!(first["period_spend"]["thisMonth"]["spend"], "1.25");
+    server.replace(
+        p,
+        Method::Get,
+        "/api/v1/keys?include_disabled=true&include_expired=true&offset=0",
+        Route::status(500).requires_header("x-must-not-be-called", "1"),
+    );
+    server.replace(
+        p,
+        Method::Get,
+        "/api/v1/activity",
+        Route::status(500).requires_header("x-must-not-be-called", "1"),
+    );
+    let manual_cached = method
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(now + 899),
+            Some(&first),
+            true,
+        )
+        .await?;
+    assert_eq!(manual_cached["period_spend"], first["period_spend"]);
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    server.replace(
+        p,
+        Method::Get,
+        "/api/v1/keys?include_disabled=true&include_expired=true&offset=0",
+        ok(json!({"data":[{"usage":2.5,"usage_daily":0.5,"usage_weekly":1.0,"usage_monthly":2.5}]})),
+    );
+    server.replace(
+        p,
+        Method::Get,
+        "/api/v1/activity",
+        ok(json!({"data":[{"date":"2026-11-21","model":"x","usage":0.5,"requests":1,"prompt_tokens":10,"completion_tokens":5,"reasoning_tokens":0}]})),
+    );
+    let manual_due = method
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(now + 900),
+            Some(&manual_cached),
+            true,
+        )
+        .await?;
+    assert_eq!(manual_due["period_spend"]["thisMonth"]["spend"], "2.5");
+    assert_eq!(manual_due["keysReadAt"], now + 900);
+    Ok(())
+}
+
+#[tokio::test]
+async fn openrouter_invalidates_cached_keys_across_utc_midnight() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Openrouter;
+    let before_midnight = time::macros::datetime!(2026-11-22 23:55 UTC).unix_timestamp();
+    let after_midnight = time::macros::datetime!(2026-11-23 00:05 UTC).unix_timestamp();
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/key",
+        ok(json!({"data":{"is_management_key":true,"is_free_tier":false}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/credits",
+        ok(json!({"data":{"total_credits":100,"total_usage":10}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/keys?include_disabled=true&include_expired=true&offset=0",
+        ok(json!({"data":[{"usage":1.25,"usage_daily":0.5,"usage_weekly":1.0,"usage_monthly":1.25}]})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/v1/activity",
+        ok(json!({"data":[{"date":"2026-11-21","model":"x","usage":0.5,"requests":1,"prompt_tokens":10,"completion_tokens":5,"reasoning_tokens":0}]})),
+    );
+    let method = jackin_usage::connected::KeyConnection::OpenRouter;
+    let secret = Secret::new("fixture-access".to_owned());
+    let before = method
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(before_midnight),
+            None,
+            false,
+        )
+        .await?;
+    assert_eq!(before["keysReadAt"], before_midnight);
+    assert_eq!(before["period_spend"]["today"]["spend"], "0.5");
+
+    server.replace(
+        p,
+        Method::Get,
+        "/api/v1/keys?include_disabled=true&include_expired=true&offset=0",
+        ok(json!({"data":[{"usage":1.25,"usage_daily":0.1,"usage_weekly":1.0,"usage_monthly":1.25}]})),
+    );
+    server.replace(
+        p,
+        Method::Get,
+        "/api/v1/activity",
+        ok(json!({"data":[{"date":"2026-11-22","model":"x","usage":0.5,"requests":1,"prompt_tokens":10,"completion_tokens":5,"reasoning_tokens":0}]})),
+    );
+    let after = method
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(after_midnight),
+            Some(&before),
+            false,
+        )
+        .await?;
+    assert_eq!(after["keysReadAt"], after_midnight);
+    assert_eq!(after["period_spend"]["today"]["spend"], "0.1");
+    Ok(())
+}
+
+#[tokio::test]
+async fn codex_and_zai_honor_scheduled_and_manual_cache_ttls() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p_codex = Provider::Codex;
+    let http_codex = http(&server, p_codex)?;
+    server.serve(
+        p_codex,
+        Method::Get,
+        "/backend-api/wham/usage",
+        ok(json!({"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000,"reset_at":100}}})),
+    );
+    server.serve(
+        p_codex,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        ok(json!({"available_count":1,"credits":[{"id":"one","status":"available","expires_at":"2027-01-01T00:00:00Z"}]})),
+    );
+    let codex_first = read(
+        UsageProvider::ChatGpt,
+        &http_codex,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    server.replace(
+        p_codex,
+        Method::Get,
+        "/backend-api/wham/rate-limit-reset-credits",
+        ok(json!({"available_count":2,"credits":[{"id":"one","status":"available","expires_at":"2027-01-01T00:00:00Z"},{"id":"two","status":"available","expires_at":"2027-01-01T00:00:00Z"}]})),
+    );
+    let codex_manual_cached = read_with_policy(
+        UsageProvider::ChatGpt,
+        &http_codex,
+        &key(),
+        None,
+        Timestamp(1799),
+        Some(&codex_first),
+        true,
+    )
+    .await?;
+    assert_eq!(
+        codex_manual_cached["resources"]["rateLimitResets"]["available"],
+        1
+    );
+    let codex_manual_due = read_with_policy(
+        UsageProvider::ChatGpt,
+        &http_codex,
+        &key(),
+        None,
+        Timestamp(1800),
+        Some(&codex_manual_cached),
+        true,
+    )
+    .await?;
+    assert_eq!(
+        codex_manual_due["resources"]["rateLimitResets"]["available"],
+        2
+    );
+
+    let p_zai = Provider::Zai;
+    server.serve(
+        p_zai,
+        Method::Get,
+        "/api/monitor/usage/quota/limit",
+        ok(json!({"success":true,"code":200,"data":{"limits":[{"type":"TOKENS_LIMIT","number":5,"unit":3,"percentage":10,"nextResetTime":100000}]}})),
+    );
+    server.serve(
+        p_zai,
+        Method::Get,
+        "/api/biz/subscription/list",
+        ok(json!({"data":[{"productName":"Pro"}]})),
+    );
+    server.serve(
+        p_zai,
+        Method::Get,
+        "/api/biz/customer-package-reset/list?targetType=PERSONAL",
+        ok(json!({"success":true,"data":{}})),
+    );
+    let zai = jackin_usage::connected::KeyConnection::Zai;
+    let secret = Secret::new("fixture-access".to_owned());
+    let zai_first = zai
+        .read_with_policy(&server.endpoints(), &secret, Timestamp(0), None, false)
+        .await?;
+    server.replace(
+        p_zai,
+        Method::Get,
+        "/api/biz/subscription/list",
+        ok(json!({"data":[{"productName":"Max"}]})),
+    );
+    let zai_manual_cached = zai
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(1799),
+            Some(&zai_first),
+            true,
+        )
+        .await?;
+    assert_eq!(zai_manual_cached["plan"], "Pro");
+    let zai_manual_due = zai
+        .read_with_policy(
+            &server.endpoints(),
+            &secret,
+            Timestamp(1800),
+            Some(&zai_manual_cached),
+            true,
+        )
+        .await?;
+    assert_eq!(zai_manual_due["plan"], "Max");
+    Ok(())
+}
+
+#[tokio::test]
+async fn opencode_and_grok_honor_scheduled_and_manual_cache_ttls() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p_oc = Provider::Opencode;
+    let http_oc = http(&server, p_oc)?;
+    server.serve(p_oc,Method::Get,"/zen/go/v1/usage",ok(json!({"usage":{"rolling":{"percent":1,"resetsAt":"2026-01-01T05:00:00Z"},"weekly":{"percent":2,"resetsAt":"2026-01-08T00:00:00Z"},"monthly":{"percent":3,"resetsAt":"2026-02-01T00:00:00Z"}}})));
+    server.serve(
+        p_oc,
+        Method::Get,
+        "/console/api/go/status",
+        ok(json!({"product":"go"})),
+    );
+    server.serve(p_oc, Method::Get, "/console/api/user", ok(json!({})));
+    let oc_first = read(
+        UsageProvider::OpenCode,
+        &http_oc,
+        &key(),
+        Some("work"),
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    server.replace(
+        p_oc,
+        Method::Get,
+        "/console/api/go/status",
+        ok(json!({"product":"go-plus"})),
+    );
+    let oc_manual_cached = read_with_policy(
+        UsageProvider::OpenCode,
+        &http_oc,
+        &key(),
+        Some("work"),
+        Timestamp(3599),
+        Some(&oc_first),
+        true,
+    )
+    .await?;
+    assert_eq!(oc_manual_cached["plan"], "Go");
+    let oc_manual_due = read_with_policy(
+        UsageProvider::OpenCode,
+        &http_oc,
+        &key(),
+        Some("work"),
+        Timestamp(3600),
+        Some(&oc_manual_cached),
+        true,
+    )
+    .await?;
+    assert_eq!(oc_manual_due["plan"], "Go Plus");
+
+    let p_grok = Provider::Grok;
+    let http_grok = http(&server, p_grok)?;
+    server.serve(
+        p_grok,
+        Method::Get,
+        "/v1/billing?format=credits",
+        ok(json!({"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-01-01T00:00:00Z","end":"2026-01-08T00:00:00Z"}}})),
+    );
+    server.serve(
+        p_grok,
+        Method::Get,
+        "/v1/settings",
+        ok(json!({"subscription_tier_display":"Team"})),
+    );
+    let grok_first = read(
+        UsageProvider::Grok,
+        &http_grok,
+        &key(),
+        None,
+        Timestamp(0),
+        None,
+    )
+    .await?;
+    server.replace(
+        p_grok,
+        Method::Get,
+        "/v1/settings",
+        ok(json!({"subscription_tier_display":"Enterprise"})),
+    );
+    let grok_manual_cached = read_with_policy(
+        UsageProvider::Grok,
+        &http_grok,
+        &key(),
+        None,
+        Timestamp(3599),
+        Some(&grok_first),
+        true,
+    )
+    .await?;
+    assert_eq!(grok_manual_cached["plan"], "Team");
+    let grok_manual_due = read_with_policy(
+        UsageProvider::Grok,
+        &http_grok,
+        &key(),
+        None,
+        Timestamp(3600),
+        Some(&grok_manual_cached),
+        true,
+    )
+    .await?;
+    assert_eq!(grok_manual_due["plan"], "Enterprise");
     Ok(())
 }

@@ -118,6 +118,12 @@ impl fmt::Debug for Http {
             .finish_non_exhaustive()
     }
 }
+fn is_claude_budget_url(url: &str) -> bool {
+    url.starts_with("https://api.anthropic.com/")
+        || url.starts_with("https://platform.claude.com/api/organizations")
+        || url == "https://platform.claude.com/v1/oauth/token"
+}
+
 impl Http {
     pub fn new(timeout: Duration) -> Http {
         Http {
@@ -220,10 +226,10 @@ impl Http {
         headers: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Value, ProviderError> {
-        let budget = self.claude_budget.as_ref().filter(|_| {
-            url.starts_with("https://api.anthropic.com/")
-                || url.starts_with("https://platform.claude.com/api/organizations")
-        });
+        let budget = self
+            .claude_budget
+            .as_ref()
+            .filter(|_| is_claude_budget_url(url));
         let ticket = budget.map(|b| b.before()).transpose()?;
         let result = self.authorized_json(method, url, auth, headers, body).await;
         if let (Some(budget), Some(ticket)) = (budget, ticket) {
@@ -296,6 +302,11 @@ impl Http {
         url: &str,
         fields: PostFields<'_>,
     ) -> Result<JsonReply, ProviderError> {
+        let budget = self
+            .claude_budget
+            .as_ref()
+            .filter(|_| is_claude_budget_url(url));
+        let ticket = budget.map(|b| b.before()).transpose()?;
         let request = self.request(Method::POST, url)?;
         let request = match fields {
             PostFields::Json(value) => request.header(CONTENT_TYPE, "application/json").body(
@@ -304,7 +315,20 @@ impl Http {
             ),
             PostFields::Form(pairs) => request.form(pairs),
         };
-        json_reply(request).await
+        let result = json_reply(request).await;
+        if let (Some(budget), Some(ticket)) = (budget, ticket)
+            && let Ok(reply) = &result
+        {
+            if reply.status == 429 {
+                let limited = Err(ProviderError::RateLimited {
+                    retry_after_seconds: reply.retry_after_seconds,
+                });
+                budget.after(ticket, false, &limited)?;
+            } else if (200..300).contains(&reply.status) {
+                budget.after(ticket, false, &Ok(reply.body.clone()))?;
+            }
+        }
+        result
     }
 
     pub async fn post_form(
@@ -538,5 +562,27 @@ fn transport(error: reqwest::Error) -> ProviderError {
         ProviderError::Network("the request could not be built")
     } else {
         ProviderError::Network("the connection failed")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_claude_budget_url;
+
+    #[test]
+    fn claude_budget_url_matches_api_platform_and_oauth_token() {
+        assert!(is_claude_budget_url(
+            "https://api.anthropic.com/api/oauth/usage"
+        ));
+        assert!(is_claude_budget_url(
+            "https://platform.claude.com/api/organizations/123/prepaid/credits"
+        ));
+        assert!(is_claude_budget_url(
+            "https://platform.claude.com/v1/oauth/token"
+        ));
+        assert!(!is_claude_budget_url("https://api.openai.com/v1/models"));
+        assert!(!is_claude_budget_url(
+            "https://platform.claude.com/v1/oauth/token/extra"
+        ));
     }
 }

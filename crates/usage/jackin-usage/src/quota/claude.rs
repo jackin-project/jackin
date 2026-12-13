@@ -58,8 +58,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resources"]["extraUsage"] = consumption(used, &unit, cap, None, None);
     }
     ctx.restore(&mut out, &["resets", "resetsReadAt", "nextGrantId"]);
-    let mut held = false;
-    if ctx.due("resetsReadAt", 3600, 900) {
+    if ctx.due("resetsReadAt", 7200, 1800) {
         match ctx.get(GRANTS, &HEADERS).await {
             Ok(v) => {
                 if let Some((rows, next)) = inventory(&v["cedar_ember"]) {
@@ -72,10 +71,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
                 out["resetsReadAt"] = json!(ctx.now);
             }
             Err(ProviderError::Network(_)) => {}
-            Err(ProviderError::RateLimited { .. }) => {
-                held = true;
-                out["resetsReadAt"] = json!(ctx.now);
-            }
+            Err(err @ ProviderError::RateLimited { .. }) => return Err(err),
             Err(_) => out["resetsReadAt"] = json!(ctx.now),
         }
     }
@@ -93,32 +89,52 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         .filter(|value| !value.is_empty())
         .and_then(|value| uuid::Uuid::parse_str(value).ok());
     let mut resolved_org = ctx_org;
-    if !held && ctx.due("planReadAt", 3600, 0) {
-        if let Ok(profile) = ctx
-            .get("https://api.anthropic.com/api/oauth/profile", &[HEADERS[0]])
+    if ctx.due("planReadAt", 86400, 3600) {
+        match ctx
+            .get("https://api.anthropic.com/api/oauth/profile", &HEADERS)
             .await
         {
-            if resolved_org.is_none() {
-                resolved_org = profile_org(&profile);
+            Ok(profile) => {
+                if let Some(org) = profile_org(&profile) {
+                    out["profileOrg"] = json!(org.to_string());
+                    if resolved_org.is_none() {
+                        resolved_org = Some(org);
+                    }
+                }
+                if let Some(name) =
+                    plan(&profile["organization"]).and_then(|p| super::normalize_plan_name(&p))
+                {
+                    out["plan"] = json!(name);
+                }
+                if let Some(email) = profile["account"]["email"]
+                    .as_str()
+                    .or_else(|| profile["email"].as_str())
+                    .and_then(crate::accounts::Email::parse)
+                {
+                    out["accountEmail"] = json!(email.as_str());
+                }
+                out["planReadAt"] = json!(ctx.now);
             }
-            if let Some(name) =
-                plan(&profile["organization"]).and_then(|p| super::normalize_plan_name(&p))
-            {
-                out["plan"] = json!(name);
-            }
-            if let Some(email) = profile["account"]["email"]
-                .as_str()
-                .or_else(|| profile["email"].as_str())
-                .and_then(crate::accounts::Email::parse)
-            {
-                out["accountEmail"] = json!(email.as_str());
+            Err(err @ ProviderError::RateLimited { .. }) => return Err(err),
+            Err(_) => {
+                ctx.restore(&mut out, &["plan", "profileOrg"]);
+                if resolved_org.is_none() {
+                    resolved_org = out["profileOrg"]
+                        .as_str()
+                        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+                }
+                out["planReadAt"] = json!(ctx.now);
             }
         }
-        out["planReadAt"] = json!(ctx.now);
     } else {
-        ctx.restore(&mut out, &["plan", "planReadAt"]);
+        ctx.restore(&mut out, &["plan", "planReadAt", "profileOrg"]);
+        if resolved_org.is_none() {
+            resolved_org = out["profileOrg"]
+                .as_str()
+                .and_then(|value| uuid::Uuid::parse_str(value).ok());
+        }
     }
-    read_prepaid(ctx, &mut out, resolved_org).await;
+    read_prepaid(ctx, &mut out, resolved_org).await?;
     if out["plan"]
         .as_str()
         .is_some_and(|s| s.starts_with("Enterprise"))
@@ -129,8 +145,23 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     Ok(out)
 }
 
-async fn read_prepaid(ctx: &Read<'_>, out: &mut Value, resolved_org: Option<uuid::Uuid>) {
-    ctx.restore(out, &["prepaidReadAt", "prepaidPrimary"]);
+async fn read_prepaid(
+    ctx: &Read<'_>,
+    out: &mut Value,
+    resolved_org: Option<uuid::Uuid>,
+) -> Result<(), ProviderError> {
+    ctx.restore(
+        out,
+        &[
+            "prepaidReadAt",
+            "prepaidPrimary",
+            "prepaidOrgUrl",
+            "prepaidCreditVariant",
+            "prepaidCreditVariants",
+            "prepaidNegativeAt",
+            "prepaidNegativeOrgs",
+        ],
+    );
     if let Some(prior) = ctx.prior["resources"].as_object() {
         for (key, value) in prior {
             if (key == "prepaidCredits" || key.starts_with("prepaidCredits/")) && value.is_object()
@@ -139,8 +170,12 @@ async fn read_prepaid(ctx: &Read<'_>, out: &mut Value, resolved_org: Option<uuid
             }
         }
     }
-    if !ctx.due("prepaidReadAt", 3600, 900) {
-        return;
+    if !ctx.due("prepaidReadAt", 7200, 1800) {
+        return Ok(());
+    }
+    if !ctx.due("prepaidNegativeAt", 21600, 21600) {
+        out["prepaidReadAt"] = json!(ctx.now);
+        return Ok(());
     }
     let platform_headers = [
         HEADERS[0],
@@ -159,31 +194,58 @@ async fn read_prepaid(ctx: &Read<'_>, out: &mut Value, resolved_org: Option<uuid
             &platform_headers,
         ),
     ];
+    let cached_org_url = out["prepaidOrgUrl"].as_str().map(str::to_owned);
+    let mut ordered_candidates = Vec::with_capacity(list_candidates.len());
+    if let Some(cached) = cached_org_url.as_deref()
+        && let Some(found) = list_candidates.iter().find(|(url, _)| *url == cached)
+    {
+        ordered_candidates.push(*found);
+    }
+    for candidate in list_candidates {
+        if cached_org_url.as_deref() != Some(candidate.0) {
+            ordered_candidates.push(candidate);
+        }
+    }
     let mut listed = None;
     let mut network_failed = false;
-    for (url, headers) in list_candidates {
+    let mut saw_probe_miss = false;
+    for (url, headers) in ordered_candidates {
         match ctx.get(url, headers).await {
             Ok(body) => {
                 let rows = organizations(&body);
                 if !rows.is_empty() {
+                    out["prepaidOrgUrl"] = json!(url);
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.remove("prepaidNegativeAt");
+                    }
                     listed = Some(rows);
                     break;
                 }
+                saw_probe_miss = true;
             }
             Err(ProviderError::Network(_)) => network_failed = true,
-            Err(ProviderError::Status(404)) => {}
+            Err(ProviderError::Status(404)) => saw_probe_miss = true,
+            Err(err @ ProviderError::RateLimited { .. }) => return Err(err),
             Err(_) => break,
         }
     }
     if let Some(rows) = listed {
-        read_listed(ctx, out, resolved_org, &rows).await;
+        read_listed(ctx, out, resolved_org, &rows).await?;
     } else if network_failed {
         keep_prior_stamp(ctx, out);
     } else if let Some(org) = resolved_org {
-        read_listed(ctx, out, resolved_org, &[(org, String::new())]).await;
+        if let Some(obj) = out.as_object_mut() {
+            obj.remove("prepaidOrgUrl");
+        }
+        read_listed(ctx, out, resolved_org, &[(org, String::new())]).await?;
     } else {
+        if saw_probe_miss && let Some(obj) = out.as_object_mut() {
+            obj.remove("prepaidOrgUrl");
+            out["prepaidNegativeAt"] = json!(ctx.now);
+        }
         out["prepaidReadAt"] = json!(ctx.now);
     }
+    Ok(())
 }
 
 fn keep_prior_stamp(ctx: &Read<'_>, out: &mut Value) {
@@ -194,13 +256,28 @@ fn keep_prior_stamp(ctx: &Read<'_>, out: &mut Value) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrepaidOutcome {
+    Found,
+    NotFound,
+    NetworkFailed,
+    OtherError,
+}
+
 async fn fetch_prepaid(
     ctx: &Read<'_>,
     out: &mut Value,
     key: &str,
     org: uuid::Uuid,
+    primary: bool,
     label: &str,
-) -> bool {
+) -> Result<PrepaidOutcome, ProviderError> {
+    let org_key = org.to_string();
+    if let Some(neg_at) = out["prepaidNegativeOrgs"][&org_key].as_i64()
+        && ctx.now.saturating_sub(neg_at) < 21600
+    {
+        return Ok(PrepaidOutcome::NotFound);
+    }
     let platform_headers = [
         HEADERS[0],
         HEADERS[1],
@@ -212,28 +289,83 @@ async fn fetch_prepaid(
     let platform_url =
         format!("https://platform.claude.com/api/organizations/{org}/prepaid/credits");
     let api_url = format!("https://api.anthropic.com/api/organizations/{org}/prepaid/credits");
-    let candidates: [(&str, &[(&str, &str)]); 3] = [
-        (oauth_url.as_str(), &HEADERS),
-        (platform_url.as_str(), &platform_headers),
-        (api_url.as_str(), &HEADERS),
+    type PrepaidCandidate<'a> = (&'static str, &'a str, &'a [(&'static str, &'static str)]);
+    let candidates: [PrepaidCandidate<'_>; 3] = [
+        ("oauth", oauth_url.as_str(), &HEADERS),
+        ("platform", platform_url.as_str(), &platform_headers),
+        ("api", api_url.as_str(), &HEADERS),
     ];
+    let cached_variant = out["prepaidCreditVariants"][&org_key]
+        .as_str()
+        .or_else(|| {
+            primary
+                .then(|| out["prepaidCreditVariant"].as_str())
+                .flatten()
+        })
+        .map(str::to_owned);
+    let mut ordered = Vec::with_capacity(candidates.len());
+    if let Some(cached) = cached_variant.as_deref()
+        && let Some(found) = candidates.iter().find(|(variant, _, _)| *variant == cached)
+    {
+        ordered.push(*found);
+    }
+    for candidate in candidates {
+        if cached_variant.as_deref() != Some(candidate.0) {
+            ordered.push(candidate);
+        }
+    }
     let mut network_failed = false;
-    for (url, headers) in candidates {
+    let mut all_404 = true;
+    for (variant, url, headers) in ordered {
         match ctx.get(url, headers).await {
             Ok(body) => {
+                if !out["prepaidCreditVariants"].is_object() {
+                    out["prepaidCreditVariants"] = json!({});
+                }
+                out["prepaidCreditVariants"][&org_key] = json!(variant);
+                if primary {
+                    out["prepaidCreditVariant"] = json!(variant);
+                }
+                if let Some(neg) = out["prepaidNegativeOrgs"].as_object_mut() {
+                    neg.remove(&org_key);
+                }
+                if let Some(obj) = out.as_object_mut() {
+                    obj.remove("prepaidNegativeAt");
+                }
                 if let Some(resource) = prepaid(&body, label) {
                     out["resources"][key] = resource;
                 } else if let Some(resources) = out["resources"].as_object_mut() {
                     resources.remove(key);
                 }
-                return false;
+                return Ok(PrepaidOutcome::Found);
             }
-            Err(ProviderError::Network(_)) => network_failed = true,
+            Err(ProviderError::Network(_)) => {
+                all_404 = false;
+                network_failed = true;
+            }
             Err(ProviderError::Status(404)) => {}
-            Err(_) => return false,
+            Err(err @ ProviderError::RateLimited { .. }) => return Err(err),
+            Err(_) => return Ok(PrepaidOutcome::OtherError),
         }
     }
-    network_failed
+    if !network_failed && all_404 {
+        if let Some(variants) = out["prepaidCreditVariants"].as_object_mut() {
+            variants.remove(&org_key);
+        }
+        if primary && let Some(obj) = out.as_object_mut() {
+            obj.remove("prepaidCreditVariant");
+        }
+        if !out["prepaidNegativeOrgs"].is_object() {
+            out["prepaidNegativeOrgs"] = json!({});
+        }
+        out["prepaidNegativeOrgs"][&org_key] = json!(ctx.now);
+        return Ok(PrepaidOutcome::NotFound);
+    }
+    Ok(if network_failed {
+        PrepaidOutcome::NetworkFailed
+    } else {
+        PrepaidOutcome::OtherError
+    })
 }
 
 async fn read_listed(
@@ -241,7 +373,7 @@ async fn read_listed(
     out: &mut Value,
     resolved_org: Option<uuid::Uuid>,
     rows: &[(uuid::Uuid, String)],
-) {
+) -> Result<(), ProviderError> {
     let primary = resolved_org.unwrap_or(rows[0].0);
     let old_primary = ctx.prior["prepaidPrimary"]
         .as_str()
@@ -277,6 +409,8 @@ async fn read_listed(
         })
         .collect();
     let mut network_failed = false;
+    let mut any_found = false;
+    let mut all_not_found = !orgs.is_empty();
     for (index, (org, name)) in orgs.iter().enumerate() {
         let label = if index == 0 {
             "Prepaid credits".to_owned()
@@ -285,15 +419,34 @@ async fn read_listed(
         } else {
             format!("Prepaid · {name}")
         };
-        if fetch_prepaid(ctx, out, &keys[index], *org, &label).await {
-            network_failed = true;
+        match fetch_prepaid(ctx, out, &keys[index], *org, index == 0, &label).await? {
+            PrepaidOutcome::Found => {
+                any_found = true;
+                all_not_found = false;
+            }
+            PrepaidOutcome::NotFound => {}
+            PrepaidOutcome::NetworkFailed => {
+                network_failed = true;
+                all_not_found = false;
+            }
+            PrepaidOutcome::OtherError => {
+                all_not_found = false;
+            }
         }
+    }
+    if any_found {
+        if let Some(obj) = out.as_object_mut() {
+            obj.remove("prepaidNegativeAt");
+        }
+    } else if all_not_found {
+        out["prepaidNegativeAt"] = json!(ctx.now);
     }
     if network_failed {
         keep_prior_stamp(ctx, out);
     } else {
         out["prepaidReadAt"] = json!(ctx.now);
     }
+    Ok(())
 }
 
 fn organizations(body: &Value) -> Vec<(uuid::Uuid, String)> {

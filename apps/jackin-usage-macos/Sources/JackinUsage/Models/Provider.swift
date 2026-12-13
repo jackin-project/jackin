@@ -6,13 +6,20 @@ import Foundation
 
 extension Account {
     var provider: Provider {
-        Provider(id: cardID, kind: kind, accountLabel: label, customDisplayName: customProviderName)
+        Provider(
+            id: cardID,
+            kind: kind,
+            rawProviderSlug: rawProviderSlug,
+            accountLabel: label,
+            customDisplayName: customProviderName
+        )
     }
 }
 
 struct Provider: Identifiable, Hashable {
     let id: String
     let kind: ProviderKind
+    var rawProviderSlug: String? = nil
     var accountLabel: String? = nil
     var badge: String? = nil
     var customDisplayName: String? = nil
@@ -20,6 +27,7 @@ struct Provider: Identifiable, Hashable {
     var displayName: String { customDisplayName ?? kind.displayName }
     var familyID: String { kind == .other ? "other:\(displayName)" : kind.rawValue }
     var icon: String { kind.rawValue }
+    var providerSlug: String { rawProviderSlug ?? kind.jackinID ?? kind.rawValue }
 
     var accountName: String {
         guard let accountLabel, !accountLabel.isEmpty else { return displayName }

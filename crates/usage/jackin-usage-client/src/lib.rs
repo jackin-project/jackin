@@ -28,7 +28,7 @@ pub use present::{
 };
 #[doc(hidden)]
 pub use run::ALLOWED_VARIABLES;
-pub use run::{RefreshScope, read_details, read_overview, refresh};
+pub use run::{RefreshScope, read_details, read_overview, refresh, refresh_scheduled};
 pub use tokio_util::sync::CancellationToken;
 pub use variable::CredentialVariable;
 
