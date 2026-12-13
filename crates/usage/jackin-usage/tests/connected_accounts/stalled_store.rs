@@ -271,6 +271,10 @@ async fn refresh_names_the_keychain_when_one_credential_read_stalls_and_the_rest
             "/api/biz/customer-package-reset/list?targetType=PERSONAL",
             r#"{"data":{}}"#,
         ),
+        (
+            "/api/biz/boosterPack/usage/remaining",
+            r#"{"success":true,"data":{}}"#,
+        ),
     ] {
         server.serve(Provider::Zai, Method::Get, route, Route::json(200, body));
     }
@@ -332,6 +336,10 @@ async fn a_login_stores_its_issued_credentials_even_when_cancelled_while_the_key
         (
             "/api/biz/customer-package-reset/list?targetType=PERSONAL",
             r#"{"data":{}}"#,
+        ),
+        (
+            "/api/biz/boosterPack/usage/remaining",
+            r#"{"success":true,"data":{}}"#,
         ),
     ] {
         server.serve(Provider::Zai, Method::Get, path, Route::json(200, body));
