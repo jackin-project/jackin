@@ -256,8 +256,9 @@ enum LogRedaction {
                 index += 1
                 continue
             }
-            let canStartKey = isASCIILetter(scalar)
-                || ((scalar == "_" || scalar == "-") && index > 0 && isKeyChar(scalars[index - 1]))
+            let canStartKey = (index == 0 || !isKeyChar(scalars[index - 1]))
+                ? isASCIILetter(scalar)
+                : (scalar == "_" || scalar == "-")
             if canStartKey,
                let scan = matchHeaderOrKeyValue(
                    in: scalars,
@@ -754,7 +755,8 @@ enum LogRedaction {
             return (0, bs)
         }
         let depth = (bs + 1).trailingZeroBitCount
-        return (depth, bs - ((1 << depth) - 1))
+        let consumedSlashes = depth < Int.bitWidth - 1 ? ((1 << depth) - 1) : bs
+        return (depth, bs - consumedSlashes)
     }
 
     private static func openingQuoteBefore(in scalars: [Unicode.Scalar], before index: Int) -> (quote: Unicode.Scalar, depth: Int)? {
@@ -790,6 +792,12 @@ enum LogRedaction {
             || scalar == ">" || scalar == "=" || scalar == ":"
     }
 
+    private static func isConflictedStructOrOperator(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace || scalar == "(" || scalar == ")" || scalar == "[" || scalar == "]"
+            || scalar == "{" || scalar == "}" || scalar == "," || scalar == ";" || scalar == ":"
+            || scalar == "=" || scalar == "+"
+    }
+
     private static func isConflictedReopenSpanValid(
         in scalars: [Unicode.Scalar],
         start: Int,
@@ -803,19 +811,24 @@ enum LogRedaction {
         while trimmedEnd > trimmedStart, scalars[trimmedEnd - 1] == " " || scalars[trimmedEnd - 1] == "\t" {
             trimmedEnd -= 1
         }
-        guard trimmedStart < trimmedEnd, !isConflictedClosingPunctuation(scalars[trimmedStart]) else { return false }
+        guard trimmedStart < trimmedEnd else { return false }
+        let lead = scalars[trimmedStart]
+        if isConflictedClosingPunctuation(lead) {
+            let allowsClosedTokenLead = lead == ";" || lead == "!" || lead == "=" || lead == ":"
+            guard allowsClosedTokenLead,
+                  closed,
+                  trimmedStart + 1 < trimmedEnd,
+                  !scalars[(trimmedStart + 1)..<trimmedEnd].contains(where: isConflictedStructOrOperator) else {
+                return false
+            }
+        }
         guard scalars[trimmedStart..<trimmedEnd].contains(where: { $0.isASCII && ScrubbedText.isWord($0) }) else {
             return false
         }
-        if scalars[trimmedStart] == "." {
+        if lead == "." {
             guard closed else { return false }
-            let slice = scalars[trimmedStart..<trimmedEnd]
-            let hasStructOrOperator = slice.contains { scalar in
-                scalar.properties.isWhitespace || scalar == "(" || scalar == ")" || scalar == "[" || scalar == "]"
-                    || scalar == "{" || scalar == "}" || scalar == "," || scalar == ";" || scalar == ":"
-                    || scalar == "=" || scalar == "+"
-            }
-            return !hasStructOrOperator && trimmedStart + 1 < trimmedEnd
+            return !scalars[trimmedStart..<trimmedEnd].contains(where: isConflictedStructOrOperator)
+                && trimmedStart + 1 < trimmedEnd
         }
         if first.properties.isWhitespace {
             guard closed else { return false }
@@ -836,7 +849,7 @@ enum LogRedaction {
         }
         guard delimiterEnd < scalars.count else { return nil }
         let next = scalars[delimiterEnd]
-        guard next != "\r", next != "\n", !isConflictedClosingPunctuation(next) else { return nil }
+        guard next != "\r", next != "\n" else { return nil }
         var filtered = outerOpenQuotes
         filtered.removeSubrange(matchIndex..<filtered.count)
         return (filtered, true)
@@ -845,10 +858,11 @@ enum LogRedaction {
     private static func parseQuotedOrEscapedValue(
         in scalars: [Unicode.Scalar],
         at cursor: Int,
-        outerOpenQuotes: [QuoteDelimiter] = []
+        outerOpenQuotes: [QuoteDelimiter] = [],
+        maxEscapeDepth: Int = 2
     ) -> (start: Int, end: Int, closed: Bool)? {
         guard let opening = quoteDelimiterForward(in: scalars, at: cursor),
-              opening.depth <= 2,
+              opening.depth <= maxEscapeDepth,
               let resolved = valueOuterQuotesAfterOpening(
                   quote: opening.quote,
                   depth: opening.depth,
@@ -869,25 +883,6 @@ enum LogRedaction {
            !isConflictedReopenSpanValid(in: scalars, start: opening.delimiterEnd, end: result.end, closed: result.closed) {
             return nil
         }
-        return (opening.delimiterEnd, result.end, result.closed)
-    }
-
-    private static func parseDeepEscapedQuotedValue(
-        in scalars: [Unicode.Scalar],
-        at cursor: Int,
-        outerOpenQuotes: [QuoteDelimiter] = []
-    ) -> (start: Int, end: Int, closed: Bool)? {
-        guard let opening = quoteDelimiterForward(in: scalars, at: cursor),
-              opening.depth > 2 else {
-            return nil
-        }
-        let result = quotedValueEnd(
-            in: scalars,
-            quote: opening.quote,
-            escapeDepth: opening.depth,
-            from: opening.delimiterEnd,
-            outerOpenQuotes: outerOpenQuotes
-        )
         return (opening.delimiterEnd, result.end, result.closed)
     }
 
@@ -977,10 +972,17 @@ enum LogRedaction {
                     from: inner.delimiterEnd,
                     outerOpenQuotes: resolved.quotes
                 )
+                let delimiterCheckStart = (scan.closed
+                    && inner.delimiterEnd < scan.end
+                    && (scalars[inner.delimiterEnd] == ";"
+                        || scalars[inner.delimiterEnd] == "!"
+                        || scalars[inner.delimiterEnd] == "="
+                        || scalars[inner.delimiterEnd] == ":"))
+                    ? inner.delimiterEnd + 1
+                    : inner.delimiterEnd
                 let allowsConflicted = !resolved.wasConflicted
                     || !stopAtStructDelimiter
-                    || (!scan.closed
-                        && !scalars[inner.delimiterEnd..<scan.end].contains(where: isHeaderEqualsDelimiter)
+                    || (!scalars[delimiterCheckStart..<scan.end].contains(where: isHeaderEqualsDelimiter)
                         && !(scan.end == scalars.count
                              && scan.end > inner.delimiterEnd
                              && scalars[scan.end - 1] == ellipsisScalar
@@ -1245,6 +1247,7 @@ enum LogRedaction {
         let start: Int
         let end: Int
         let isHighEntropy: Bool
+        let hasDeferredKeywordSplit: Bool
         var matchedRange: Range<Int>?
     }
 
@@ -1281,43 +1284,79 @@ enum LogRedaction {
             index = max(index + 1, rawEnd)
         }
         guard !candidates.isEmpty else { return [] }
+        var resolved: [EntropyCandidate] = []
+        resolved.reserveCapacity(candidates.count)
         var markedBefore: [Range<Int>] = []
-        for idx in 0..<candidates.count {
-            if let existing = candidates[idx].matchedRange {
+        for var candidate in candidates {
+            if let existing = candidate.matchedRange {
+                resolved.append(candidate)
                 markedBefore.append(existing)
                 continue
             }
-            guard candidates[idx].isHighEntropy else { continue }
-            if containsKeywordBefore(in: scalars, before: candidates[idx].start, markedBefore: markedBefore)
-                || containsKeywordAfter(in: scalars, after: candidates[idx].end, markedAfterReversed: []) {
-                let range = candidates[idx].start..<candidates[idx].end
-                candidates[idx].matchedRange = range
+            guard candidate.isHighEntropy else {
+                resolved.append(candidate)
+                continue
+            }
+            if containsKeywordBefore(in: scalars, before: candidate.start, markedBefore: markedBefore)
+                || containsKeywordAfter(in: scalars, after: candidate.end, markedAfterReversed: []) {
+                let range = candidate.start..<candidate.end
+                candidate.matchedRange = range
+                resolved.append(candidate)
                 markedBefore.append(range)
+            } else if candidate.hasDeferredKeywordSplit {
+                var fallback: [EntropyCandidate] = []
+                appendHighEntropyCandidates(
+                    in: scalars,
+                    start: candidate.start,
+                    end: candidate.end,
+                    allowExternalBeforeDeferral: false,
+                    into: &fallback
+                )
+                for var item in fallback {
+                    if let existing = item.matchedRange {
+                        resolved.append(item)
+                        markedBefore.append(existing)
+                    } else if item.isHighEntropy,
+                              containsKeywordBefore(in: scalars, before: item.start, markedBefore: markedBefore)
+                                  || containsKeywordAfter(in: scalars, after: item.end, markedAfterReversed: []) {
+                        let range = item.start..<item.end
+                        item.matchedRange = range
+                        resolved.append(item)
+                        markedBefore.append(range)
+                    } else {
+                        resolved.append(item)
+                    }
+                }
+            } else {
+                resolved.append(candidate)
             }
         }
         var markedAfterReversed: [Range<Int>] = []
-        for idx in stride(from: candidates.count - 1, through: 0, by: -1) {
-            if let existing = candidates[idx].matchedRange {
+        for idx in stride(from: resolved.count - 1, through: 0, by: -1) {
+            if let existing = resolved[idx].matchedRange {
                 markedAfterReversed.append(existing)
                 continue
             }
-            guard candidates[idx].isHighEntropy else { continue }
-            if containsKeywordAfter(in: scalars, after: candidates[idx].end, markedAfterReversed: markedAfterReversed) {
-                let range = candidates[idx].start..<candidates[idx].end
-                candidates[idx].matchedRange = range
+            guard resolved[idx].isHighEntropy else { continue }
+            if containsKeywordAfter(in: scalars, after: resolved[idx].end, markedAfterReversed: markedAfterReversed) {
+                let range = resolved[idx].start..<resolved[idx].end
+                resolved[idx].matchedRange = range
                 markedAfterReversed.append(range)
             }
         }
-        return candidates.compactMap(\.matchedRange)
+        return resolved.compactMap(\.matchedRange)
     }
 
     private static func appendHighEntropyCandidates(
         in scalars: [Unicode.Scalar],
         start: Int,
         end: Int,
+        allowExternalBeforeDeferral: Bool = true,
         into candidates: inout [EntropyCandidate]
     ) {
         var local: [EntropyCandidate] = []
+        var cachedFirstSplitDot: Int?? = nil
+        var deferredExternalSplit = false
         var currentEnd = end
         var pos = end - 1
         var tracker = EntropyTracker()
@@ -1332,28 +1371,57 @@ enum LogRedaction {
                 while kwEnd > start, scalars[kwEnd - 1] == "." {
                     kwEnd -= 1
                 }
-                if endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: kwEnd),
-                   kwEnd - start >= 32 || !hasSecretKeywordBeforeSplit(in: scalars, from: start, to: kwEnd) {
-                    let matchedStart = pos + 1
-                    local.append(
-                        EntropyCandidate(
-                            start: matchedStart,
-                            end: currentEnd,
-                            isHighEntropy: true,
-                            matchedRange: matchedStart..<currentEnd
+                if endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: kwEnd) {
+                    let firstDot: Int?
+                    if let cached = cachedFirstSplitDot {
+                        firstDot = cached
+                    } else {
+                        let computed = firstSecretKeywordSplitDot(in: scalars, from: start, to: kwEnd)
+                        cachedFirstSplitDot = .some(computed)
+                        firstDot = computed
+                    }
+                    let preservesShortPrefixedHead: Bool
+                    if let firstDot, firstDot < kwEnd {
+                        preservesShortPrefixedHead = kwEnd - (firstDot + 1) < 32
+                    } else if allowExternalBeforeDeferral,
+                              kwEnd - start < 32,
+                              containsKeywordBefore(in: scalars, before: start, markedBefore: []) {
+                        preservesShortPrefixedHead = true
+                        deferredExternalSplit = true
+                    } else {
+                        preservesShortPrefixedHead = false
+                    }
+                    if !preservesShortPrefixedHead {
+                        let matchedStart = pos + 1
+                        local.append(
+                            EntropyCandidate(
+                                start: matchedStart,
+                                end: currentEnd,
+                                isHighEntropy: true,
+                                hasDeferredKeywordSplit: false,
+                                matchedRange: matchedStart..<currentEnd
+                            )
                         )
-                    )
-                    currentEnd = kwEnd
-                    pos = currentEnd - 1
-                    tracker = EntropyTracker()
-                    continue
+                        currentEnd = kwEnd
+                        pos = currentEnd - 1
+                        tracker = EntropyTracker()
+                        continue
+                    }
                 }
             }
             tracker.add(scalar)
             pos -= 1
         }
         if currentEnd - start >= 32, tracker.isHighEntropy {
-            local.append(EntropyCandidate(start: start, end: currentEnd, isHighEntropy: true, matchedRange: nil))
+            local.append(
+                EntropyCandidate(
+                    start: start,
+                    end: currentEnd,
+                    isHighEntropy: true,
+                    hasDeferredKeywordSplit: deferredExternalSplit,
+                    matchedRange: nil
+                )
+            )
         }
         candidates.append(contentsOf: local.reversed())
     }
@@ -1375,7 +1443,7 @@ enum LogRedaction {
         return false
     }
 
-    private static func hasSecretKeywordBeforeSplit(in scalars: [Unicode.Scalar], from start: Int, to upper: Int) -> Bool {
+    private static func firstSecretKeywordSplitDot(in scalars: [Unicode.Scalar], from start: Int, to upper: Int) -> Int? {
         var pos = start
         while pos < upper {
             if scalars[pos] == ".", pos + 1 < upper, scalars[pos + 1] != "." {
@@ -1384,12 +1452,12 @@ enum LogRedaction {
                     kwEnd -= 1
                 }
                 if endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: kwEnd) {
-                    return true
+                    return pos
                 }
             }
             pos += 1
         }
-        return false
+        return nil
     }
 
     private struct EntropyTracker {
@@ -1589,8 +1657,12 @@ enum LogRedaction {
             }
             let runStart = index + prefix.count
             if tracksQuotes,
-               let quoted = parseQuotedOrEscapedValue(in: scalars, at: runStart, outerOpenQuotes: openQuotes)
-                   ?? parseDeepEscapedQuotedValue(in: scalars, at: runStart, outerOpenQuotes: openQuotes) {
+               let quoted = parseQuotedOrEscapedValue(
+                   in: scalars,
+                   at: runStart,
+                   outerOpenQuotes: openQuotes,
+                   maxEscapeDepth: 30
+               ) {
                 let trimmedStart = skipHorizontalWhitespace(in: scalars, from: quoted.start)
                 let effectiveEnd = (!quoted.closed && quoted.end == scalars.count && quoted.end > quoted.start && scalars[quoted.end - 1] == ellipsisScalar)
                     ? quoted.end - 1
@@ -1661,6 +1733,9 @@ enum LogRedaction {
                !isTerminalEllipsisOnly(in: scalars, range: leadingEnd..<end),
                !(pattern.keepsPrefix && isTruncatedPlaceholder(in: scalars, range: leadingEnd..<end)) {
                 ranges.append((pattern.keepsPrefix ? runStart : index)..<end)
+                if tracksQuotes {
+                    lastMatchEnd = end
+                }
                 index = end
             } else {
                 index += 1
