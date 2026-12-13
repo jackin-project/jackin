@@ -157,6 +157,15 @@ final class LogRedactionTests: XCTestCase {
         let jsonQuotedDottedPassword = "{\"db.password\": \"pw_opaque_123\"}"
         let escapedJsonKey = "\\\"" + ["access", "token"].joined(separator: "_") + "\\\":\\\"opaque-secret-123\\\""
         let doubleEscapedJsonValue = "\\\"" + ["access", "token"].joined(separator: "_") + "\\\":\\\"opaque\\\\\\\"secret\\\""
+        let evenBackslashJson = "{\"log\":\"{\\\"" + ["access", "token"].joined(separator: "_") + "\\\":\\\"opaque_val\\\\\",\"next\":\"ok\"}"
+        let fiveBackslashJson = "\\\"" + ["access", "token"].joined(separator: "_") + "\\\":\\\"opaque\\\\\\\\\\\""
+        let dottedHeaderAuth = "{\"headers.authorization\": \"secret-xyz-123\"}"
+        let dottedHeaderCookie = "{\"headers.cookie\": \"opaque-cookie-abc\"}"
+        let dottedHeaderProxy = "{\"headers.proxy-authorization\": \"opaque-proxy-cred\"}"
+        let jsonEscapedBearer = "{\"error\":\"invalid " + ["bearer", "\\\"opaque-bearer-tok\\\""].joined(separator: " ") + "\"}"
+        let jsonEscapedSingleBearer = "{\"error\":\"invalid " + ["bearer", "\\'secret-xyz-123\\'"].joined(separator: " ") + "\"}"
+        let jsonEscapedBasic = "{\"error\":\"invalid " + ["basic", "\\\"dXNlcjpwYXNz\\\""].joined(separator: " ") + "\"}"
+        let jsonEscapedDigest = "{\"error\":\"invalid " + ["digest", "\\\"opaque-digest-resp\\\""].joined(separator: " ") + "\"}"
         let bareKeyParam = "https://api.example.com/v1/models?key=" + opaque40
         let slashToken = "token/" + opaque40
         let dotToken = "token." + opaque40
@@ -204,6 +213,15 @@ final class LogRedactionTests: XCTestCase {
             (jsonQuotedDottedPassword, ["pw_opaque_123"]),
             (escapedJsonKey, ["opaque-secret-123"]),
             (doubleEscapedJsonValue, ["opaque", "secret"]),
+            (evenBackslashJson, ["opaque_val"]),
+            (fiveBackslashJson, ["opaque", "\\\\"]),
+            (dottedHeaderAuth, ["secret-xyz-123"]),
+            (dottedHeaderCookie, ["opaque-cookie-abc"]),
+            (dottedHeaderProxy, ["opaque-proxy-cred"]),
+            (jsonEscapedBearer, ["opaque-bearer-tok"]),
+            (jsonEscapedSingleBearer, ["secret-xyz-123"]),
+            (jsonEscapedBasic, ["dXNlcjpwYXNz"]),
+            (jsonEscapedDigest, ["opaque-digest-resp"]),
             (bareKeyParam, [opaque40]),
             (slashToken, [opaque40]),
             (dotToken, [opaque40]),
@@ -223,6 +241,7 @@ final class LogRedactionTests: XCTestCase {
             XCTAssertTrue(redacted.contains("[REDACTED]"), "Expected [REDACTED] in \(redacted)")
         }
         XCTAssertEqual(LogRedaction.redactLogMessage(authEqualsQuery), "Authorization=[REDACTED]&status=401")
+        XCTAssertEqual(LogRedaction.redactLogMessage(evenBackslashJson), "{\"log\":\"{\\\"access_token\\\":\\\"[REDACTED]\",\"next\":\"ok\"}")
         XCTAssertEqual(LogRedaction.redactLogMessage("[Authorization: Bearer secret-xyz-123]"), "[Authorization: [REDACTED]]")
         XCTAssertEqual(LogRedaction.redactLogMessage("key=weekly"), "key=weekly")
         XCTAssertEqual(LogRedaction.redactLogMessage("OAuth token expired"), "OAuth token expired")

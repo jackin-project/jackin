@@ -151,17 +151,7 @@ enum LogRedaction {
         }
         guard let matchedKey else { return nil }
         var cursor = index + matchedKey.count
-        var keyStart = index
-        if headerKey == nil {
-            while keyStart > 0 {
-                let prev = scalars[keyStart - 1]
-                if isKeyChar(prev) || (prev == "." && keyStart >= 2 && isKeyChar(scalars[keyStart - 2])) {
-                    keyStart -= 1
-                } else {
-                    break
-                }
-            }
-        }
+        let keyStart = resolveKeyStart(in: scalars, from: index, isHeader: headerKey != nil)
         let enclosingQuote: Unicode.Scalar? =
             (keyStart > 0 && (scalars[keyStart - 1] == "\"" || scalars[keyStart - 1] == "'")) ? scalars[keyStart - 1] : nil
         let enclosingBracket: Unicode.Scalar? = (keyStart > 0 && scalars[keyStart - 1] == "[") ? "]" : nil
@@ -188,33 +178,9 @@ enum LogRedaction {
         guard cursor < scalars.count else { return nil }
         let valueStart: Int
         let valueEnd: Int
-        if scalars[cursor] == "\"" || scalars[cursor] == "'" {
-            valueStart = cursor + 1
-            valueEnd = quotedValueEnd(in: scalars, quote: scalars[cursor], from: valueStart)
-        } else if cursor + 1 < scalars.count, scalars[cursor] == "\\",
-                  (scalars[cursor + 1] == "\"" || scalars[cursor + 1] == "'") {
-            let escapedQuote = scalars[cursor + 1]
-            valueStart = cursor + 2
-            var end = valueStart
-            while end < scalars.count {
-                if scalars[end] == "\r" || scalars[end] == "\n" { break }
-                if scalars[end] == "\\" {
-                    var bs = 0
-                    while end + bs < scalars.count, scalars[end + bs] == "\\" {
-                        bs += 1
-                    }
-                    if end + bs < scalars.count, scalars[end + bs] == escapedQuote {
-                        if (bs - 1) % 4 == 0 { break }
-                        end += bs + 1
-                        continue
-                    }
-                    end += bs
-                    continue
-                }
-                if scalars[end] == escapedQuote { break }
-                end += 1
-            }
-            valueEnd = end
+        if let quoted = parseQuotedOrEscapedValue(in: scalars, at: cursor) {
+            valueStart = quoted.start
+            valueEnd = quoted.end
         } else if headerKey != nil {
             valueStart = cursor
             guard !startsWithRedactedToken(in: scalars, at: valueStart) else { return nil }
@@ -270,9 +236,9 @@ enum LogRedaction {
         guard hadSeparator || tokenStart > cursor, tokenStart < scalars.count else { return nil }
         let valueStart: Int
         let valueEnd: Int
-        if scalars[tokenStart] == "\"" || scalars[tokenStart] == "'" {
-            valueStart = tokenStart + 1
-            valueEnd = quotedValueEnd(in: scalars, quote: scalars[tokenStart], from: valueStart)
+        if let quoted = parseQuotedOrEscapedValue(in: scalars, at: tokenStart) {
+            valueStart = quoted.start
+            valueEnd = quoted.end
         } else {
             valueStart = tokenStart
             guard !startsWithRedactedToken(in: scalars, at: valueStart) else { return nil }
@@ -294,6 +260,72 @@ enum LogRedaction {
             guard hasMarker else { return nil }
         }
         return valueStart..<valueEnd
+    }
+
+    private static func resolveKeyStart(in scalars: [Unicode.Scalar], from index: Int, isHeader: Bool) -> Int {
+        var keyStart = index
+        if !isHeader {
+            while keyStart > 0 {
+                let prev = scalars[keyStart - 1]
+                if isKeyChar(prev) || (prev == "." && keyStart >= 2 && isKeyChar(scalars[keyStart - 2])) {
+                    keyStart -= 1
+                } else {
+                    break
+                }
+            }
+            return keyStart
+        }
+        while keyStart >= 2, scalars[keyStart - 1] == ".", isKeyChar(scalars[keyStart - 2]) {
+            keyStart -= 1
+            while keyStart > 0, isKeyChar(scalars[keyStart - 1]) {
+                keyStart -= 1
+            }
+        }
+        return keyStart
+    }
+
+    private static func parseQuotedOrEscapedValue(in scalars: [Unicode.Scalar], at cursor: Int) -> (start: Int, end: Int)? {
+        if scalars[cursor] == "\"" || scalars[cursor] == "'" {
+            let start = cursor + 1
+            return (start, quotedValueEnd(in: scalars, quote: scalars[cursor], from: start))
+        }
+        if cursor + 1 < scalars.count, scalars[cursor] == "\\",
+           (scalars[cursor + 1] == "\"" || scalars[cursor + 1] == "'") {
+            let escapedQuote = scalars[cursor + 1]
+            let start = cursor + 2
+            return (start, escapedQuotedValueEnd(in: scalars, quote: escapedQuote, from: start))
+        }
+        return nil
+    }
+
+    private static func escapedQuotedValueEnd(in scalars: [Unicode.Scalar], quote: Unicode.Scalar, from start: Int) -> Int {
+        var end = start
+        while end < scalars.count {
+            if scalars[end] == "\r" || scalars[end] == "\n" { break }
+            if scalars[end] == "\\" {
+                var bs = 0
+                while end + bs < scalars.count, scalars[end + bs] == "\\" {
+                    bs += 1
+                }
+                if end + bs < scalars.count, scalars[end + bs] == quote {
+                    if bs % 2 == 0 {
+                        end += bs
+                        break
+                    }
+                    if (bs - 1) % 4 == 0 {
+                        end += bs - 1
+                        break
+                    }
+                    end += bs + 1
+                    continue
+                }
+                end += bs
+                continue
+            }
+            if scalars[end] == quote { break }
+            end += 1
+        }
+        return end
     }
 
     private static func quotedValueEnd(in scalars: [Unicode.Scalar], quote: Unicode.Scalar, from start: Int) -> Int {
