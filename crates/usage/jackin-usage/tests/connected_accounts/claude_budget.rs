@@ -86,7 +86,10 @@ async fn a_verified_mirrored_claude_login_shares_its_durable_request_window() ->
         Route::status(429).reply_header("Retry-After", "400"),
     );
     let start = clock.now().0;
-    let _settled = service().refresh(&direct, &cancel).await;
+    assert!(matches!(
+        service().refresh(&direct, &cancel).await,
+        Err(LoginError::Provider(ProviderError::RateLimited { .. }))
+    ));
     assert!(matches!(
         service().refresh(known, &cancel).await,
         Err(LoginError::Wait(until)) if until == start + 400
@@ -120,7 +123,10 @@ async fn a_verified_mirrored_claude_login_shares_its_durable_request_window() ->
         profile,
         Route::status(429).reply_header("Retry-After", "5"),
     );
-    let _settled = service().refresh(&direct, &cancel).await;
+    assert!(matches!(
+        service().refresh(&direct, &cancel).await,
+        Err(LoginError::Provider(ProviderError::RateLimited { .. }))
+    ));
     let third_hold = match service().refresh(known, &cancel).await {
         Err(LoginError::Wait(until)) => until.saturating_sub(clock.now().0),
         other => return Err(format!("expected host hold on known, got {other:?}").into()),
