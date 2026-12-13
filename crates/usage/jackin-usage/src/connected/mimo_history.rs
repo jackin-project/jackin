@@ -35,8 +35,10 @@ pub(super) async fn read(
             .and_then(|s| s["daily"].get(field))
             .cloned()
             .unwrap_or_else(|| json!({}));
-        let cadence = if prior["unavailable"].as_bool() == Some(true) || manual {
-            300
+        let cadence = if prior["unavailable"].as_bool() == Some(true) {
+            1800
+        } else if manual {
+            900
         } else {
             3600
         };

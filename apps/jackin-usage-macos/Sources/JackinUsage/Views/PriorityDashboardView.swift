@@ -5,6 +5,7 @@
 import SwiftUI
 
 struct PriorityDashboardView: View {
+    @Environment(AppContainer.self) private var container
     @Environment(LayoutStore.self) private var layout
     @Environment(WidgetDataStore.self) private var dataStore
     @Environment(PopoverState.self) private var popover
@@ -18,7 +19,7 @@ struct PriorityDashboardView: View {
                 onToggleResetDisplay: { dataStore.resetDisplayMode.toggle() },
                 onShowAllUsage: { popover.dashboardTab = .allUsage },
                 runner: popover.terminalRunner,
-                onRefresh: { providerID in Task { await dataStore.refresh(providerID: providerID, force: true) } },
+                onRefresh: { providerID in Task { await container.refreshAccount(cardID: providerID) } },
                 onHide: { layout.setMetrics($0, shown: false) },
                 onTerminalAction: { popover.startTerminalAction($0) }
             )

@@ -77,10 +77,11 @@ async fn kimi_device_reconnect_checks_identity_and_recovers_lost_vault_registrat
     let vault = Arc::new(Vault::default());
     let db = db(&path, &vault)?;
     let s = UsageServer::start().await?;
+    let clock = Arc::new(FakeClock::new());
     let login = OwnedLogin::new(
         path,
         s.endpoints(),
-        Arc::new(FakeClock::new()),
+        Arc::<FakeClock>::clone(&clock),
         Arc::<Vault>::clone(&vault),
     );
     let p = Provider::Kimi;
@@ -139,6 +140,7 @@ async fn kimi_device_reconnect_checks_identity_and_recovers_lost_vault_registrat
             r#"{"user_id":"one","nickname":"Kimi Refreshed","user_level_name":"Pro"}"#,
         ),
     );
+    clock.advance(Duration::from_secs(30));
     let stale_row = db.list()?.pop().ok_or("missing")?;
     login.refresh(&stale_row, &CancellationToken::new()).await?;
     assert_eq!(db.list()?.pop().ok_or("missing")?.label, "Kimi Refreshed");
@@ -264,6 +266,7 @@ async fn minimax_device_checks_pkce_and_uses_grant_product_and_renewal() -> Resu
         usage.requires_header("authorization", "Bearer rotated"),
     );
     let id = drive(&login, UsageProvider::MiniMax, None, true).await??;
+    clock.advance(Duration::from_secs(30));
     let row = db.list()?.pop().ok_or("missing")?;
     login.refresh(&row, &CancellationToken::new()).await?;
     let (_, bytes) = db.credential(id)?;
@@ -324,10 +327,11 @@ async fn muse_grok_and_openrouter_refresh_persist_discovered_identities() -> Res
     let mut reg = db(&path, &vault)?;
     let write = jackin_core::CriticalWrite::begin();
     let s = UsageServer::start().await?;
+    let clock = Arc::new(FakeClock::new());
     let login = OwnedLogin::new(
         path.clone(),
         s.endpoints(),
-        Arc::new(FakeClock::new()),
+        Arc::<FakeClock>::clone(&clock),
         Arc::<Vault>::clone(&vault),
     );
 
@@ -437,6 +441,7 @@ async fn muse_grok_and_openrouter_refresh_persist_discovered_identities() -> Res
     assert_eq!(stored_identity(grok_id)?.as_deref(), Some("grok-sub-1"));
 
     reg.rename(or_id, "Pinned Custom Key")?;
+    clock.advance(Duration::from_secs(30));
     let updated_or = reg
         .list()?
         .into_iter()

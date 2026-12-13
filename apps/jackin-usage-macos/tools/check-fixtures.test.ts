@@ -314,10 +314,11 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
     }
   });
 
-  test("accepts usage --refresh --json and usage refresh --json", () => {
+  test("accepts usage --refresh --json and usage refresh --json, --scheduled, --account, and --provider", () => {
     for (const args of [
       ["usage", "--refresh", "--json"],
       ["usage", "refresh", "--json"],
+      ["usage", "refresh", "--scheduled", "--json"],
     ]) {
       const res = runFake(args, { FAKE_JACKIN_SCENARIO: "all-providers" });
       expect(res.exitCode).toBe(0);
@@ -325,6 +326,25 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
       expect(requireArray(doc.providers, "providers").length).toBe(13);
       expect(requireArray(doc.accounts, "accounts").length).toBe(13);
     }
+
+    const byProvider = runFake(["usage", "refresh", "--provider", "claude", "--json"], {
+      FAKE_JACKIN_SCENARIO: "all-providers",
+    });
+    expect(byProvider.exitCode).toBe(0);
+    const providerAccounts = requireArray(parseJsonObjectOrThrow(byProvider.stdout).accounts, "accounts");
+    expect(providerAccounts.length).toBe(1);
+    const firstId = requireObject(requireObject(providerAccounts[0], "first").account, "account").id;
+    expect(typeof firstId).toBe("string");
+
+    if (typeof firstId === "string") {
+      const byAccount = runFake(["usage", "refresh", "--account", firstId, "--json"], {
+        FAKE_JACKIN_SCENARIO: "all-providers",
+      });
+      expect(byAccount.exitCode).toBe(0);
+      expect(requireArray(parseJsonObjectOrThrow(byAccount.stdout).accounts, "accounts").length).toBe(1);
+    }
+
+    expect(runFake(["usage", "--scheduled", "--json"]).exitCode).toBe(2);
   });
 
   test("defaults FAKE_JACKIN_SCENARIO to owner-shape when unset and rejects unknown scenarios", () => {

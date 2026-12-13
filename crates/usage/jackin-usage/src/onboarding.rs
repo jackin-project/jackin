@@ -80,8 +80,20 @@ pub enum LoginError {
     Worker,
     #[error("{}", plain(.0))]
     Capture(String),
-    #[error(transparent)]
-    Bridge(#[from] BridgeFailureCode),
+    #[error("{code}")]
+    Bridge {
+        code: BridgeFailureCode,
+        retry_after_seconds: Option<u64>,
+    },
+}
+
+impl From<BridgeFailureCode> for LoginError {
+    fn from(code: BridgeFailureCode) -> Self {
+        Self::Bridge {
+            code,
+            retry_after_seconds: None,
+        }
+    }
 }
 
 impl LoginError {
@@ -371,6 +383,17 @@ impl OwnedLogin {
 
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    pub async fn sleep(&self, duration: std::time::Duration) {
+        self.clock.sleep(duration).await;
+    }
+
+    pub fn claude_host_hold(&self) -> Result<Option<i64>, LoginError> {
+        let Some(db) = self.open_read_only_registry()? else {
+            return Ok(None);
+        };
+        Ok(db.claude_host_hold(self.clock.now().0)?)
     }
 
     pub fn utc_offset_secs(&self) -> i32 {
@@ -866,59 +889,114 @@ impl OwnedLogin {
         trigger: RefreshTrigger,
         cancel: &CancellationToken,
     ) -> BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
-        if trigger == RefreshTrigger::Scheduled {
-            return accounts
-                .iter()
-                .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
-                .map(|account| (account.id, Ok(Some(SkipReason::BrowserOnDemandOnly))))
-                .collect();
-        }
-        let ids: Vec<_> = accounts
+        let browser_accounts: Vec<_> = accounts
             .iter()
             .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
-            .map(|account| account.id)
+            .cloned()
             .collect();
-        if ids.is_empty() {
+        if browser_accounts.is_empty() {
             return BTreeMap::new();
         }
+        let manual = trigger != RefreshTrigger::Scheduled;
+        let now = self.clock.now().0;
+        let check_ids: Vec<_> = browser_accounts.iter().map(|account| account.id).collect();
+        let service = self.clone();
+        let held = tokio::task::spawn_blocking(move || {
+            let Some(db) = service.open_read_only_registry()? else {
+                return Ok::<_, ConnectionError>(BTreeMap::new());
+            };
+            let mut map = BTreeMap::new();
+            for id in check_ids {
+                if let Some(failure) = db.failure(id)?
+                    && failure.holds(now, manual)
+                {
+                    map.insert(id, failure.retry_at);
+                }
+            }
+            Ok(map)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        let mut outcomes = BTreeMap::new();
+        let mut dispatch_accounts = Vec::new();
+        for account in browser_accounts {
+            if let Some(&retry_at) = held.get(&account.id) {
+                outcomes.insert(
+                    account.id,
+                    if manual {
+                        Err(LoginError::Wait(retry_at))
+                    } else {
+                        Ok(Some(SkipReason::RateLimitHold { retry_at }))
+                    },
+                );
+            } else if !manual {
+                outcomes.insert(account.id, Ok(Some(SkipReason::BrowserOnDemandOnly)));
+            } else {
+                dispatch_accounts.push(account);
+            }
+        }
+        if dispatch_accounts.is_empty() {
+            return outcomes;
+        }
+        let dispatch_ids: Vec<_> = dispatch_accounts.iter().map(|account| account.id).collect();
         let Ok(path) = tokio::fs::canonicalize(self.database()).await else {
-            return ids
-                .into_iter()
-                .map(|id| (id, Err(BridgeFailureCode::Storage.into())))
-                .collect();
+            for id in dispatch_ids {
+                outcomes.insert(id, Err(BridgeFailureCode::Storage.into()));
+            }
+            return outcomes;
         };
         let owned = self.with_database(path);
         let revisions = owned
             .with_registry(move |db| {
-                ids.into_iter()
+                dispatch_ids
+                    .into_iter()
                     .map(|id| Ok((id, db.browser_refresh_revision(id)?)))
                     .collect::<Result<Vec<_>, _>>()
             })
             .await;
-        let outcomes = owned.refresh_via_bridge(accounts, cancel).await;
+        let bridge_outcomes = owned.refresh_via_bridge(&dispatch_accounts, cancel).await;
+        outcomes.extend(bridge_outcomes);
         let Ok(revisions) = revisions else {
             return outcomes;
         };
-        let failures: Vec<_> = revisions
-            .into_iter()
-            .filter_map(|(id, revision)| {
-                let error = outcomes.get(&id)?.as_ref().err()?;
-                let (kind, _) = error.failure_class()?;
-                Some((id, revision?, kind, error.to_string()))
-            })
-            .collect();
-        if failures.is_empty() || cancel.is_cancelled() {
+        let mut failures = Vec::new();
+        let mut cleared_timeouts = Vec::new();
+        for (id, revision) in revisions {
+            let Some(revision) = revision else {
+                continue;
+            };
+            match outcomes.get(&id) {
+                Some(Err(error)) => {
+                    if let Some((kind, retry_after)) = error.failure_class() {
+                        failures.push((id, revision, kind, retry_after, error.to_string()));
+                    }
+                }
+                Some(Ok(Some(SkipReason::BrowserSignInRequired))) => {
+                    cleared_timeouts.push((id, revision));
+                }
+                _ => {}
+            }
+        }
+        if (failures.is_empty() && cleared_timeouts.is_empty()) || cancel.is_cancelled() {
             return outcomes;
         }
         let now = self.clock.now().0;
         let cancel = cancel.clone();
         let _recorded = owned
             .with_registry(move |mut db| {
-                for (id, revision, kind, message) in failures {
+                for (id, revision, kind, retry_after, message) in failures {
                     if cancel.is_cancelled() {
                         break;
                     }
-                    db.record_browser_failure(id, &revision, now, kind, &message)?;
+                    db.record_browser_failure(id, &revision, now, kind, retry_after, &message)?;
+                }
+                for (id, revision) in cleared_timeouts {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let _cleared = db.clear_browser_timeout_failure(id, &revision)?;
                 }
                 Ok(())
             })
@@ -1102,13 +1180,33 @@ impl OwnedLogin {
                 }))
             };
         }
-        let poll_cooldown = 300;
-        if !manual
-            && db.snapshots()?.iter().any(|(row, at, _)| {
-                row.id == id && at.is_some_and(|t| now < t.saturating_add(poll_cooldown))
-            })
+        if account.provider == UsageProvider::Claude
+            && db.hub_link(id)?.is_none()
+            && let Some(retry_at) = db.claude_host_hold(now)?
         {
-            return Ok(Some(SkipReason::WithinPollCooldown));
+            return if manual {
+                Err(LoginError::Wait(retry_at))
+            } else {
+                Ok(Some(SkipReason::RateLimitHold { retry_at }))
+            };
+        }
+        let fetched_at = db
+            .snapshots()?
+            .into_iter()
+            .find(|(row, _, _)| row.id == id)
+            .and_then(|(_, at, _)| at);
+        match trigger {
+            RefreshTrigger::Scheduled => {
+                if fetched_at.is_some_and(|t| now < t.saturating_add(300)) {
+                    return Ok(Some(SkipReason::WithinPollCooldown));
+                }
+            }
+            RefreshTrigger::Manual => {
+                if fetched_at.is_some_and(|t| now < t.saturating_add(30)) {
+                    return Ok(None);
+                }
+            }
+            RefreshTrigger::Redemption => {}
         }
         let mut version = db.version(id)?;
         let attempt = tokio::time::timeout_at(deadline, async {
@@ -1140,7 +1238,7 @@ impl OwnedLogin {
         if let Err(error) = &result
             && let Some((kind, delay)) = error.failure_class()
         {
-            db.record_failure(
+            db.record_refresh_failure(
                 id,
                 version,
                 self.clock.now().0,
@@ -1221,10 +1319,25 @@ impl OwnedLogin {
             && let Some(mut credential) = kimi_connection::Credential::decode(&bytes)
         {
             let http = self.http(account.provider).await?;
-            if let Some(rotated) = credential.renew(&http, self.clock.now()).await? {
+            let now = self.clock.now();
+            let previous = trigger.previous(db, id)?;
+            let mut renewed = false;
+            let mut prefetched_profile = None;
+            if let Some((rotated, profile)) = credential.renew(&http, now).await? {
                 *version = self.rotate(id, *version, rotated, lease).await?;
+                renewed = true;
+                prefetched_profile = profile;
             }
-            let (snap, nickname) = credential.snapshot_with_nickname(&http).await?;
+            let force_profile = renewed || account.label == account.provider.display_name();
+            let (snap, nickname) = credential
+                .snapshot_with_nickname(
+                    &http,
+                    now,
+                    previous.as_ref(),
+                    force_profile,
+                    prefetched_profile,
+                )
+                .await?;
             discovered_nickname = nickname;
             snap
         } else if matches!(
@@ -1297,8 +1410,9 @@ impl OwnedLogin {
                     tokens = new;
                     renewed = true;
                 }
-                Err(LoginError::Grant(GrantError::Provider(_)))
-                    if tokens.expires_at.is_some_and(|at| at.0 > now.0) => {}
+                Err(LoginError::Grant(GrantError::Provider(ref e)))
+                    if !matches!(e, ProviderError::RateLimited { .. })
+                        && tokens.expires_at.is_some_and(|at| at.0 > now.0) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -1592,8 +1706,15 @@ impl LoginError {
             Self::Store(ConnectionError::MissingCredential)
             | Self::Grant(GrantError::SignInAgain) => FailureKind::Authentication,
             Self::Capture(_) => FailureKind::Parse,
-            Self::Bridge(BridgeFailureCode::StaleObservation) => return None,
-            Self::Bridge(code) => code.kind(),
+            Self::Bridge {
+                code: BridgeFailureCode::RateLimited,
+                retry_after_seconds,
+            } => return Some((FailureKind::RateLimited, *retry_after_seconds)),
+            Self::Bridge {
+                code: BridgeFailureCode::StaleObservation,
+                ..
+            } => return None,
+            Self::Bridge { code, .. } => code.kind(),
             Self::Timeout
             | Self::CredentialStoreTimeout
             | Self::Store(ConnectionError::StoreBusy) => FailureKind::Timeout,

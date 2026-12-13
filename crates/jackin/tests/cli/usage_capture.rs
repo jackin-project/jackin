@@ -186,6 +186,7 @@ impl ConnectedExtension {
                 account_id: target.account_id,
                 status,
                 code: (status == BridgeTargetStatus::Error).then_some(BridgeFailureCode::Network),
+                retry_after_seconds: None,
             });
         }
         self.send(&json!({

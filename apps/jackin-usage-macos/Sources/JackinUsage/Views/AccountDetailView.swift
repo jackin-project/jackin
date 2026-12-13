@@ -41,7 +41,7 @@ struct AccountDetailView: View {
                     ProblemCard(
                         attention: attention,
                         runner: container.terminalRunner,
-                        onRefresh: { id in Task { await dataStore.refresh(providerID: id, force: true) } },
+                        onRefresh: { id in Task { await container.refreshAccount(cardID: id) } },
                         onFailure: { failure = $0.message }
                     )
                 }

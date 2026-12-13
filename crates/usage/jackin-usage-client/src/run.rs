@@ -392,7 +392,30 @@ pub async fn refresh(
     scope: &RefreshScope,
     cancel: &CancellationToken,
 ) -> Result<Snapshot, ClientError> {
-    let mut args = words(&["usage", "refresh", "--json"]);
+    refresh_with_mode(install, config, scope, false, cancel).await
+}
+
+pub async fn refresh_scheduled(
+    install: &Install,
+    config: &ClientConfig,
+    scope: &RefreshScope,
+    cancel: &CancellationToken,
+) -> Result<Snapshot, ClientError> {
+    refresh_with_mode(install, config, scope, true, cancel).await
+}
+
+async fn refresh_with_mode(
+    install: &Install,
+    config: &ClientConfig,
+    scope: &RefreshScope,
+    scheduled: bool,
+    cancel: &CancellationToken,
+) -> Result<Snapshot, ClientError> {
+    let mut args = if scheduled {
+        words(&["usage", "refresh", "--scheduled", "--json"])
+    } else {
+        words(&["usage", "refresh", "--json"])
+    };
     match scope {
         RefreshScope::All => {}
         RefreshScope::Provider(provider) => {

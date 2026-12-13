@@ -228,6 +228,7 @@ async fn a_later_launch_replaces_the_saved_reading_with_the_new_quota() -> TestR
             first.value()?["accounts"][0]["usage"]["resources"]["gemini-5h"]["remaining_fraction"],
             0.99965
         );
+        lab.world.clock.advance(Duration::from_secs(30));
         lab.serve_quota(&READING.replace("0.99965", "0.25"));
         let second = lab.refresh().await?;
         second.ok()?;
@@ -400,6 +401,7 @@ async fn a_generic_403_asks_for_a_reconnect_and_keeps_the_last_reading() -> Test
         let fraction =
             first.value()?["accounts"][0]["usage"]["resources"]["gemini-5h"]["remaining_fraction"]
                 .clone();
+        lab.world.clock.advance(Duration::from_secs(30));
         lab.fail_quota(|| Route::json(403, DENIED));
         let command = format!("jackin account usage reconnect {}", lab.id);
         for round in 0..2 {
@@ -1097,7 +1099,7 @@ async fn live_refresh_streams_account_results_before_the_summary() -> TestResult
             &CandidateIdentity::OAuth(Some("unavailable@example.com".into())),
             &SecretBytes::new(vec![1]),
             (
-                lab.world.clock.now().0,
+                lab.world.clock.now().0 - 60,
                 &json!({"plan":"Ultra","resources":{}}),
             ),
         )?;
@@ -1796,7 +1798,10 @@ async fn a_real_failure_beside_a_skipped_status_line_account_still_fails_the_ref
             "Personal",
             &CandidateIdentity::OAuth(Some("ultra@example.com".into())),
             &SecretBytes::new(vec![1]),
-            (world.clock.now().0, &json!({"plan":"Ultra","resources":{}})),
+            (
+                world.clock.now().0 - 60,
+                &json!({"plan":"Ultra","resources":{}}),
+            ),
         )?;
         drop(db);
         let human = cli.run(&["usage", "refresh"]).await?;
@@ -1887,7 +1892,10 @@ async fn a_missing_credential_failure_names_the_sign_in_command_and_no_retry() -
             "Personal",
             &CandidateIdentity::OAuth(Some("ultra@example.com".into())),
             &SecretBytes::new(vec![1]),
-            (world.clock.now().0, &json!({"plan":"Ultra","resources":{}})),
+            (
+                world.clock.now().0 - 60,
+                &json!({"plan":"Ultra","resources":{}}),
+            ),
         )?;
         drop(db);
         let refreshed = cli
@@ -1947,7 +1955,10 @@ async fn mixed_refresh_lab(world: &World) -> Result<(Harness, Uuid), Failure> {
         "Personal",
         &CandidateIdentity::OAuth(Some("ultra.quota.owner@example.com".into())),
         &SecretBytes::new(vec![1]),
-        (world.clock.now().0, &json!({"plan":"Ultra","resources":{}})),
+        (
+            world.clock.now().0 - 60,
+            &json!({"plan":"Ultra","resources":{}}),
+        ),
     )?;
     drop(db);
     Ok((cli, id))
@@ -2474,6 +2485,215 @@ async fn manual_refresh_saves_connected_browser_accounts_and_skips_signed_out_ac
                 assert!(snapshot.is_none());
             }
             assert!(db.failure(account.id)?.is_none());
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn scheduled_refresh_skips_browser_honors_cooldowns_and_syncs_hubs_hourly() -> TestResult {
+    guard(async {
+        let lab = Lab::open().await?;
+        let mut db = AccountRegistry::with_vault(&lab.path, Arc::<Memory>::clone(&lab.vault))?;
+        let browser_id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "OpenAI",
+            "org-scheduled-skip",
+        )?;
+        static HUB_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn count_hub(_: &[u8]) -> Value {
+            HUB_HITS.fetch_add(1, Ordering::SeqCst);
+            json!({"files":[]})
+        }
+        HUB_HITS.store(0, Ordering::SeqCst);
+        lab.server.serve(
+            Provider::Claude,
+            Method::Get,
+            "/v0/management/auth-files",
+            Route::status(200).responding_with(count_hub),
+        );
+        let service = OwnedLogin::new(
+            lab.path.clone(),
+            lab.server.endpoints(),
+            Arc::<jackin_testkit::FakeClock>::clone(&lab.world.clock),
+            Arc::<Memory>::clone(&lab.vault),
+        );
+        service
+            .connect_hub(
+                &lab.server.provider_base(Provider::Claude),
+                &Secret::new("hub-secret".into()),
+                None,
+                &CancellationToken::new(),
+            )
+            .await?;
+        let after_connect = HUB_HITS.load(Ordering::SeqCst);
+
+        let first = lab
+            .cli
+            .run(&["usage", "refresh", "--scheduled", "--json"])
+            .await?;
+        first.ok()?;
+        let body = first.value()?;
+        assert_eq!(HUB_HITS.load(Ordering::SeqCst), after_connect + 1);
+        let first_accounts = body["accounts"].as_array().ok_or("missing accounts")?;
+        let browser_row = first_accounts
+            .iter()
+            .find(|row| row["account"]["id"] == browser_id.to_string())
+            .ok_or("missing browser row")?;
+        assert_eq!(browser_row["outcome"]["reason"], "browser_on_demand_only");
+
+        lab.world.clock.advance(Duration::from_secs(60));
+        let second = lab
+            .cli
+            .run(&["usage", "refresh", "--scheduled", "--json"])
+            .await?;
+        second.ok()?;
+        assert_eq!(HUB_HITS.load(Ordering::SeqCst), after_connect + 1);
+        let second_accounts = second.value()?["accounts"]
+            .as_array()
+            .ok_or("missing second accounts")?
+            .clone();
+        let polled_row = second_accounts
+            .iter()
+            .find(|row| row["account"]["id"] == lab.id.to_string())
+            .ok_or("missing antigravity row")?;
+        assert_eq!(polled_row["outcome"]["reason"], "within_poll_cooldown");
+
+        lab.world.clock.advance(Duration::from_secs(3600));
+        let third = lab
+            .cli
+            .run(&["usage", "refresh", "--scheduled", "--json"])
+            .await?;
+        third.ok()?;
+        assert_eq!(HUB_HITS.load(Ordering::SeqCst), after_connect + 2);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn provider_aware_scheduler_serializes_claude_and_halts_remaining_on_429() -> TestResult {
+    use std::sync::atomic::AtomicUsize;
+
+    guard(async {
+        let lab = Lab::open().await?;
+        let mut db = AccountRegistry::with_vault(&lab.path, Arc::<Memory>::clone(&lab.vault))?;
+        let mut claude_ids = Vec::new();
+        for index in 1..=7 {
+            let token = SecretBytes::new(serde_json::to_vec(&(
+                format!("claude-access-{index}"),
+                Option::<String>::None,
+                Option::<i64>::None,
+                format!("org-{index}"),
+            ))?);
+            let id = db.add(
+                &jackin_core::CriticalWrite::begin(),
+                UsageProvider::Claude,
+                None,
+                &format!("Claude {index}"),
+                &CandidateIdentity::OAuth(Some(format!("user-{index}/org-{index}"))),
+                &token,
+            )?;
+            claude_ids.push(id);
+        }
+
+        static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+        static MAX_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+        static CLAUDE_HITS: AtomicUsize = AtomicUsize::new(0);
+        fn count_claude_usage(_: &[u8]) -> Value {
+            let current = IN_FLIGHT.fetch_add(1, Ordering::SeqCst) + 1;
+            MAX_IN_FLIGHT.fetch_max(current, Ordering::SeqCst);
+            let count = CLAUDE_HITS.fetch_add(1, Ordering::SeqCst);
+            IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+            json!({"five_hour":{"utilization": f64::from(u32::try_from(count).unwrap_or(0))}})
+        }
+        fn count_claude_429(_: &[u8]) -> Value {
+            CLAUDE_HITS.fetch_add(1, Ordering::SeqCst);
+            json!({})
+        }
+        IN_FLIGHT.store(0, Ordering::SeqCst);
+        MAX_IN_FLIGHT.store(0, Ordering::SeqCst);
+        CLAUDE_HITS.store(0, Ordering::SeqCst);
+        lab.server.serve(
+            Provider::Claude,
+            Method::Get,
+            "/api/oauth/usage",
+            Route::status(200).responding_with(count_claude_usage),
+        );
+        lab.server.serve(
+            Provider::Claude,
+            Method::Get,
+            "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+            Route::json(200, "{}"),
+        );
+        lab.server.serve(
+            Provider::Claude,
+            Method::Get,
+            "/api/oauth/profile",
+            Route::json(200, r#"{"account":{"uuid":"u"},"organization":{"uuid":"o"}}"#),
+        );
+        lab.server.serve(
+            Provider::Claude,
+            Method::Get,
+            "/api/oauth/organizations",
+            Route::status(403),
+        );
+
+        let ran = lab
+            .cli
+            .run(&["usage", "refresh", "--scheduled", "--json"])
+            .await?;
+        ran.ok()?;
+        assert_eq!(MAX_IN_FLIGHT.load(Ordering::SeqCst), 1);
+        assert_eq!(CLAUDE_HITS.load(Ordering::SeqCst), 7);
+        assert!(
+            lab.world
+                .clock
+                .slept()
+                .iter()
+                .filter(|d| *d >= &Duration::from_millis(1500) && *d <= &Duration::from_millis(3000))
+                .count()
+                >= 6
+        );
+
+        lab.world.clock.advance(Duration::from_secs(301));
+        CLAUDE_HITS.store(0, Ordering::SeqCst);
+        lab.server.replace(
+            Provider::Claude,
+            Method::Get,
+            "/api/oauth/usage",
+            Route::status(429)
+                .reply_header("Retry-After", "5")
+                .responding_with(count_claude_429),
+        );
+        let halted = lab
+            .cli
+            .run(&["usage", "refresh", "--scheduled", "--json"])
+            .await?;
+        assert_eq!(CLAUDE_HITS.load(Ordering::SeqCst), 1);
+        let body = halted.value()?;
+        let accounts = body["accounts"].as_array().ok_or("missing accounts")?;
+        let anti = accounts
+            .iter()
+            .find(|row| row["account"]["id"] == lab.id.to_string())
+            .ok_or("missing antigravity row")?;
+        assert_eq!(anti["outcome"]["state"], "ok");
+        let held_count = accounts
+            .iter()
+            .filter(|row| {
+                row["account"]["provider"] == "claude"
+                    && row["outcome"]["reason"] == "rate_limit_hold"
+            })
+            .count();
+        assert_eq!(held_count, 6);
+        for id in &claude_ids {
+            assert!(
+                accounts
+                    .iter()
+                    .any(|row| row["account"]["id"] == id.to_string())
+            );
         }
         Ok(())
     })

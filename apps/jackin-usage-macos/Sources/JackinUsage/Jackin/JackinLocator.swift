@@ -33,11 +33,18 @@ actor JackinLocator {
         let xdgCache: String?
     }
 
+    private struct VersionCacheKey: Hashable {
+        let path: String
+        let modificationDate: Date?
+        let fileSize: UInt64?
+    }
+
     let trust: FileTrust
     let runner: JackinProcessRunner
     let systemDirectories: [String]
     let defaultEnvironment: [String: String]
     private var cachedProbe: [ProbeCacheKey: LoginShellProbe] = [:]
+    private var cachedVersion: [VersionCacheKey: String] = [:]
     private let cachedLocationStorage = OSAllocatedUnfairLock<CachedLocation>(initialState: CachedLocation())
 
     init(
@@ -187,6 +194,16 @@ actor JackinLocator {
     }
 
     private func probeVersion(at path: String, environment: [String: String]) async throws(JackinConnectionFailure) -> String {
+        let versionKey: VersionCacheKey? = (try? FileManager.default.attributesOfItem(atPath: path)).map { attrs in
+            VersionCacheKey(
+                path: path,
+                modificationDate: attrs[.modificationDate] as? Date,
+                fileSize: (attrs[.size] as? NSNumber)?.uint64Value
+            )
+        }
+        if let versionKey, let cached = cachedVersion[versionKey] {
+            return cached
+        }
         do {
             let result = try await runner.run(
                 executable: path,
@@ -197,6 +214,9 @@ actor JackinLocator {
             let stdout = String(decoding: result.stdout, as: UTF8.self)
             guard result.status == 0, let version = JackinWire.parseVersion(stdout) else {
                 throw JackinConnectionFailure(message: String(localized: "\(path) did not report a valid jackin version."))
+            }
+            if let versionKey {
+                cachedVersion[versionKey] = version
             }
             return version
         } catch let failure as JackinConnectionFailure {

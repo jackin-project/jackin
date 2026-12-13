@@ -224,7 +224,7 @@ final class UnifiedAccountsTests: QuietWindowTestCase {
 
     func testTheProviderMenuTurnsItOnAndOffWithACheckmark() {
         let sections = DashboardMenus.provider(robins)
-        XCTAssertEqual(sections[0], [DashboardMenuItem(title: "Refresh", command: .refresh((1...5).map { "claude@\($0)" }))])
+        XCTAssertEqual(sections[0], [DashboardMenuItem(title: "Refresh", command: .refreshProvider("claude"))])
         XCTAssertEqual(sections[1].last, DashboardMenuItem(
             title: "Unify Multiple Accounts", command: .unifyAccounts(.claude, false), isChecked: true
         ))

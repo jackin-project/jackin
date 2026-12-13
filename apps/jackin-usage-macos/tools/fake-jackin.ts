@@ -13,7 +13,13 @@ import {
 
 export type FakeCommand =
   | { readonly kind: "version" }
-  | { readonly kind: "overview" }
+  | {
+      readonly kind: "overview";
+      readonly refresh: boolean;
+      readonly scheduled: boolean;
+      readonly accountId: string | null;
+      readonly providerSlug: string | null;
+    }
   | { readonly kind: "details"; readonly accountId: string | null };
 
 export type ScenarioAccountEntry = {
@@ -46,7 +52,7 @@ type ParseResult<T> =
 const SCENARIO_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const NON_NEGATIVE_INT_PATTERN = /^\d+$/;
 const USAGE_HELP =
-  "usage: jackin [--version | usage [--refresh] --json | usage details --json [--account <uuid>]]";
+  "usage: jackin [--version | usage [refresh [--scheduled] [--account <uuid> | --provider <slug>]] --json | usage details --json [--account <uuid>]]";
 
 export function parseFakeArgs(argv: readonly string[]): ParseResult<FakeCommand> {
   if (argv.length === 1 && argv[0] === "--version") {
@@ -58,8 +64,10 @@ export function parseFakeArgs(argv: readonly string[]): ParseResult<FakeCommand>
 
   let hasDetails = false;
   let hasRefresh = false;
+  let hasScheduled = false;
   let hasJson = false;
   let accountId: string | null = null;
+  let providerSlug: string | null = null;
 
   const rest = argv.slice(1);
   for (let index = 0; index < rest.length; index += 1) {
@@ -81,6 +89,8 @@ export function parseFakeArgs(argv: readonly string[]): ParseResult<FakeCommand>
       hasJson = true;
     } else if (arg === "--refresh") {
       hasRefresh = true;
+    } else if (arg === "--scheduled") {
+      hasScheduled = true;
     } else if (arg === "--account") {
       if (accountId !== null) {
         return { ok: false, message: "error: duplicate --account flag" };
@@ -100,6 +110,25 @@ export function parseFakeArgs(argv: readonly string[]): ParseResult<FakeCommand>
         return { ok: false, message: "error: --account requires a value" };
       }
       accountId = value;
+    } else if (arg === "--provider") {
+      if (providerSlug !== null) {
+        return { ok: false, message: "error: duplicate --provider flag" };
+      }
+      const next = rest[index + 1];
+      if (next === undefined || next.length === 0 || next.startsWith("-")) {
+        return { ok: false, message: "error: --provider requires a value" };
+      }
+      providerSlug = next;
+      index += 1;
+    } else if (arg.startsWith("--provider=")) {
+      if (providerSlug !== null) {
+        return { ok: false, message: "error: duplicate --provider flag" };
+      }
+      const value = arg.slice("--provider=".length);
+      if (value.length === 0) {
+        return { ok: false, message: "error: --provider requires a value" };
+      }
+      providerSlug = value;
     } else {
       return { ok: false, message: `error: unsupported argument "${arg}"\n${USAGE_HELP}` };
     }
@@ -109,15 +138,27 @@ export function parseFakeArgs(argv: readonly string[]): ParseResult<FakeCommand>
     return { ok: false, message: `error: --json is required\n${USAGE_HELP}` };
   }
   if (hasDetails) {
-    if (hasRefresh) {
+    if (hasRefresh || hasScheduled || providerSlug !== null) {
       return { ok: false, message: USAGE_HELP };
     }
     return { ok: true, value: { kind: "details", accountId } };
   }
-  if (accountId !== null) {
+  if (!hasRefresh && (hasScheduled || accountId !== null || providerSlug !== null)) {
     return { ok: false, message: USAGE_HELP };
   }
-  return { ok: true, value: { kind: "overview" } };
+  if (accountId !== null && providerSlug !== null) {
+    return { ok: false, message: USAGE_HELP };
+  }
+  return {
+    ok: true,
+    value: {
+      kind: "overview",
+      refresh: hasRefresh,
+      scheduled: hasScheduled,
+      accountId,
+      providerSlug,
+    },
+  };
 }
 
 export function resolveScenarioPath(params: {
@@ -291,7 +332,37 @@ export async function runFakeJackin(params: {
       }
       await writeChunk(Bun.stderr, scenario.stderr);
       if (scenario.overview !== null) {
-        await writeChunk(Bun.stdout, `${JSON.stringify(scenario.overview)}\n`);
+        let payload: JsonObject = scenario.overview;
+        if ((command.accountId !== null || command.providerSlug !== null) && Array.isArray(scenario.overview.accounts)) {
+          const targetAccount = command.accountId?.toLowerCase() ?? null;
+          const targetProvider = command.providerSlug;
+          const filteredAccounts = scenario.overview.accounts.filter((entry) => {
+            if (!isJsonObject(entry) || !isJsonObject(entry.account)) {
+              return false;
+            }
+            if (targetAccount !== null) {
+              return typeof entry.account.id === "string" && entry.account.id.toLowerCase() === targetAccount;
+            }
+            return targetProvider !== null && entry.account.provider === targetProvider;
+          });
+          const filteredSpend = Array.isArray(scenario.overview.spend_priority)
+            ? scenario.overview.spend_priority.filter((row) => {
+                if (!isJsonObject(row)) {
+                  return false;
+                }
+                if (targetAccount !== null) {
+                  return typeof row.account_id === "string" && row.account_id.toLowerCase() === targetAccount;
+                }
+                return targetProvider !== null && row.provider === targetProvider;
+              })
+            : scenario.overview.spend_priority;
+          payload = {
+            ...scenario.overview,
+            accounts: filteredAccounts,
+            spend_priority: filteredSpend,
+          };
+        }
+        await writeChunk(Bun.stdout, `${JSON.stringify(payload)}\n`);
       }
       return scenario.exitCode;
     }

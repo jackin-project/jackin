@@ -23,6 +23,7 @@ final class AppContainer {
     private(set) var accounts: [Account] = []
     private(set) var isRefreshingNow = false
     private(set) var connectionState: JackinConnectionState = .locating
+    var scheduledRefreshAt: Date? { nextRefreshAt }
     @ObservationIgnored private let source: any UsageSource
     @ObservationIgnored private var schedulerTask: Task<Void, Never>?
     @ObservationIgnored private var activeRefreshTask: Task<Void, Never>?
@@ -124,9 +125,35 @@ final class AppContainer {
     }
 
     func refreshNow() async {
-        let completed = await runActiveRefresh(showsUpToDateNotice: true)
+        let completed = await runActiveRefresh(mode: .manual, showsUpToDateNotice: true)
         if completed, schedulerTask != nil {
             startScheduler(waitFirst: true, refreshDeadlineMode: .fromNow, resetReadDeadline: true)
+        }
+    }
+
+    func refreshAccount(cardID: String) async {
+        guard let account = account(cardID: cardID),
+              case .success(let validated) = jackin.validated else {
+            await runScopedRefresh(providerIDs: [cardID]) { [self] in
+                await dataStore.refresh(providerID: cardID, force: true)
+            }
+            return
+        }
+        await runScopedRefresh(providerIDs: [cardID]) { [self] in
+            await performScopedRefresh(mode: .account(account.id), providerIDs: [cardID], validated: validated)
+        }
+    }
+
+    func refreshProvider(slug: String) async {
+        let matchingIDs = accounts.filter { $0.rawProviderSlug == slug }.map(\.cardID)
+        guard case .success(let validated) = jackin.validated else {
+            await runScopedRefresh(providerIDs: matchingIDs) { [self] in
+                await dataStore.refresh(providerIDs: matchingIDs, force: true)
+            }
+            return
+        }
+        await runScopedRefresh(providerIDs: matchingIDs) { [self] in
+            await performScopedRefresh(mode: .provider(slug), providerIDs: matchingIDs, validated: validated)
         }
     }
 
@@ -269,11 +296,18 @@ final class AppContainer {
                 pending = false
                 let didRead = await readUsagePass()
                 guard didRead, !Task.isCancelled, generation == connectionGeneration else { return nil }
+                let after = now()
+                let interval = jackin.refreshInterval.interval
                 if needsConnectionRetry || isSchemaMismatch {
-                    let after = now()
-                    nextRefreshAt = after.addingTimeInterval(jackin.refreshInterval.interval)
+                    nextRefreshAt = after.addingTimeInterval(interval)
                     nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
                     nextRetryAt = needsConnectionRetry ? after.addingTimeInterval(Self.connectionRetryInterval) : nil
+                    continue
+                }
+                if let deferredRefresh = deferredLaunchRefreshDate(now: after, interval: interval) {
+                    nextRefreshAt = deferredRefresh
+                    nextReadAt = after.addingTimeInterval(Self.readUsageInterval)
+                    nextRetryAt = nil
                     continue
                 }
             }
@@ -331,16 +365,38 @@ final class AppContainer {
         return false
     }
 
+    private func deferredLaunchRefreshDate(now: Date, interval: TimeInterval) -> Date? {
+        let polledIDs = accounts.compactMap { account -> String? in
+            guard dataStore.accountHealth[account.cardID]?.acquisition == .polledApi else { return nil }
+            return account.cardID
+        }
+        guard !polledIDs.isEmpty else { return nil }
+        var oldestFetchedAt: Date?
+        for cardID in polledIDs {
+            guard let snapshot = dataStore.snapshots[cardID] else { return nil }
+            let age = now.timeIntervalSince(snapshot.refreshedAt)
+            guard age >= 0, age < interval else { return nil }
+            if let currentOldest = oldestFetchedAt {
+                if snapshot.refreshedAt < currentOldest {
+                    oldestFetchedAt = snapshot.refreshedAt
+                }
+            } else {
+                oldestFetchedAt = snapshot.refreshedAt
+            }
+        }
+        return oldestFetchedAt?.addingTimeInterval(interval)
+    }
+
     private func refreshPass() async {
-        _ = await runActiveRefresh(showsUpToDateNotice: false)
+        _ = await runActiveRefresh(mode: .scheduled, showsUpToDateNotice: false)
     }
 
     @discardableResult
-    private func runActiveRefresh(showsUpToDateNotice: Bool) async -> Bool {
+    private func runActiveRefresh(mode: UsageRefreshMode, showsUpToDateNotice: Bool) async -> Bool {
         guard !isRefreshingNow else { return false }
         isRefreshingNow = true
         let task = Task { @MainActor [self] in
-            let summary = await performActiveRefresh()
+            let summary = await performActiveRefresh(mode: mode)
             if showsUpToDateNotice, !Task.isCancelled, let summary, summary.isAlreadyUpToDate {
                 popover.shareNotice.clear()
                 popover.upToDateNotice.present()
@@ -356,13 +412,13 @@ final class AppContainer {
         return !wasCancelled
     }
 
-    private func performActiveRefresh() async -> JackinRefreshSummary? {
+    private func performActiveRefresh(mode: UsageRefreshMode) async -> JackinRefreshSummary? {
         let generation = connectionGeneration
         await connection.refresh(with: jackin.connection)
         guard !Task.isCancelled, generation == connectionGeneration else { return nil }
         var outcome: UsageSourceRefresh?
         if case .success(let validated) = jackin.validated {
-            outcome = await source.beginRefresh(using: validated, force: true)
+            outcome = await source.beginRefresh(using: validated, mode: mode)
         }
         guard !Task.isCancelled, generation == connectionGeneration else { return nil }
         await syncAccounts(refreshAdded: false)
@@ -374,6 +430,59 @@ final class AppContainer {
         return outcome?.summary
     }
 
+    private func runScopedRefresh(
+        providerIDs: [String],
+        operation: @escaping @MainActor () async -> Void
+    ) async {
+        guard !isRefreshingNow else { return }
+        isRefreshingNow = true
+        let scopedIDs = Set(providerIDs)
+        dataStore.setScopedRefreshing(scopedIDs, active: true)
+        let task = Task { @MainActor in
+            await operation()
+        }
+        activeRefreshTask = task
+        await task.value
+        let wasCancelled = task.isCancelled
+        if activeRefreshTask == task {
+            activeRefreshTask = nil
+        }
+        dataStore.setScopedRefreshing(scopedIDs, active: false)
+        isRefreshingNow = false
+        if !wasCancelled, schedulerTask != nil {
+            startScheduler(waitFirst: true, refreshDeadlineMode: .fromNow, resetReadDeadline: true)
+        }
+    }
+
+    private func performScopedRefresh(
+        mode: UsageRefreshMode,
+        providerIDs: [String],
+        validated: ValidatedJackinConnection
+    ) async {
+        let generation = connectionGeneration
+        await connection.refresh(with: jackin.connection)
+        guard !Task.isCancelled, generation == connectionGeneration else { return }
+        let outcome = await source.beginRefresh(using: validated, mode: mode)
+        guard !Task.isCancelled, generation == connectionGeneration else { return }
+        if let outcome {
+            await syncAccounts(refreshAdded: false)
+            guard !Task.isCancelled, generation == connectionGeneration else { return }
+            if outcome.failure == nil {
+                let snapshots = await source.latestSnapshots(using: validated)
+                guard !Task.isCancelled, generation == connectionGeneration else { return }
+                if let snapshots {
+                    dataStore.mergeSnapshots(snapshots)
+                }
+                dataStore.clearFailures(for: providerIDs)
+                dataStore.lastRefreshAt = now()
+            }
+            updateConnectionState(from: outcome)
+            await evaluateNotifications()
+        } else {
+            await dataStore.refresh(providerIDs: providerIDs, force: true)
+        }
+    }
+
     @discardableResult
     private func readUsagePass() async -> Bool {
         let generation = connectionGeneration
@@ -381,7 +490,7 @@ final class AppContainer {
         guard !Task.isCancelled, generation == connectionGeneration else { return false }
         var outcome: UsageSourceRefresh?
         if case .success(let validated) = jackin.validated {
-            outcome = await source.beginRefresh(using: validated, force: false)
+            outcome = await source.beginRefresh(using: validated, mode: .readCached)
             guard !Task.isCancelled, generation == connectionGeneration else { return false }
             await syncAccounts(refreshAdded: false)
             guard !Task.isCancelled, generation == connectionGeneration else { return false }
@@ -403,7 +512,7 @@ final class AppContainer {
         guard generation == connectionGeneration else { return }
         var outcome: UsageSourceRefresh?
         if case .success(let validated) = jackin.validated {
-            outcome = await source.beginRefresh(using: validated, force: false)
+            outcome = await source.beginRefresh(using: validated, mode: .readCached)
             guard generation == connectionGeneration else { return }
             await syncAccounts(refreshAdded: false)
             guard generation == connectionGeneration else { return }

@@ -52,13 +52,13 @@ const SOCKET_LEAF_ENTROPY_BYTES: usize = 16;
 const MAX_SOCKET_DIR_BYTES: u64 = 64;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(150);
 const UDS_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const EXTENSION_TARGET_TIMEOUT: Duration = Duration::from_secs(8);
+const EXTENSION_TARGET_TIMEOUT: Duration = Duration::from_secs(16);
 const EXTENSION_REFRESH_CONCURRENCY: usize = 4;
 const EXTENSION_BATCH_TARGETS: usize = 128;
-const UDS_REPLY_TIMEOUT: Duration = Duration::from_secs(1);
+const UDS_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 const MIN_OBSERVED_AT_MS: i64 = 1_000_000_000_000;
 const MAX_PASSIVE_CAPTURES: usize = MAX_CAPTURE_TASKS / 4;
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(2);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CLIENTS: usize = 32;
 const MAX_CAPTURE_TASKS: usize = 32;
 const MAX_QUEUED_CAPTURES: usize = 512;
@@ -156,8 +156,10 @@ pub enum BridgeTargetStatus {
 pub struct BridgeTargetResult {
     pub account_id: Uuid,
     pub status: BridgeTargetStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<BridgeFailureCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_seconds: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, thiserror::Error)]
@@ -208,6 +210,7 @@ impl BridgeTargetResult {
             account_id,
             status,
             code: None,
+            retry_after_seconds: None,
         }
     }
 
@@ -216,6 +219,7 @@ impl BridgeTargetResult {
             account_id,
             status: BridgeTargetStatus::Error,
             code: Some(code),
+            retry_after_seconds: None,
         }
     }
 }
@@ -1476,10 +1480,14 @@ impl OwnedLogin {
                         *current = Ok(Some(SkipReason::BrowserSignInRequired));
                     }
                     BridgeTargetStatus::Error if !matches!(current, Ok(None)) => {
-                        *current = Err(result
-                            .code
-                            .unwrap_or(BridgeFailureCode::CaptureUnavailable)
-                            .into());
+                        let code = result.code.unwrap_or(BridgeFailureCode::CaptureUnavailable);
+                        let retry_after_seconds = (code == BridgeFailureCode::RateLimited)
+                            .then_some(result.retry_after_seconds)
+                            .flatten();
+                        *current = Err(LoginError::Bridge {
+                            code,
+                            retry_after_seconds,
+                        });
                     }
                     _ => {}
                 }

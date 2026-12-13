@@ -97,7 +97,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         }
     }
     ctx.restore(&mut out, &["resetDetail", "resetsReadAt"]);
-    if ctx.due("resetsReadAt", 3600, 0) {
+    if ctx.due("resetsReadAt", 7200, 1800) {
         let mut extra = headers.clone();
         extra.extend([("OpenAI-Beta", "codex-1"), ("originator", "Codex Desktop")]);
         if let Ok(details) = ctx.get(RESET_URL, &extra).await

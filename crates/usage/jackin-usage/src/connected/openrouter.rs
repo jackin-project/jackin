@@ -92,10 +92,26 @@ pub(super) async fn read(
     let today = OffsetDateTime::from_unix_timestamp(now)
         .map_err(|_| INVALID)?
         .date();
-    let spend = if management {
-        listed_spend(http, key).await?
+    let keys_ttl = if manual { 900 } else { 3600 };
+    let (period_spend, keys_read_at) = if management {
+        if let Some(at) = previous
+            .and_then(|v| v.get("keysReadAt"))
+            .and_then(Value::as_i64)
+            .filter(|&at| {
+                at <= now
+                    && now < at.saturating_add(keys_ttl)
+                    && OffsetDateTime::from_unix_timestamp(at).is_ok_and(|dt| dt.date() == today)
+            })
+            && let Some(cached) = previous
+                .and_then(|v| v.get("period_spend"))
+                .filter(|v| v.is_object())
+        {
+            (cached.clone(), Some(at))
+        } else {
+            (periods_json(&listed_spend(http, key).await?), Some(now))
+        }
     } else {
-        periods(data)?
+        (periods_json(&periods(data)?), None)
     };
     let history = if management {
         Some(activity(http, key, today, now, previous, manual).await)
@@ -117,7 +133,10 @@ pub(super) async fn read(
             res["window_seconds"] = json!(end - start);
         }
     }
-    let mut out = json!({"plan":data["is_free_tier"].as_bool().map(|free|if free{"Free"}else{"Pay-as-you-go"}),"key_type":if management{"management"}else{"standard"},"resources":resources,"period_spend":periods_json(&spend),"activity":history});
+    let mut out = json!({"plan":data["is_free_tier"].as_bool().map(|free|if free{"Free"}else{"Pay-as-you-go"}),"key_type":if management{"management"}else{"standard"},"resources":resources,"period_spend":period_spend,"activity":history});
+    if let Some(at) = keys_read_at {
+        out["keysReadAt"] = json!(at);
+    }
     if let Some(label) = data["label"]
         .as_str()
         .map(str::trim)
@@ -470,12 +489,12 @@ async fn activity(
         .is_none_or(|stored| stored.values().all(exact_day))
         && (prior["yesterday"].is_null() || exact_day(&prior["yesterday"]))
         && (prior["prior30Days"].is_null() || exact_amounts(&prior["prior30Days"]));
-    if !manual
-        && stored_exactly
+    let ttl = if manual { 900 } else { 3600 };
+    if stored_exactly
         && prior["as_of"] == today.to_string()
         && prior["read_at"]
             .as_i64()
-            .is_some_and(|at| at <= now && now < at.saturating_add(3600))
+            .is_some_and(|at| at <= now && now < at.saturating_add(ttl))
     {
         return prior.clone();
     }

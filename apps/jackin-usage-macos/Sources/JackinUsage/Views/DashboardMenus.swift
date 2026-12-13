@@ -6,6 +6,7 @@ import SwiftUI
 
 enum DashboardCommand: Equatable {
     case refresh([String])
+    case refreshProvider(String)
     case manageAccounts
     case editAccount(String)
     case shareScreenshot([String])
@@ -29,7 +30,7 @@ enum DashboardMenus {
             title: String(localized: "Unify Multiple Accounts"), command: .unifyAccounts(family.provider.kind, !family.isUnified), isChecked: family.isUnified
         )] : []
         return [
-            [DashboardMenuItem(title: String(localized: "Refresh"), command: .refresh(family.accountIDs))],
+            [DashboardMenuItem(title: String(localized: "Refresh"), command: .refreshProvider(family.provider.providerSlug))],
             [DashboardMenuItem(title: String(localized: "Manage Accounts…"), command: .manageAccounts)] + unify,
             [DashboardMenuItem(title: String(localized: "Share Screenshot"), command: .shareScreenshot(family.accounts.map(\.id)))],
         ].filter { !$0.isEmpty }
