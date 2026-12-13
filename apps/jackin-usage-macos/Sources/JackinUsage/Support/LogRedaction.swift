@@ -59,7 +59,8 @@ enum LogRedaction {
         "password", "passwd", "secret", "token", "session",
     ].map { Array($0.unicodeScalars) }
     private static let compoundSecretSuffixes: [[Unicode.Scalar]] = [
-        "_token", "-token", "_secret", "-secret", "_apikey", "-apikey", "_password", "-password",
+        "_token", "-token", "_secret", "-secret", "_apikey", "-apikey",
+        "_api_key", "-api-key", "_session_key", "-session-key", "_password", "-password",
     ].map { Array($0.unicodeScalars) }
     private static let neighborKeywords: [[Unicode.Scalar]] = [
         "authorization", "apikey", "bearer", "secret", "token", "key",
@@ -150,11 +151,28 @@ enum LogRedaction {
         }
         guard let matchedKey else { return nil }
         var cursor = index + matchedKey.count
+        var keyStart = index
+        if headerKey == nil {
+            while keyStart > 0, isKeyChar(scalars[keyStart - 1]) {
+                keyStart -= 1
+            }
+        }
         let enclosingQuote: Unicode.Scalar? =
-            (index > 0 && (scalars[index - 1] == "\"" || scalars[index - 1] == "'")) ? scalars[index - 1] : nil
-        let hasClosingKeyQuote = enclosingQuote != nil && cursor < scalars.count && scalars[cursor] == enclosingQuote
-        if hasClosingKeyQuote {
-            cursor += 1
+            (keyStart > 0 && (scalars[keyStart - 1] == "\"" || scalars[keyStart - 1] == "'")) ? scalars[keyStart - 1] : nil
+        let isEscapedKeyQuote = keyStart >= 2 && enclosingQuote != nil && scalars[keyStart - 2] == "\\"
+        let hasClosingKeyQuote: Bool
+        if let enclosingQuote {
+            if isEscapedKeyQuote, cursor + 1 < scalars.count, scalars[cursor] == "\\", scalars[cursor + 1] == enclosingQuote {
+                hasClosingKeyQuote = true
+                cursor += 2
+            } else if !isEscapedKeyQuote, cursor < scalars.count, scalars[cursor] == enclosingQuote {
+                hasClosingKeyQuote = true
+                cursor += 1
+            } else {
+                hasClosingKeyQuote = false
+            }
+        } else {
+            hasClosingKeyQuote = false
         }
         cursor = skipHorizontalWhitespace(in: scalars, from: cursor)
         guard cursor < scalars.count else { return nil }
@@ -167,6 +185,18 @@ enum LogRedaction {
         if scalars[cursor] == "\"" || scalars[cursor] == "'" {
             valueStart = cursor + 1
             valueEnd = quotedValueEnd(in: scalars, quote: scalars[cursor], from: valueStart)
+        } else if cursor + 1 < scalars.count, scalars[cursor] == "\\",
+                  (scalars[cursor + 1] == "\"" || scalars[cursor + 1] == "'") {
+            let escapedQuote = scalars[cursor + 1]
+            valueStart = cursor + 2
+            var end = valueStart
+            while end < scalars.count {
+                if scalars[end] == "\r" || scalars[end] == "\n" { break }
+                if end + 1 < scalars.count, scalars[end] == "\\", scalars[end + 1] == escapedQuote { break }
+                if scalars[end] == escapedQuote { break }
+                end += 1
+            }
+            valueEnd = end
         } else if headerKey != nil {
             valueStart = cursor
             var end = valueStart
@@ -348,11 +378,9 @@ enum LogRedaction {
 
     private static func highEntropyMatch(in scalars: [Unicode.Scalar], start: Int, end: Int) -> Range<Int>? {
         guard end - start >= 32, !matchesExactRedacted(in: scalars, range: start..<end) else { return nil }
-        for keyword in neighborKeywords {
-            let sep = start + keyword.count
-            if sep + 32 <= end,
-               scalars[sep] == ".",
-               matchesASCIICaseInsensitive(keyword, in: scalars, at: start) {
+        if end - start > 32 {
+            for sep in start..<(end - 32) where scalars[sep] == "." {
+                guard endsWithSecretKeywordOrSuffix(in: scalars, from: start, to: sep) else { continue }
                 let candidate = (sep + 1)..<end
                 if isHighEntropySecret(in: scalars, range: candidate) {
                     return candidate
@@ -364,6 +392,23 @@ enum LogRedaction {
             return nil
         }
         return start..<end
+    }
+
+    private static func endsWithSecretKeywordOrSuffix(in scalars: [Unicode.Scalar], from lower: Int, to upper: Int) -> Bool {
+        for keyword in neighborKeywords where upper - lower >= keyword.count {
+            let pos = upper - keyword.count
+            guard matchesASCIICaseInsensitive(keyword, in: scalars, at: pos) else { continue }
+            if pos == lower || !isASCIILetter(scalars[pos - 1]) {
+                return true
+            }
+        }
+        for suffix in compoundSecretSuffixes where upper - lower > suffix.count {
+            let pos = upper - suffix.count
+            if matchesASCIICaseInsensitive(suffix, in: scalars, at: pos) {
+                return true
+            }
+        }
+        return false
     }
 
     private static func isHighEntropySecret(in scalars: [Unicode.Scalar], range: Range<Int>) -> Bool {

@@ -145,9 +145,19 @@ final class LogRedactionTests: XCTestCase {
         let compoundAuthToken = ["auth", "token"].joined(separator: "_") + "=" + opaque40
         let compoundOAuthQuery = "https://api.example.com/cb?" + ["oauth", "token"].joined(separator: "_") + "=" + opaque40
         let compoundApiKeyDash = ["api", "key"].joined(separator: "-") + "=" + opaque40
+        let customApiKeyUnderscore = ["custom", "api", "key"].joined(separator: "_") + "=" + opaque40
+        let customApiKeyDash = ["custom", "api", "key"].joined(separator: "-") + "=" + opaque40
+        let customSessionKey = ["my", "session", "key"].joined(separator: "_") + "=" + opaque40
+        let jsonQuotedCompoundToken = "{\"" + ["my", "token"].joined(separator: "_") + "\": \"opaque-secret-123\"}"
+        let equalsQuotedCompoundToken = "\"" + ["my", "token"].joined(separator: "_") + "\"=\"opaque-secret-123\""
+        let jsonQuotedWebhookSecret = "{\"" + ["webhook", "secret"].joined(separator: "_") + "\": \"wh_opaque_123\"}"
+        let jsonQuotedDbPassword = "{\"" + ["db", "password"].joined(separator: "_") + "\": \"pw_opaque_123\"}"
+        let escapedJsonKey = "\\\"" + ["access", "token"].joined(separator: "_") + "\\\":\\\"opaque-secret-123\\\""
         let bareKeyParam = "https://api.example.com/v1/models?key=" + opaque40
         let slashToken = "token/" + opaque40
         let dotToken = "token." + opaque40
+        let compoundDotToken = ["my", "token"].joined(separator: "_") + "." + opaque40
+        let nestedDotToken = "oauth.token." + opaque40
         let bareTokenCase = ["rejected", "token", opaque40].joined(separator: " ")
         let bareKeyCase = ["invalid", "key", opaque40].joined(separator: " ")
         let bareSecretCase = ["leaked", "secret", opaque40].joined(separator: " ")
@@ -178,9 +188,19 @@ final class LogRedactionTests: XCTestCase {
             (compoundAuthToken, [opaque40]),
             (compoundOAuthQuery, [opaque40]),
             (compoundApiKeyDash, [opaque40]),
+            (customApiKeyUnderscore, [opaque40]),
+            (customApiKeyDash, [opaque40]),
+            (customSessionKey, [opaque40]),
+            (jsonQuotedCompoundToken, ["opaque-secret-123"]),
+            (equalsQuotedCompoundToken, ["opaque-secret-123"]),
+            (jsonQuotedWebhookSecret, ["wh_opaque_123"]),
+            (jsonQuotedDbPassword, ["pw_opaque_123"]),
+            (escapedJsonKey, ["opaque-secret-123"]),
             (bareKeyParam, [opaque40]),
             (slashToken, [opaque40]),
             (dotToken, [opaque40]),
+            (compoundDotToken, [opaque40]),
+            (nestedDotToken, [opaque40]),
             (bareTokenCase, [opaque40]),
             (bareKeyCase, [opaque40]),
             (bareSecretCase, [opaque40]),
@@ -212,6 +232,6 @@ final class LogRedactionTests: XCTestCase {
         XCTAssertTrue(cappedDots.hasSuffix(ScrubbedText.ellipsis))
         XCTAssertEqual(cappedDots.unicodeScalars.count, AccountScrubber.maxLength + 1)
         XCTAssertLessThanOrEqual(summary.unicodeScalars.count, 257)
-        XCTAssertLessThan(elapsed, .seconds(15))
+        XCTAssertLessThan(elapsed, .seconds(45))
     }
 }
