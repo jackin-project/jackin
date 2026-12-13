@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{
     AccountRegistry, BrowserProvider, ConnectedAccount, GrantError, KeyConnection, LoginError,
-    OwnedLogin, UsageProvider, core_provider, grants, pack, unpack,
+    OwnedLogin, UsageProvider, core_provider, grants, minimax_connection, pack, unpack,
 };
 use crate::accounts::CredentialVersion;
 use crate::resets::{ClaimOutcome, ResetError, ResetSelection};
@@ -57,6 +57,15 @@ impl OwnedLogin {
         selection: &ResetSelection,
         lease: &std::fs::File,
     ) -> Result<ClaimOutcome, LoginError> {
+        if selection.provider == UsageProvider::MiniMax {
+            let target = selection.minimax_region().ok_or(ResetError::Ineligible)?;
+            let (_, bytes) = self.read_credential(account.id).await?;
+            let credential =
+                minimax_connection::Credential::decode(&bytes).ok_or(ResetError::Ineligible)?;
+            if credential.region() != target {
+                return Err(ResetError::Changed.into());
+            }
+        }
         if let Some(link) = db.hub_link(account.id)? {
             let hub = self.mirror_session(db, account, link).await?;
             let access = Secret::new("$TOKEN$".into());
@@ -142,6 +151,9 @@ impl OwnedLogin {
             Some((_, _, false)) if selection.provider == UsageProvider::Zai => {
                 return Err(ResetError::Unconfirmed.into());
             }
+            Some((original, request, false)) if selection.provider == UsageProvider::MiniMax => {
+                (original, request, selection.clone())
+            }
             Some((original, request, false)) => {
                 let confirmed = selection.bind_replay(&original)?;
                 (original, request, confirmed)
@@ -174,6 +186,15 @@ impl OwnedLogin {
         if account.provider == UsageProvider::Zai {
             let (_, key) = KeyConnection::decode(core_provider(account.provider)?, &bytes)?;
             return Ok((key, None, version));
+        }
+        if account.provider == UsageProvider::MiniMax {
+            let mut credential =
+                minimax_connection::Credential::decode(&bytes).ok_or(ResetError::Ineligible)?;
+            let http = self.http(account.provider).await?;
+            if let Some(rotated) = credential.renew(&http, self.clock.now()).await? {
+                version = self.rotate(account.id, version, rotated, lease).await?;
+            }
+            return Ok((credential.into_access(), None, version));
         }
         let provider = match account.provider {
             UsageProvider::Claude => BrowserProvider::Claude,

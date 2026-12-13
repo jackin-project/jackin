@@ -10,9 +10,10 @@ use serde_json::{Value, json};
 use crate::ProviderEndpoints;
 
 mod extensions;
-pub(crate) use extensions::{kimi as kimi_snapshot, minimax as minimax_snapshot};
+pub(crate) use extensions::kimi as kimi_snapshot;
 mod mimo_history;
 pub(crate) use mimo_history::project as project_daily;
+pub(crate) mod minimax;
 mod openrouter;
 pub(crate) mod zai;
 use jackin_usage_provider_kimi::Region as KimiRegion;
@@ -171,7 +172,9 @@ impl KeyConnection {
                 Ok(snapshot)
             }
             Self::Kimi(region) => extensions::kimi(&http, region, key.expose()).await,
-            Self::MiniMax(region) => extensions::minimax(&http, region, key.expose(), false).await,
+            Self::MiniMax(region) => {
+                minimax::read(&http, region, key.expose(), false, now, previous, manual).await
+            }
             Self::Zai => zai::read(&http, key.expose(), now.0, previous, manual).await,
             Self::OpenRouter => {
                 openrouter::read(&http, key.expose(), now.0, previous, manual).await
