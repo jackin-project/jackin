@@ -56,6 +56,10 @@ async fn cancelling_refresh_during_key_prompt_preserves_last_snapshot_and_new_ke
             "/api/biz/customer-package-reset/list?targetType=PERSONAL",
             r#"{"data":{}}"#,
         ),
+        (
+            "/api/biz/boosterPack/usage/remaining",
+            r#"{"success":true,"data":{}}"#,
+        ),
     ] {
         server.serve(Provider::Zai, Method::Get, path, Route::json(200, body));
     }

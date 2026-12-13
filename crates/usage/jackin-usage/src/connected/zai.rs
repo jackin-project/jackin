@@ -8,6 +8,7 @@ use time::{PlainDateTime, macros::format_description};
 
 pub(crate) const INVENTORY: &str =
     "https://api.z.ai/api/biz/customer-package-reset/list?targetType=PERSONAL";
+pub(crate) const BOOSTER: &str = "https://api.z.ai/api/biz/boosterPack/usage/remaining";
 pub(super) async fn read(
     http: &Http,
     key: &str,
@@ -86,6 +87,9 @@ pub(super) async fn read(
     }
     let mut out = json!({"resources":resources});
     let previous = previous.unwrap_or(&Value::Null);
+    if previous["resources"]["boosterPack"].is_object() {
+        out["resources"]["boosterPack"] = previous["resources"]["boosterPack"].clone();
+    }
     let ttl = if manual { 1800 } else { 3600 };
     let due = previous["secondaryReadAt"]
         .as_i64()
@@ -127,6 +131,19 @@ pub(super) async fn read(
         };
         if !resets_read && let Some(resets) = previous.get("resets") {
             out["resets"] = resets.clone();
+        }
+        let pack = match http.get(BOOSTER, Auth::Bearer(key), &[]).await {
+            Ok(body) => Some(booster(&body)),
+            Err(_) => None,
+        };
+        match pack {
+            Some(Ok(Some(pack))) => out["resources"]["boosterPack"] = pack,
+            Some(Ok(None)) => {
+                if let Some(resources) = out["resources"].as_object_mut() {
+                    resources.remove("boosterPack");
+                }
+            }
+            _ => {}
         }
         if subscription.is_ok() && resets_read {
             out["secondaryReadAt"] = json!(now);
@@ -172,12 +189,7 @@ pub(crate) fn inventory(v: &Value, now: i64) -> Result<Vec<Value>, ProviderError
             }
             let id = item["recordId"].as_i64().ok_or(INVALID)?;
             let date = item["expireTime"].as_str().ok_or(INVALID)?;
-            let format = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
-            let expiry = PlainDateTime::parse(date, format).map_err(|_| INVALID)?;
-            if expiry.format(format).map_err(|_| INVALID)? != date {
-                return Err(INVALID);
-            }
-            let expiry = expiry.assume_utc().unix_timestamp() - 8 * 3600;
+            let expiry = naive_utc8(date).ok_or(INVALID)?;
             let grant = item["grantType"]
                 .as_str()
                 .filter(|g| !g.is_empty())
@@ -190,6 +202,36 @@ pub(crate) fn inventory(v: &Value, now: i64) -> Result<Vec<Value>, ProviderError
     rows.sort_by_key(|r| (r["expiresAt"].as_i64(), r["id"].as_i64()));
     mark_earliest(&mut rows);
     Ok(rows)
+}
+
+fn naive_utc8(date: &str) -> Option<i64> {
+    let format = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
+    let expiry = PlainDateTime::parse(date, format).ok()?;
+    (expiry.format(format).ok()? == date).then(|| expiry.assume_utc().unix_timestamp() - 8 * 3600)
+}
+
+fn booster(body: &Value) -> Result<Option<Value>, ProviderError> {
+    const INVALID: ProviderError = ProviderError::Decode("invalid GLM booster pack response");
+    if body["success"] != true || !body["data"].is_object() {
+        return Err(INVALID);
+    }
+    let data = &body["data"];
+    let percent = match &data["remainingPercent"] {
+        Value::Null => return Ok(None),
+        value => json_number(value).ok_or(INVALID)?,
+    };
+    if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+        return Err(INVALID);
+    }
+    let expiry = match data["nearestExpireTime"].as_str() {
+        Some(date) => Some(naive_utc8(date).ok_or(INVALID)?),
+        None => None,
+    };
+    Ok(Some(
+        json!({"kind":"consumption","unit":"percent","limit":100,
+        "used":100.0 - percent,"remaining":percent,"resets_at":expiry,
+        "unused_packs":json_integer(&data["unusedPackCount"])}),
+    ))
 }
 
 fn mark_earliest(rows: &mut [Value]) {

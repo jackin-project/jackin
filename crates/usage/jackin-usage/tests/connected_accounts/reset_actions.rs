@@ -255,6 +255,12 @@ async fn zai_earliest_reset_is_rechecked_and_ambiguous_claim_is_never_retried() 
         "/api/biz/subscription/list",
         Route::json(200, r#"{"data":[{"productName":"GLM Coding Plan"}]}"#),
     );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/biz/boosterPack/usage/remaining",
+        Route::json(200, r#"{"success":true,"data":{}}"#),
+    );
     let list = "/api/biz/customer-package-reset/list?targetType=PERSONAL";
     let record = |id, unit: &str| json!({"available":true,"recordId":id,"grantType":"monthly","expireTime":format!("2026-01-01 {unit}:00:00")});
     let listing = |session: Value| {
