@@ -157,8 +157,8 @@ Open **Settings** and select the **Alerts** tab.
 
 Switch **Binary** back to **Automatic** with a real `jackin` CLI binary and configured accounts.
 
-- [x] Run the first live refresh and confirm the macOS Keychain access dialog opens for `jackin` credential reads without hanging the app.
-- [x] Approve the Keychain dialog to complete the refresh and render account usage.
+- [ ] Run the first live refresh and confirm the macOS Keychain access dialog opens for `jackin` credential reads without hanging the app.
+- [ ] Approve the Keychain dialog to complete the refresh and render account usage.
 - [x] Deny or leave the Keychain dialog unanswered past the read timeout to confirm the Keychain timeout message appears while other accounts and controls stay responsive.
 
 ### Settings walk-through across all 4 tabs
