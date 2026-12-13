@@ -233,6 +233,7 @@ async fn a_refresh_within_the_hour_keeps_the_row_until_a_manual_refresh() -> Res
     let after = snapshot(&f.db, id)?;
     assert_eq!(after["resets"], before["resets"]);
     assert_eq!(after["secondaryReadAt"], before["secondaryReadAt"]);
+    f.clock.advance(Duration::from_secs(31));
     f.login.refresh(&row, &CancellationToken::new()).await?;
     let manual = snapshot(&f.db, id)?;
     assert_eq!(manual["resets"][0]["id"], "9999");
@@ -393,6 +394,7 @@ async fn an_emptied_card_list_clears_the_row_and_its_resource() -> Result<()> {
         CARDS_PATH,
         listed(&card_list(&[], 0)),
     );
+    f.clock.advance(Duration::from_secs(31));
     f.login
         .refresh(&account_row(&f.db, id)?, &CancellationToken::new())
         .await?;
