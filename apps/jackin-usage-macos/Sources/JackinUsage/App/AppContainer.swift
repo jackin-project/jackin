@@ -426,11 +426,7 @@ final class AppContainer {
 
     var hasAccountProblems: Bool {
         let currentNow = now()
-        return accounts.contains { account in
-            if dataStore.concealed.problem(for: account.cardID) != nil { return true }
-            guard let health = dataStore.concealed.health(for: account.cardID) else { return false }
-            return AccountAttention.make(health, now: currentNow)?.countsAsAttention == true
-        }
+        return accounts.contains { dataStore.hasAccountProblem(for: $0.cardID, now: currentNow) }
     }
 
     private func updateConnectionState(from outcome: UsageSourceRefresh?) {

@@ -746,20 +746,23 @@ final class ProcessUsageSourceTests: XCTestCase {
         let dir = try makeScriptDirectory()
         let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let dummyBinary = try writeExecutable("", in: dir)
+        let marker = ["opaque", "log", "secret", "777"].joined(separator: "-")
+        let padding = String(repeating: "q", count: 600)
+        let fakeBinary = try writeExecutable("""
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        printf 'Authorization=Bearer %s\\n%s\\n' '\(marker)' '\(padding)' >&2
+        exit 2
+        """, in: dir)
         let connection = try ValidatedJackinConnection.validate(
-            JackinConnectionSettings(binaryPath: dummyBinary.path, configDirectory: configDir.path)
+            JackinConnectionSettings(binaryPath: fakeBinary.path, configDirectory: configDir.path)
         ).get()
 
-        let rawStderr = "Authorization: Bearer opaque-log-secret-777\n" + String(repeating: "q", count: 600)
-        let runner = JackinProcessRunner { _, arguments, _, _ in
-            if arguments == ["--version"] {
-                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0 (50a6115a)\n".utf8), stderr: Data())
-            }
-            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data(rawStderr.utf8))
-        }
         let source = ProcessUsageSource(
-            runner: runner,
+            runner: JackinProcessRunner(),
             systemDirectories: [],
             baseEnvironment: makeIsolatedEnvironment(dir: dir, configDir: configDir)
         )
@@ -771,7 +774,7 @@ final class ProcessUsageSourceTests: XCTestCase {
         XCTAssertNotNil(refresh?.failure)
         let entry = try XCTUnwrap(logs.first { $0.tag == LogTag.refresh.rawValue && $0.text.contains("jackin usage fetch failed:") })
         XCTAssertEqual(entry.privacy, .private)
-        XCTAssertFalse(entry.text.contains("opaque-log-secret-777"))
+        XCTAssertFalse(entry.text.contains(marker))
         XCTAssertTrue(entry.text.contains("[REDACTED]"))
         XCTAssertLessThanOrEqual(entry.text.unicodeScalars.count, 320)
     }

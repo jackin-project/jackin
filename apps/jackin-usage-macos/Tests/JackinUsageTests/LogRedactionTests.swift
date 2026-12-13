@@ -131,12 +131,23 @@ final class LogRedactionTests: XCTestCase {
             + ["access", "token"].joined(separator: "_") + "\": \"json_opaque_secret\", \""
             + ["client", "secret"].joined(separator: "_") + "\": \"cs_secret_99\"}"
         let curlHeader = ["curl", "-H", "'Authorization:", "Bearer", "opaque-quoted-hdr'"].joined(separator: " ")
+        let escapedQuotedCurl = ["curl", "-H", "\"Authorization:", "Bearer", "\\\"opaque-marker-xyz\\\"\""].joined(separator: " ")
         let unclosedJson = "{\"" + ["access", "token"].joined(separator: "_") + "\": \"truncated_unclosed_secret"
         let authBearerHeader = ["Authorization:", "Bearer", opaque40].joined(separator: " ")
         let authEqualsBearer = ["Authorization=Bearer", opaque40].joined(separator: " ")
         let authEqualsQuery = authEqualsBearer + "&status=401"
         let authPlainHeader = ["authorization:", opaque40].joined(separator: " ")
+        let jsonArrayUnquotedAuth = "[\"" + "Authorization" + "\": " + ["Bearer", "secret-xyz-123"].joined(separator: " ") + "]"
+        let quotedKeyEquals = "\"token\"=\"opaque-marker-xyz\""
+        let quotedAuthScheme = "failed with bearer \"secret-xyz-123\""
+        let bearerColon = ["Bearer:", opaque40].joined(separator: " ")
         let apiKeyHeader = ["x-api-key:", opaque40].joined(separator: " ")
+        let compoundAuthToken = ["auth", "token"].joined(separator: "_") + "=" + opaque40
+        let compoundOAuthQuery = "https://api.example.com/cb?" + ["oauth", "token"].joined(separator: "_") + "=" + opaque40
+        let compoundApiKeyDash = ["api", "key"].joined(separator: "-") + "=" + opaque40
+        let bareKeyParam = "https://api.example.com/v1/models?key=" + opaque40
+        let slashToken = "token/" + opaque40
+        let dotToken = "token." + opaque40
         let bareTokenCase = ["rejected", "token", opaque40].joined(separator: " ")
         let bareKeyCase = ["invalid", "key", opaque40].joined(separator: " ")
         let bareSecretCase = ["leaked", "secret", opaque40].joined(separator: " ")
@@ -152,13 +163,24 @@ final class LogRedactionTests: XCTestCase {
             (jsonSecrets, ["json_opaque_secret", "cs_secret_99"]),
             ("keys: \(xaiVal) \(ghVal)", [xaiVal, ghVal]),
             (curlHeader, ["opaque-quoted-hdr"]),
+            (escapedQuotedCurl, ["opaque-marker-xyz"]),
             (unclosedJson, ["truncated_unclosed_secret"]),
             ("failed with bearer mytoken", ["mytoken"]),
             (authBearerHeader, [opaque40]),
             (authEqualsBearer, [opaque40]),
             (authEqualsQuery, [opaque40]),
             (authPlainHeader, [opaque40]),
+            (jsonArrayUnquotedAuth, ["secret-xyz-123"]),
+            (quotedKeyEquals, ["opaque-marker-xyz"]),
+            (quotedAuthScheme, ["secret-xyz-123"]),
+            (bearerColon, [opaque40]),
             (apiKeyHeader, [opaque40]),
+            (compoundAuthToken, [opaque40]),
+            (compoundOAuthQuery, [opaque40]),
+            (compoundApiKeyDash, [opaque40]),
+            (bareKeyParam, [opaque40]),
+            (slashToken, [opaque40]),
+            (dotToken, [opaque40]),
             (bareTokenCase, [opaque40]),
             (bareKeyCase, [opaque40]),
             (bareSecretCase, [opaque40]),
@@ -173,9 +195,23 @@ final class LogRedactionTests: XCTestCase {
             XCTAssertTrue(redacted.contains("[REDACTED]"), "Expected [REDACTED] in \(redacted)")
         }
         XCTAssertEqual(LogRedaction.redactLogMessage(authEqualsQuery), "Authorization=[REDACTED]&status=401")
+        XCTAssertEqual(LogRedaction.redactLogMessage("key=weekly"), "key=weekly")
         XCTAssertEqual(LogRedaction.redactLogMessage("OAuth token expired"), "OAuth token expired")
         XCTAssertEqual(LogRedaction.redactLogMessage("Basic auth failed"), "Basic auth failed")
         let lowEntropy = "key " + String(repeating: "z", count: 40)
         XCTAssertEqual(LogRedaction.redactLogMessage(lowEntropy), lowEntropy)
+    }
+
+    func testAMillionRepeatedPeriodsScaleLinearlyWithoutQuadraticRescanning() {
+        let start = ContinuousClock.now
+        let millionDots = "key " + String(repeating: ".", count: 1_000_000)
+        let cappedDots = LogRedaction.redactLogMessage(millionDots)
+        let trailingDots = "abcdef " + String(repeating: "x", count: 32) + String(repeating: ".", count: 100_000)
+        let summary = LogRedaction.boundedSummary(trailingDots)
+        let elapsed = start.duration(to: .now)
+        XCTAssertTrue(cappedDots.hasSuffix(ScrubbedText.ellipsis))
+        XCTAssertEqual(cappedDots.unicodeScalars.count, AccountScrubber.maxLength + 1)
+        XCTAssertLessThanOrEqual(summary.unicodeScalars.count, 257)
+        XCTAssertLessThan(elapsed, .seconds(15))
     }
 }

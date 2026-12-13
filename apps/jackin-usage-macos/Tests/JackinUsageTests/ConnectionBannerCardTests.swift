@@ -304,21 +304,26 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         let configDir = dir.appending(path: "config", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let payloadFile = dir.appending(path: "overview.json", directoryHint: .notDirectory)
+        try Data(overviewJSON.utf8).write(to: payloadFile)
         let binaryURL = dir.appending(path: "jackin", directoryHint: .notDirectory)
-        try Data().write(to: binaryURL)
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo "jackin 0.1.0 (50a6115a)"
+          exit 0
+        fi
+        if [ "$1" = "usage" ]; then
+          /bin/cat '\(payloadFile.path)'
+          exit 0
+        fi
+        exit 2
+        """
+        try Data(script.utf8).write(to: binaryURL)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binaryURL.path)
 
-        let runner = JackinProcessRunner { _, arguments, _, _ in
-            if arguments == ["--version"] {
-                return JackinProcessResult(status: 0, stdout: Data("jackin 0.1.0 (50a6115a)\n".utf8), stderr: Data())
-            }
-            if arguments == ["usage", "--json"] || arguments == ["usage", "refresh", "--json"] {
-                return JackinProcessResult(status: 0, stdout: Data(overviewJSON.utf8), stderr: Data())
-            }
-            return JackinProcessResult(status: 2, stdout: Data(), stderr: Data())
-        }
         let source = ProcessUsageSource(
-            runner: runner,
+            runner: JackinProcessRunner(),
             systemDirectories: [],
             baseEnvironment: ["PATH": dir.path, "XDG_CONFIG_HOME": configDir.path]
         )

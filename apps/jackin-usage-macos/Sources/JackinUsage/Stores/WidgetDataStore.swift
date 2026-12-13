@@ -333,6 +333,12 @@ final class WidgetDataStore {
         return nil
     }
 
+    func hasAccountProblem(for providerID: String, now currentNow: Date) -> Bool {
+        if problem(for: providerID) != nil { return true }
+        guard let reported = health(for: providerID) else { return false }
+        return AccountAttention.make(reported, now: currentNow)?.countsAsAttention == true
+    }
+
     private func trackBrowserSkips() {
         let seenAt = now()
         browserSkipSince = accountHealth.filter(\.value.isBrowserSkip).reduce(into: [:]) { result, entry in

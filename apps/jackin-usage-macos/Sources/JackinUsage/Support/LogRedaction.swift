@@ -52,11 +52,17 @@ enum LogRedaction {
         "authorization", "proxy-authorization", "x-api-key", "x-auth-token", "cookie", "set-cookie",
     ].map { Array($0.unicodeScalars) }
     private static let secretKeys: [[Unicode.Scalar]] = [
-        "access_token", "refresh_token", "id_token", "api_key", "apikey", "x_api_key",
-        "client_secret", "session_token", "session_key", "password", "passwd", "secret", "token", "session",
+        "access_token", "refresh_token", "id_token", "auth_token", "oauth_token", "bearer_token",
+        "access-token", "refresh-token", "id-token", "auth-token", "oauth-token", "bearer-token",
+        "x-access-token", "x_access_token", "api_key", "api-key", "apikey", "x_api_key",
+        "client_secret", "client-secret", "session_token", "session-token", "session_key", "session-key",
+        "password", "passwd", "secret", "token", "session",
+    ].map { Array($0.unicodeScalars) }
+    private static let compoundSecretSuffixes: [[Unicode.Scalar]] = [
+        "_token", "-token", "_secret", "-secret", "_apikey", "-apikey", "_password", "-password",
     ].map { Array($0.unicodeScalars) }
     private static let neighborKeywords: [[Unicode.Scalar]] = [
-        "authorization", "apikey", "secret", "token", "key",
+        "authorization", "apikey", "bearer", "secret", "token", "key",
     ].map { Array($0.unicodeScalars) }
     private static let accounts = Pattern(["account="], run: .account, minimumRun: 1, keepsPrefix: true)
     private static let paths = Pattern(
@@ -116,16 +122,13 @@ enum LogRedaction {
                 index += 1
                 continue
             }
-            if index > 0, isKeyChar(scalars[index - 1]) {
-                index += 1
-                continue
-            }
             if let match = matchHeaderOrKeyValue(in: scalars, at: index) {
                 ranges.append(match)
                 index = match.upperBound
                 continue
             }
-            if let match = matchAuthScheme(in: scalars, at: index) {
+            if index == 0 || !isKeyChar(scalars[index - 1]),
+               let match = matchAuthScheme(in: scalars, at: index) {
                 ranges.append(match)
                 index = match.upperBound
                 continue
@@ -136,8 +139,15 @@ enum LogRedaction {
     }
 
     private static func matchHeaderOrKeyValue(in scalars: [Unicode.Scalar], at index: Int) -> Range<Int>? {
-        let headerKey = headerKeys.first { matchesASCIICaseInsensitive($0, in: scalars, at: index) }
-        let matchedKey = headerKey ?? secretKeys.first { matchesASCIICaseInsensitive($0, in: scalars, at: index) }
+        let headerKey: [Unicode.Scalar]?
+        let matchedKey: [Unicode.Scalar]?
+        if index == 0 || !isKeyChar(scalars[index - 1]) {
+            headerKey = headerKeys.first { matchesASCIICaseInsensitive($0, in: scalars, at: index) }
+            matchedKey = headerKey ?? secretKeys.first { matchesASCIICaseInsensitive($0, in: scalars, at: index) }
+        } else {
+            headerKey = nil
+            matchedKey = compoundSecretSuffixes.first { matchesASCIICaseInsensitive($0, in: scalars, at: index) }
+        }
         guard let matchedKey else { return nil }
         var cursor = index + matchedKey.count
         let enclosingQuote: Unicode.Scalar? =
@@ -150,14 +160,15 @@ enum LogRedaction {
         guard cursor < scalars.count else { return nil }
         let separator = scalars[cursor]
         guard separator == ":" || separator == "=" else { return nil }
-        if hasClosingKeyQuote && separator == "=" { return nil }
         cursor = skipHorizontalWhitespace(in: scalars, from: cursor + 1)
         guard cursor < scalars.count else { return nil }
         let valueStart: Int
         let valueEnd: Int
         if scalars[cursor] == "\"" || scalars[cursor] == "'" {
-            let quote = scalars[cursor]
             valueStart = cursor + 1
+            valueEnd = quotedValueEnd(in: scalars, quote: scalars[cursor], from: valueStart)
+        } else if headerKey != nil {
+            valueStart = cursor
             var end = valueStart
             var escaped = false
             while end < scalars.count {
@@ -173,15 +184,8 @@ enum LogRedaction {
                     end += 1
                     continue
                 }
-                if current == quote { break }
-                end += 1
-            }
-            valueEnd = end
-        } else if headerKey != nil && !hasClosingKeyQuote {
-            valueStart = cursor
-            var end = valueStart
-            while end < scalars.count, scalars[end] != "\r", scalars[end] != "\n", scalars[end] != enclosingQuote {
-                if separator == "=", isHeaderEqualsDelimiter(scalars[end]) { break }
+                if !hasClosingKeyQuote, current == enclosingQuote { break }
+                if separator == "=" || hasClosingKeyQuote, isHeaderEqualsDelimiter(current) { break }
                 end += 1
             }
             while end > valueStart, scalars[end - 1] == " " || scalars[end - 1] == "\t" {
@@ -204,33 +208,74 @@ enum LogRedaction {
         guard let scheme = authSchemes.first(where: { matchesASCIICaseInsensitive($0, in: scalars, at: index) }) else {
             return nil
         }
-        let afterScheme = index + scheme.count
-        let valueStart = skipHorizontalWhitespace(in: scalars, from: afterScheme)
-        guard valueStart > afterScheme, valueStart < scalars.count else { return nil }
-        var end = valueStart
-        while end < scalars.count, !isAuthTokenStop(scalars[end]) {
-            end += 1
+        var cursor = index + scheme.count
+        let hadSeparator: Bool
+        if cursor < scalars.count, scalars[cursor] == ":" || scalars[cursor] == "=" {
+            hadSeparator = true
+            cursor += 1
+        } else {
+            hadSeparator = false
         }
-        guard end > valueStart, !matchesExactRedacted(in: scalars, range: valueStart..<end) else { return nil }
+        let tokenStart = skipHorizontalWhitespace(in: scalars, from: cursor)
+        guard hadSeparator || tokenStart > cursor, tokenStart < scalars.count else { return nil }
+        let valueStart: Int
+        let valueEnd: Int
+        if scalars[tokenStart] == "\"" || scalars[tokenStart] == "'" {
+            valueStart = tokenStart + 1
+            valueEnd = quotedValueEnd(in: scalars, quote: scalars[tokenStart], from: valueStart)
+        } else {
+            valueStart = tokenStart
+            var end = valueStart
+            while end < scalars.count, !isAuthTokenStop(scalars[end]) {
+                end += 1
+            }
+            valueEnd = end
+        }
+        guard valueEnd > valueStart, !matchesExactRedacted(in: scalars, range: valueStart..<valueEnd) else { return nil }
         if scheme == authSchemes[0] {
-            let lower = asciiLowercasedString(in: scalars, range: valueStart..<end)
+            let lower = asciiLowercasedString(in: scalars, range: valueStart..<valueEnd)
             guard !bearerProseWords.contains(lower) else { return nil }
-        } else if end - valueStart < 8 {
-            let hasMarker = scalars[valueStart..<end].contains { scalar in
+        } else if valueEnd - valueStart < 8 {
+            let hasMarker = scalars[valueStart..<valueEnd].contains { scalar in
                 (scalar >= "0" && scalar <= "9") || scalar == "." || scalar == "/" || scalar == "+" || scalar == "="
                     || scalar == "-" || scalar == "_" || scalar == ":"
             }
             guard hasMarker else { return nil }
         }
-        return valueStart..<end
+        return valueStart..<valueEnd
+    }
+
+    private static func quotedValueEnd(in scalars: [Unicode.Scalar], quote: Unicode.Scalar, from start: Int) -> Int {
+        var end = start
+        var escaped = false
+        while end < scalars.count {
+            let current = scalars[end]
+            if current == "\r" || current == "\n" { break }
+            if escaped {
+                escaped = false
+                end += 1
+                continue
+            }
+            if current == "\\" {
+                escaped = true
+                end += 1
+                continue
+            }
+            if current == quote { break }
+            end += 1
+        }
+        return end
+    }
+
+    private static func asciiLower(_ value: UInt32) -> UInt32 {
+        (value >= 65 && value <= 90) ? value + 32 : value
     }
 
     private static func asciiLowercasedString(in scalars: [Unicode.Scalar], range: Range<Int>) -> String {
         var lowered = String.UnicodeScalarView()
         lowered.reserveCapacity(range.count)
         for offset in range {
-            let raw = scalars[offset].value
-            if raw >= 65 && raw <= 90, let scalar = Unicode.Scalar(raw + 32) {
+            if let scalar = Unicode.Scalar(asciiLower(scalars[offset].value)) {
                 lowered.append(scalar)
             } else {
                 lowered.append(scalars[offset])
@@ -254,9 +299,7 @@ enum LogRedaction {
     ) -> Bool {
         guard index + lowerASCII.count <= scalars.count else { return false }
         for offset in 0..<lowerASCII.count {
-            let raw = scalars[index + offset].value
-            let normalized = (raw >= 65 && raw <= 90) ? raw + 32 : raw
-            if normalized != lowerASCII[offset].value { return false }
+            if asciiLower(scalars[index + offset].value) != lowerASCII[offset].value { return false }
         }
         return true
     }
@@ -274,7 +317,7 @@ enum LogRedaction {
         var index = 0
         while index < scalars.count {
             let scalar = scalars[index]
-            if !isOpaqueSecretScalar(scalar) || scalar == "/" {
+            if !isOpaqueSecretScalar(scalar) || scalar == "." {
                 index += 1
                 continue
             }
@@ -286,19 +329,41 @@ enum LogRedaction {
             while end < scalars.count, isOpaqueSecretScalar(scalars[end]) {
                 end += 1
             }
+            while end < scalars.count, scalars[end] == "=" {
+                end += 1
+            }
+            let rawEnd = end
             while end > index + 32, scalars[end - 1] == "." {
                 end -= 1
             }
-            if !precededByURLScheme,
-               end - index >= 32,
-               !matchesExactRedacted(in: scalars, range: index..<end),
-               isHighEntropySecret(in: scalars, range: index..<end),
-               hasNeighborKeyword(in: scalars, before: index, after: end) {
-                ranges.append(index..<end)
+            if !precededByURLScheme {
+                if let match = highEntropyMatch(in: scalars, start: index, end: end) {
+                    ranges.append(match)
+                }
             }
-            index = max(index + 1, end)
+            index = max(index + 1, rawEnd)
         }
         return ranges
+    }
+
+    private static func highEntropyMatch(in scalars: [Unicode.Scalar], start: Int, end: Int) -> Range<Int>? {
+        guard end - start >= 32, !matchesExactRedacted(in: scalars, range: start..<end) else { return nil }
+        for keyword in neighborKeywords {
+            let sep = start + keyword.count
+            if sep + 32 <= end,
+               scalars[sep] == ".",
+               matchesASCIICaseInsensitive(keyword, in: scalars, at: start) {
+                let candidate = (sep + 1)..<end
+                if isHighEntropySecret(in: scalars, range: candidate) {
+                    return candidate
+                }
+            }
+        }
+        guard isHighEntropySecret(in: scalars, range: start..<end),
+              hasNeighborKeyword(in: scalars, before: start, after: end) else {
+            return nil
+        }
+        return start..<end
     }
 
     private static func isHighEntropySecret(in scalars: [Unicode.Scalar], range: Range<Int>) -> Bool {
@@ -373,8 +438,7 @@ enum LogRedaction {
 
     private static func isOpaqueSecretScalar(_ scalar: Unicode.Scalar) -> Bool {
         scalar.isASCII && (
-            ScrubbedText.isWord(scalar) || scalar == "_" || scalar == "-"
-                || scalar == "+" || scalar == "=" || scalar == "." || scalar == "/"
+            ScrubbedText.isWord(scalar) || scalar == "_" || scalar == "-" || scalar == "+" || scalar == "."
         )
     }
 
