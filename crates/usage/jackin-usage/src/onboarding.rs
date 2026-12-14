@@ -42,6 +42,7 @@ pub struct OwnedLogin {
     clock: Arc<dyn Clock>,
     vault: Arc<dyn crate::accounts::CredentialVault>,
     store_wait: std::time::Duration,
+    minimax_host: Option<PathBuf>,
 }
 
 #[derive(Debug, Error)]
@@ -356,7 +357,14 @@ impl OwnedLogin {
             clock,
             vault,
             store_wait: std::time::Duration::from_secs(30),
+            minimax_host: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_minimax_host(mut self, root: PathBuf) -> Self {
+        self.minimax_host = Some(root);
+        self
     }
 
     #[must_use]
@@ -641,15 +649,23 @@ impl OwnedLogin {
             .map_err(|_| LoginError::Cancelled)?;
         let key = read.await.map_err(|_| LoginError::Cancelled)?;
         let key = Secret::new(key.expose().trim().to_owned());
-        let snapshot = method
-            .read_using_http(
-                self.http(provider).await?,
-                &key,
+        let http = self.http(provider).await?;
+        let mut snapshot = method
+            .read_using_http(http.clone(), &key, self.clock.now(), None, false)
+            .await?;
+        if provider == UsageProvider::MiniMax
+            && let Some(root) = &self.minimax_host
+        {
+            crate::connected::minimax::attach_host_resets(
+                &http,
+                root,
                 self.clock.now(),
                 None,
-                false,
+                true,
+                &mut snapshot,
             )
-            .await?;
+            .await;
+        }
         Ok(Candidate {
             email: None,
             label: String::new(),
@@ -1348,16 +1364,31 @@ impl OwnedLogin {
             U::Zai | U::OpenRouter | U::Mimo | U::MiniMax | U::Kimi
         ) {
             let (method, key) = KeyConnection::decode(core_provider(account.provider)?, &bytes)?;
+            let http = self.http(account.provider).await?;
             let previous = trigger.previous(db, id)?;
-            method
+            let mut payload = method
                 .read_using_http(
-                    self.http(account.provider).await?,
+                    http.clone(),
                     &key,
                     self.clock.now(),
                     previous.as_ref(),
                     manual,
                 )
-                .await?
+                .await?;
+            if account.provider == U::MiniMax
+                && let Some(root) = &self.minimax_host
+            {
+                crate::connected::minimax::attach_host_resets(
+                    &http,
+                    root,
+                    self.clock.now(),
+                    previous.as_ref(),
+                    manual,
+                    &mut payload,
+                )
+                .await;
+            }
+            payload
         } else {
             let (payload, oauth_email, oauth_identity) = self
                 .refresh_oauth_payload(db, account, version, &bytes, trigger, lease)

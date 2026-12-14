@@ -58,6 +58,10 @@ struct Fixture {
 }
 
 async fn fixture() -> Result<Fixture> {
+    opened(None).await
+}
+
+async fn opened(host: Option<std::path::PathBuf>) -> Result<Fixture> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("usage/accounts.db");
     let vault = MemoryVault::shared();
@@ -70,6 +74,10 @@ async fn fixture() -> Result<Fixture> {
         Arc::<FakeClock>::clone(&clock),
         vault,
     );
+    let login = match host {
+        Some(root) => login.with_minimax_host(root),
+        None => login,
+    };
     Ok(Fixture {
         _dir: dir,
         server,
@@ -136,6 +144,11 @@ async fn drive_device(login: &OwnedLogin) -> Result<Uuid> {
 }
 
 async fn drive_key(login: &OwnedLogin) -> Result<Uuid> {
+    drive_secret(login, "plan-key").await
+}
+
+async fn drive_secret(login: &OwnedLogin, secret: &str) -> Result<Uuid> {
+    let secret = secret.to_owned();
     let (tx, mut rx) = mpsc::channel(4);
     let cancel = CancellationToken::new();
     let prompts = async {
@@ -148,9 +161,7 @@ async fn drive_key(login: &OwnedLogin) -> Result<Uuid> {
         let Some(LoginPrompt::Key { reply, .. }) = rx.recv().await else {
             return Err("expected key prompt");
         };
-        reply
-            .send(Secret::new("plan-key".into()))
-            .map_err(|_| "closed")?;
+        reply.send(Secret::new(secret)).map_err(|_| "closed")?;
         Ok(())
     };
     let (result, ui) = tokio::join!(
@@ -431,6 +442,209 @@ async fn a_kept_row_that_expires_between_reads_is_dropped_before_it_is_counted()
     assert!(outcome.is_none(), "the scheduled refresh was skipped");
     let snap = snapshot(&f.db, id)?;
     assert!(snap["resets"].as_array().is_none_or(Vec::is_empty));
+    assert!(snap["resources"]["rateLimitResets"].is_null());
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+fn write_host(
+    root: &std::path::Path,
+    region: &str,
+    access: &str,
+    refresh: &str,
+    expires_ms: i64,
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = root.join(format!("auth/prod/{region}/mcode-public"));
+    std::fs::create_dir_all(&dir)?;
+    let mut cursor = dir.clone();
+    loop {
+        std::fs::set_permissions(&cursor, std::fs::Permissions::from_mode(0o700))?;
+        if cursor.parent() == Some(root) {
+            break;
+        }
+        let Some(parent) = cursor.parent().map(std::path::Path::to_path_buf) else {
+            break;
+        };
+        cursor = parent;
+    }
+    let marker = if region == "cn" { "cn" } else { "en" };
+    let key = format!("com.minimax.mcode.oauth.prod.{marker}\u{0}fixture");
+    let auth = json!({"schemaVersion":1,"records":{key:{"schemaVersion":1,"accessToken":access,"refreshToken":refresh,"tokenType":"Bearer","clientId":"mcode-public","scopes":["agent.default"],"audience":"agent-backend","expiresAtMs":expires_ms,"generation":1}}});
+    let state = json!({"schemaVersion":2,"status":"authenticated","storeKind":"file","clientId":"mcode-public","scopes":["agent.default"],"audience":"agent-backend","buildEnv":"prod","region":region,"generation":1,"expiresAtMs":expires_ms});
+    for (name, value) in [("auth.json", auth), ("auth-state.json", state)] {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("{value}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn refreshed_grant(bytes: &[u8]) -> Value {
+    let fields: HashMap<String, String> = url::form_urlencoded::parse(bytes).into_owned().collect();
+    let scope = fields.get("scope").map_or("", String::as_str);
+    if fields.get("grant_type").map(String::as_str) != Some("refresh_token")
+        || fields.get("client_id").map(String::as_str) != Some("mcode-public")
+        || fields.get("refresh_token").map(String::as_str) != Some("refresh-1")
+        || fields.get("audience").map(String::as_str) != Some("agent-backend")
+        || !scope.split_whitespace().any(|part| part == "agent.default")
+    {
+        return json!({});
+    }
+    json!({"access_token":"host-access-2","refresh_token":"refresh-2","token_type":"Bearer","expires_in":7200,"scope":"agent.default"})
+}
+
+#[tokio::test]
+async fn a_key_account_records_a_full_reset_from_the_host_login() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "en",
+        "host-access",
+        "refresh-1",
+        (NOW + 86_400) * 1000,
+    )?;
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer plan-key"),
+    );
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::json(200, &cards).requires_header("authorization", "Bearer host-access"),
+    );
+    let id = drive_key(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    let row = &snap["resets"][0];
+    assert_eq!(row["kind"], "full");
+    assert_eq!(row["remaining"], 1);
+    assert_eq!(row["usable"], true);
+    assert_eq!(row["expiresAt"], NOW + 86_400);
+    assert_eq!(snap["resources"]["rateLimitResets"]["available"], 1);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_host_login_is_refreshed_before_the_card_list() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "en",
+        "stale-access",
+        "refresh-1",
+        (NOW - 3_600) * 1000,
+    )?;
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer plan-key"),
+    );
+    f.server.serve(
+        Provider::Minimax,
+        Method::Post,
+        "/oauth2/token",
+        Route::status(200).responding_with(refreshed_grant),
+    );
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::json(200, &cards).requires_header("authorization", "Bearer host-access-2"),
+    );
+    let id = drive_key(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    assert_eq!(snap["resets"][0]["id"], "3176743");
+    assert_eq!(snap["resources"]["rateLimitResets"]["available"], 1);
+    let stored: Value = serde_json::from_slice(&std::fs::read(
+        root.path().join("auth/prod/en/mcode-public/auth.json"),
+    )?)?;
+    let record = stored["records"]
+        .as_object()
+        .and_then(|records| records.values().next())
+        .ok_or("missing host record")?;
+    assert_eq!(record["accessToken"], "host-access-2");
+    assert_eq!(record["expiresAtMs"], (NOW + 7_200) * 1000);
+    let state: Value = serde_json::from_slice(&std::fs::read(
+        root.path()
+            .join("auth/prod/en/mcode-public/auth-state.json"),
+    )?)?;
+    assert_eq!(state["expiresAtMs"], (NOW + 7_200) * 1000);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_login_from_another_region_does_not_supply_cards() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "cn",
+        "host-access",
+        "refresh-1",
+        (NOW + 86_400) * 1000,
+    )?;
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer plan-key"),
+    );
+    let id = drive_key(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    assert!(snap.get("resets").is_none());
+    assert!(snap["resources"]["rateLimitResets"].is_null());
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_metered_key_ignores_a_host_login() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "en",
+        "host-access",
+        "refresh-1",
+        (NOW + 86_400) * 1000,
+    )?;
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    let balance = r#"{"available_amount":"1.00","cash_balance":"0.00","voucher_balance":"0.00","credit_balance":"0","owed_amount":"0.00","balance_alert_switch":false,"balance_alert_threshold":"","base_resp":{"status_code":0}}"#;
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        "/account/query_balance",
+        Route::json(200, balance).requires_header("authorization", "Bearer sk-api-key"),
+    );
+    let id = drive_secret(&f.login, "sk-api-key").await?;
+    let snap = snapshot(&f.db, id)?;
+    assert_eq!(snap["label"], "MiniMax Balance");
+    assert!(snap.get("resets").is_none());
     assert!(snap["resources"]["rateLimitResets"].is_null());
     assert!(
         f.server.mismatches().is_empty(),
