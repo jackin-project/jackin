@@ -512,6 +512,20 @@ describe("hook parity", () => {
     expect(`${seen.out}\n${seen.err}`).toContain("pending.ts");
     const missed = await run([...BUN, SCRIPT, "hook", "gitleaks", "dir"], world.clone);
     expect(missed.code, `${missed.out}\n${missed.err}`).toBe(0);
+    const relative = await run([...BUN, SCRIPT, "hook", "gitleaks", "dir"], world.clone, { GIT_INDEX_FILE: ".git/index" });
+    expect(relative.code, `${relative.out}\n${relative.err}`).toBe(0);
+  }, 120_000);
+
+  test("the dir hook accepts the relative index of a normal commit and ignores an unstaged allowlist", async () => {
+    const world = await scratchClone();
+    const token = fakeGithubToken();
+    await writeFile(join(world.clone, "pending.ts"), `token = "${token}"\n`);
+    const added = await run([...GIT_IDENTITY, "add", "--", "pending.ts"], world.clone);
+    expect(added.code, added.err).toBe(0);
+    await writeFile(join(world.clone, ".gitleaks.toml"), "[extend]\nuseDefault = true\n\n[[allowlists]]\npaths = ['''^pending\\.ts$''']\n");
+    const seen = await run([...BUN, SCRIPT, "hook", "gitleaks", "dir"], world.clone, { GIT_INDEX_FILE: ".git/index" });
+    expect(seen.code, `${seen.out}\n${seen.err}`).not.toBe(0);
+    expect(`${seen.out}\n${seen.err}`).toContain("pending.ts");
   }, 120_000);
 
   test("a git hook refuses history whose vendored rules are not the pin", async () => {

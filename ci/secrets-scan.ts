@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 const POLICY_FILES = [
   ".gitleaksignore",
@@ -260,6 +260,11 @@ async function refuseSymlink(path: string): Promise<void> {
 
 async function commitText(sha: string, file: string): Promise<string | null> {
   const outcome = await git(["show", `${sha}:${file}`]);
+  return outcome.code === 0 ? outcome.stdout : null;
+}
+
+async function indexedText(file: string, env?: Record<string, string>): Promise<string | null> {
+  const outcome = await git(["show", `:${file}`], undefined, env);
   return outcome.code === 0 ? outcome.stdout : null;
 }
 
@@ -787,14 +792,16 @@ async function pendingIndex(): Promise<Record<string, string>> {
   if (index === undefined || index === "") {
     return {};
   }
-  if (!isAbsolute(index) || index.includes("\n") || index.includes("\0")) {
-    throw new Error("GIT_INDEX_FILE must be an absolute path");
+  if (index.includes("\n") || index.includes("\0")) {
+    throw new Error("GIT_INDEX_FILE must be a path");
   }
-  const info = await lstat(index);
+  const root = await mustGit(["rev-parse", "--show-toplevel"]);
+  const resolved = isAbsolute(index) ? index : resolve(root, index);
+  const info = await lstat(resolved);
   if (info.isSymbolicLink() || !info.isFile()) {
     throw new Error("GIT_INDEX_FILE must be a regular file");
   }
-  return { GIT_INDEX_FILE: index };
+  return { GIT_INDEX_FILE: resolved };
 }
 
 async function copiedIgnore(
@@ -839,7 +846,10 @@ async function runHook(args: string[]): Promise<number> {
   try {
     const policy = join(work, "policy");
     await mkdir(policy);
-    const base = (await workingText(".gitleaks.toml")) ?? FALLBACK_GITLEAKS_CONFIG;
+    const indexEnv = kind === "dir" ? await pendingIndex() : {};
+    const base = kind === "dir"
+      ? (await indexedText(".gitleaks.toml", indexEnv)) ?? FALLBACK_GITLEAKS_CONFIG
+      : (await commitText("HEAD", ".gitleaks.toml")) ?? FALLBACK_GITLEAKS_CONFIG;
     const { gitleaksConfig, betterleaksConfig } = await writeScanConfigs(policy, base);
     const config = tool === "gitleaks" ? gitleaksConfig : betterleaksConfig;
     const common = ["--config", config, "--ignore-gitleaks-allow", "--redact", "--no-banner"];
@@ -847,7 +857,7 @@ async function runHook(args: string[]): Promise<number> {
     let cwd: string;
     if (kind === "dir") {
       tree = await mkdtemp(join(tmpdir(), "secrets-scan-index-"));
-      await mustGit(["checkout-index", "--all", `--prefix=${tree}/`], undefined, await pendingIndex());
+      await mustGit(["checkout-index", "--all", `--prefix=${tree}/`], undefined, indexEnv);
       const ignore = await copiedIgnore(tree, ".gitleaks-dir-ignore", policy, false);
       await Promise.all(POLICY_FILES.map((file) => rm(join(tree, file), { force: true })));
       await requireVendoredRulesPinned(tree, "HEAD");
