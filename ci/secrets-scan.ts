@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 const POLICY_FILES = [
   ".gitleaksignore",
@@ -757,6 +757,7 @@ type HookTool = "gitleaks" | "betterleaks";
 type HookKind = "dir" | "git";
 
 const HOOK_USAGE = "usage: secrets-scan.ts hook <gitleaks|betterleaks> <dir|git> [-- <git log options>]";
+const HOOK_LOG_OPTIONS = new Set(["-m", "HEAD", "--not", "--remotes", "--full-history", "--all"]);
 
 function parseHook(args: string[]): { tool: HookTool; kind: HookKind; logOpts: string } | { error: string } {
   const tool = args[0];
@@ -769,16 +770,31 @@ function parseHook(args: string[]): { tool: HookTool; kind: HookKind; logOpts: s
     return rest.length === 0 ? { tool, kind, logOpts: "" } : { error: HOOK_USAGE };
   }
   const log = rest[0] === "--" ? rest.slice(1) : null;
-  if (log === null) {
+  if (log === null || log.length === 0) {
     return { error: HOOK_USAGE };
+  }
+  if (log.some((arg) => !HOOK_LOG_OPTIONS.has(arg))) {
+    return { error: "a git hook scan only accepts -m, HEAD, --not, --remotes, --full-history, and --all" };
   }
   if (!log.includes("-m")) {
     return { error: "a git hook scan must pass -m so a merge commit resolution is scanned" };
   }
-  if (log.some((arg) => arg.includes("\n") || arg.startsWith("--config"))) {
-    return { error: "git log options cannot set the scanner config" };
-  }
   return { tool, kind, logOpts: log.join(" ") };
+}
+
+async function pendingIndex(): Promise<Record<string, string>> {
+  const index = process.env.GIT_INDEX_FILE;
+  if (index === undefined || index === "") {
+    return {};
+  }
+  if (!isAbsolute(index) || index.includes("\n") || index.includes("\0")) {
+    throw new Error("GIT_INDEX_FILE must be an absolute path");
+  }
+  const info = await lstat(index);
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error("GIT_INDEX_FILE must be a regular file");
+  }
+  return { GIT_INDEX_FILE: index };
 }
 
 async function copiedIgnore(
@@ -831,14 +847,16 @@ async function runHook(args: string[]): Promise<number> {
     let cwd: string;
     if (kind === "dir") {
       tree = await mkdtemp(join(tmpdir(), "secrets-scan-index-"));
-      await mustGit(["checkout-index", "--all", `--prefix=${tree}/`]);
+      await mustGit(["checkout-index", "--all", `--prefix=${tree}/`], undefined, await pendingIndex());
       const ignore = await copiedIgnore(tree, ".gitleaks-dir-ignore", policy, false);
       await Promise.all(POLICY_FILES.map((file) => rm(join(tree, file), { force: true })));
+      await requireVendoredRulesPinned(tree, "HEAD");
       command = [tool, "dir", ".", ...common, "--verbose", "--gitleaks-ignore-path", ignore];
       cwd = tree;
     } else {
       const ignoreName = tool === "gitleaks" ? ".gitleaksignore" : ".betterleaksignore";
       const ignore = await copiedIgnore(root, ignoreName, policy, true);
+      await requireVendoredRulesPinned(root, "HEAD");
       const gitDir = await mustGit(["rev-parse", "--absolute-git-dir"]);
       command = [tool, "git", gitDir, ...common, "--gitleaks-ignore-path", ignore, "--log-opts", logOpts];
       cwd = work;
