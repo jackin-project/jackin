@@ -198,32 +198,30 @@ pub(crate) async fn host_access(
     if beyond_buffer(expires_ms, now) || refresh_in_progress(&dir) {
         return still_valid(&access, expires_ms, now);
     }
-    let refresh = {
-        let Some(_lock) = HostLock::acquire(&dir.join("auth.lock")) else {
-            return still_valid(&access, expires_ms, now);
-        };
-        let auth = read_private_json(&auth_path)?;
-        let key = matching_record_key(&auth, region)?;
-        let record = auth["records"].get(&key)?.as_object()?;
-        let expires_ms = json_i64(record.get("expiresAtMs")?)?;
-        let current = record
-            .get("accessToken")
-            .and_then(Value::as_str)
-            .filter(|token| !token.is_empty())?
-            .to_owned();
-        if beyond_buffer(expires_ms, now) || refresh_in_progress(&dir) {
-            return still_valid(&current, expires_ms, now);
-        }
-        let client = record.get("clientId").and_then(Value::as_str);
-        if client.is_some_and(|id| id != HOST_CLIENT) {
-            return still_valid(&current, expires_ms, now);
-        }
-        record
-            .get("refreshToken")
-            .and_then(Value::as_str)
-            .filter(|token| !token.is_empty())?
-            .to_owned()
+    let Some(_lock) = HostLock::acquire(&dir.join("auth.lock")) else {
+        return still_valid(&access, expires_ms, now);
     };
+    let auth = read_private_json(&auth_path)?;
+    let key = matching_record_key(&auth, region)?;
+    let record = auth["records"].get(&key)?.as_object()?;
+    let expires_ms = json_i64(record.get("expiresAtMs")?)?;
+    let current = record
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())?
+        .to_owned();
+    if beyond_buffer(expires_ms, now) || refresh_in_progress(&dir) {
+        return still_valid(&current, expires_ms, now);
+    }
+    let client = record.get("clientId").and_then(Value::as_str);
+    if client.is_some_and(|id| id != HOST_CLIENT) {
+        return still_valid(&current, expires_ms, now);
+    }
+    let refresh = record
+        .get("refreshToken")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())?
+        .to_owned();
     let refresh_secret = Secret::new(refresh);
     let reply = http
         .post_fields(
@@ -238,33 +236,28 @@ pub(crate) async fn host_access(
         )
         .await;
     let Ok(reply) = reply else {
-        return still_valid(&access, expires_ms, now);
+        return still_valid(&current, expires_ms, now);
     };
     if reply.ensure_success().is_err() {
-        return still_valid(&access, expires_ms, now);
+        return still_valid(&current, expires_ms, now);
     }
     let Some(granted) = granted_access(&reply.body, refresh_secret.expose(), now) else {
-        return still_valid(&access, expires_ms, now);
-    };
-    let Some(_lock) = acquire_for_store(&dir.join("auth.lock")).await else {
-        return granted
-            .access
-            .or_else(|| still_valid(&access, expires_ms, now));
+        return still_valid(&current, expires_ms, now);
     };
     let Some(mut auth) = read_private_json(&auth_path) else {
         return granted
             .access
-            .or_else(|| still_valid(&access, expires_ms, now));
+            .or_else(|| still_valid(&current, expires_ms, now));
     };
     let Some(key) = matching_record_key(&auth, region) else {
         return granted
             .access
-            .or_else(|| still_valid(&access, expires_ms, now));
+            .or_else(|| still_valid(&current, expires_ms, now));
     };
     let Some(record) = auth["records"].get_mut(&key).and_then(Value::as_object_mut) else {
         return granted
             .access
-            .or_else(|| still_valid(&access, expires_ms, now));
+            .or_else(|| still_valid(&current, expires_ms, now));
     };
     let current_expiry = record.get("expiresAtMs").and_then(json_i64).unwrap_or(0);
     if beyond_buffer(current_expiry, now) {
@@ -294,7 +287,7 @@ pub(crate) async fn host_access(
     if !store_private_json(&auth_path, &auth) {
         return granted
             .access
-            .or_else(|| still_valid(&access, expires_ms, now));
+            .or_else(|| still_valid(&current, expires_ms, now));
     }
     let state_path = dir.join("auth-state.json");
     let stored_access = granted.access;
@@ -313,7 +306,7 @@ pub(crate) async fn host_access(
             return Some(Secret::new(next.expose().to_owned()));
         }
     }
-    stored_access.or_else(|| still_valid(&access, expires_ms, now))
+    stored_access.or_else(|| still_valid(&current, expires_ms, now))
 }
 
 fn beyond_buffer(expires_ms: i64, now: i64) -> bool {
@@ -610,20 +603,6 @@ struct HostLock {
     file: fs::File,
 }
 
-async fn acquire_for_store(path: &Path) -> Option<HostLock> {
-    for _ in 0..40 {
-        if let Some(lock) = HostLock::acquire(path) {
-            return Some(lock);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || HostLock::acquire_blocking(&path))
-        .await
-        .ok()
-        .flatten()
-}
-
 impl HostLock {
     fn acquire(path: &Path) -> Option<Self> {
         let file = open_lock(path)?;
@@ -636,18 +615,6 @@ impl HostLock {
             {
                 return None;
             }
-        }
-        Some(Self { file })
-    }
-
-    fn acquire_blocking(path: &Path) -> Option<Self> {
-        let file = open_lock(path)?;
-        #[cfg(unix)]
-        {
-            rustix::io::retry_on_intr(|| {
-                rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            })
-            .ok()?;
         }
         Some(Self { file })
     }

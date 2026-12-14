@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use jackin_core::{Provider, Secret, Timestamp};
@@ -21,6 +22,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const NOW: i64 = 1_767_225_600;
 const USE_PATH: &str = "/backend/account/reset_card/use";
 static GRANT_LOCK_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+static TOKEN_POSTS: AtomicUsize = AtomicUsize::new(0);
 const PLAN_PATH: &str = "/v1/token_plan/remains";
 const CARDS_PATH: &str = "/backend/account/reset_card/list?page=1&size=20";
 const PLAN_BODY: &str = r#"{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_remaining_percent":50,"end_time":1767243600000}]}"#;
@@ -537,6 +539,11 @@ fn use_body(body: &Value) -> bool {
     body["source_type"] == "mcode_inner_privilege" && body["out_biz_no"] == "biz-3176743"
 }
 
+fn counting_grant(bytes: &[u8]) -> Value {
+    TOKEN_POSTS.fetch_add(1, Ordering::SeqCst);
+    refreshed_grant(bytes)
+}
+
 fn refreshed_grant(bytes: &[u8]) -> Value {
     let fields: HashMap<String, String> = url::form_urlencoded::parse(bytes).into_owned().collect();
     let scope = fields.get("scope").map_or("", String::as_str);
@@ -766,6 +773,96 @@ async fn a_lock_taken_during_refresh_still_stores_the_rotated_token() -> Result<
     let id = drive_key(&f.login).await?;
     let snap = snapshot(&f.db, id)?;
     assert_eq!(snap["resets"][0]["id"], "3176743");
+    let stored: Value = serde_json::from_slice(&std::fs::read(
+        root.path().join("auth/prod/en/mcode-public/auth.json"),
+    )?)?;
+    let record = stored["records"]
+        .as_object()
+        .and_then(|records| records.values().next())
+        .ok_or("missing host record")?;
+    assert_eq!(record["accessToken"], "host-access-2");
+    assert_eq!(record["refreshToken"], "refresh-2");
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_key_accounts_exchange_the_host_refresh_token_once() -> Result<()> {
+    TOKEN_POSTS.store(0, Ordering::SeqCst);
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "en",
+        "host-access",
+        "refresh-1",
+        (NOW + 86_400) * 1000,
+    )?;
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY),
+    );
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::json(200, &cards),
+    );
+    let first = drive_secret(&f.login, "plan-key").await?;
+    let second = drive_secret(&f.login, "plan-key-b").await?;
+    f.clock.advance(Duration::from_secs(31));
+    write_host(
+        root.path(),
+        "en",
+        "host-access",
+        "refresh-1",
+        (NOW + 120) * 1000,
+    )?;
+    f.server.serve(
+        Provider::Minimax,
+        Method::Post,
+        "/oauth2/token",
+        Route::status(200).responding_with(counting_grant),
+    );
+    let held = f
+        .server
+        .hold(Provider::Minimax, Method::Post, "/oauth2/token");
+    let row_a = account_row(&f.db, first)?;
+    let row_b = account_row(&f.db, second)?;
+    let cancel_a = CancellationToken::new();
+    let cancel_b = CancellationToken::new();
+    let primary = f.login.refresh(&row_a, &cancel_a);
+    let overlap = async {
+        tokio::time::timeout(Duration::from_secs(5), held.arrived())
+            .await
+            .map_err(|_| "the host refresh never reached the token endpoint".to_owned())?;
+        let started = f.login.refresh(&row_b, &cancel_b);
+        tokio::pin!(started);
+        tokio::select! {
+            result = &mut started => {
+                held.release();
+                result.map_err(|error| format!("second refresh: {error}"))?;
+            }
+            () = tokio::time::sleep(Duration::from_secs(1)) => {
+                held.release();
+                started
+                    .await
+                    .map_err(|error| format!("second refresh: {error}"))?;
+            }
+        }
+        Ok::<(), String>(())
+    };
+    let (primary, overlap) = tokio::join!(primary, overlap);
+    primary.map_err(|error| -> Box<dyn Error> { format!("first refresh: {error}").into() })?;
+    overlap.map_err(|error| -> Box<dyn Error> { error.into() })?;
+    assert_eq!(TOKEN_POSTS.load(Ordering::SeqCst), 1);
     let stored: Value = serde_json::from_slice(&std::fs::read(
         root.path().join("auth/prod/en/mcode-public/auth.json"),
     )?)?;
