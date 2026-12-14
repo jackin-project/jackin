@@ -10,7 +10,7 @@ fail_fast = false
 steps {
   ["mise"] = Builtins.mise
   ["gitleaks"] = (Builtins.gitleaks) {
-    check = "tree=$(mktemp -d) && trap 'rm -rf \"$tree\"' EXIT && git checkout-index --all --prefix=\"$tree/\" && cd \"$tree\" && gitleaks dir --redact --verbose --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path .gitleaks-dir-ignore ."
+    check = "mise exec --locked -- bun --no-env-file --config=/dev/null ci/secrets-scan.ts hook gitleaks dir"
   }
   ["cargo_fmt"] {
     glob = List("**/*.rs", "rustfmt.toml")
@@ -53,15 +53,15 @@ hooks {
   }
   ["pre-push"] {
     steps {
-      ["betterleaks-history"] { check = "betterleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --log-opts=\"-m HEAD --not --remotes\"" }
+      ["betterleaks-history"] { check = "mise exec --locked -- bun --no-env-file --config=/dev/null ci/secrets-scan.ts hook betterleaks git -- -m HEAD --not --remotes" }
       ["xtask-ci"] { check = "mise run ci:fast" }
     }
   }
   ["security-audit"] {
     steps {
       ["kingfisher-history"] { check = "mise exec --locked -- kingfisher scan . --git-history full --confidence low --no-ignore --no-validate --redact --no-update-check --baseline-file .kingfisher-baseline.yml" }
-      ["betterleaks-history"] { check = "mise exec --locked -- betterleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --log-opts=\"-m --full-history --all\"" }
-      ["gitleaks-history"] { check = "mise exec --locked -- gitleaks git . --config .gitleaks.toml --ignore-gitleaks-allow --redact --no-banner --log-opts=\"-m --full-history --all\"" }
+      ["betterleaks-history"] { check = "mise exec --locked -- bun --no-env-file --config=/dev/null ci/secrets-scan.ts hook betterleaks git -- -m --full-history --all" }
+      ["gitleaks-history"] { check = "mise exec --locked -- bun --no-env-file --config=/dev/null ci/secrets-scan.ts hook gitleaks git -- -m --full-history --all" }
     }
   }
 }

@@ -526,6 +526,20 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+async function writeScanConfigs(
+  policyDir: string,
+  baseToml: string,
+): Promise<{ gitleaksConfig: string; betterleaksConfig: string; defaultText: string }> {
+  const defaultRules = join(policyDir, "gitleaks-default-rules.toml");
+  const defaultText = await gitleaksDefaultRules();
+  await writeFile(defaultRules, withoutGlobalPathAllowlist(defaultText));
+  const gitleaksConfig = join(policyDir, "gitleaks.scan.toml");
+  const betterleaksConfig = join(policyDir, "betterleaks.scan.toml");
+  await writeFile(gitleaksConfig, gitleaksScanConfig(baseToml, defaultRules));
+  await writeFile(betterleaksConfig, betterleaksScanConfig(baseToml));
+  return { gitleaksConfig, betterleaksConfig, defaultText };
+}
+
 async function gitleaksDefaultRules(): Promise<string> {
   const { version, sha256: expected } = GITLEAKS_DEFAULT;
   const probe = await exec(["gitleaks", "version"], { cwd: sandbox.home });
@@ -640,13 +654,7 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
     for (const file of POLICY_FILES) {
       await writeFile(join(policy, file), applied[file]);
     }
-    const defaultRules = join(policy, "gitleaks-default-rules.toml");
-    const defaultText = await gitleaksDefaultRules();
-    await writeFile(defaultRules, withoutGlobalPathAllowlist(defaultText));
-    const gitleaksConfig = join(policy, "gitleaks.scan.toml");
-    const betterleaksConfig = join(policy, "betterleaks.scan.toml");
-    await writeFile(gitleaksConfig, gitleaksScanConfig(applied[".gitleaks.toml"], defaultRules));
-    await writeFile(betterleaksConfig, betterleaksScanConfig(applied[".gitleaks.toml"]));
+    const { gitleaksConfig, betterleaksConfig, defaultText } = await writeScanConfigs(policy, applied[".gitleaks.toml"]);
     const dirIgnore = join(policy, ".gitleaks-dir-ignore");
     await mustGit(["worktree", "prune"]);
     const indexTree = await mustGit(["write-tree"]);
@@ -745,25 +753,134 @@ export async function scan(local: boolean, allowedOrigin: string | null): Promis
   return failures.length === 0 ? 0 : 1;
 }
 
-async function main(): Promise<number> {
-  const args = process.argv.slice(2);
-  const local = args.includes("--local");
-  let rest = args.filter((arg) => arg !== "--local");
-  let allowedOrigin: string | null = null;
-  const flag = rest.indexOf("--allow-origin");
-  if (flag >= 0) {
-    allowedOrigin = rest[flag + 1] ?? null;
-    rest = rest.filter((_, index) => index !== flag && index !== flag + 1);
-    sandbox.allowFileProtocol = allowedOrigin !== null;
+type HookTool = "gitleaks" | "betterleaks";
+type HookKind = "dir" | "git";
+
+const HOOK_USAGE = "usage: secrets-scan.ts hook <gitleaks|betterleaks> <dir|git> [-- <git log options>]";
+
+function parseHook(args: string[]): { tool: HookTool; kind: HookKind; logOpts: string } | { error: string } {
+  const tool = args[0];
+  const kind = args[1];
+  if ((tool !== "gitleaks" && tool !== "betterleaks") || (kind !== "dir" && kind !== "git")) {
+    return { error: HOOK_USAGE };
   }
-  const mode = rest[0] ?? "scan";
-  if (rest.length > 1 || (flag >= 0 && allowedOrigin === null)) {
-    log("unexpected arguments; usage: secrets-scan.ts [scan|prepare] [--local] [--allow-origin <url>]");
+  const rest = args.slice(2);
+  if (kind === "dir") {
+    return rest.length === 0 ? { tool, kind, logOpts: "" } : { error: HOOK_USAGE };
+  }
+  const log = rest[0] === "--" ? rest.slice(1) : null;
+  if (log === null) {
+    return { error: HOOK_USAGE };
+  }
+  if (!log.includes("-m")) {
+    return { error: "a git hook scan must pass -m so a merge commit resolution is scanned" };
+  }
+  if (log.some((arg) => arg.includes("\n") || arg.startsWith("--config"))) {
+    return { error: "git log options cannot set the scanner config" };
+  }
+  return { tool, kind, logOpts: log.join(" ") };
+}
+
+async function copiedIgnore(
+  directory: string,
+  name: string,
+  policyDir: string,
+  history: boolean,
+): Promise<string> {
+  const path = join(directory, name);
+  await refuseSymlink(path);
+  let text = "";
+  try {
+    if ((await lstat(path)).isFile()) {
+      text = await readFile(path, "utf8");
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+  if (history) {
+    const filtered = filterHistoryIgnore(text);
+    const lines = [...filtered.comments, ...filtered.keyed];
+    text = lines.length === 0 ? "" : `${lines.join("\n")}\n`;
+  }
+  const out = join(policyDir, name);
+  await writeFile(out, text);
+  return out;
+}
+
+async function runHook(args: string[]): Promise<number> {
+  const parsed = parseHook(args);
+  if ("error" in parsed) {
+    log(parsed.error);
     return 2;
   }
-  sandbox.allowFileProtocol ||= local;
+  const { tool, kind, logOpts } = parsed;
+  const root = await mustGit(["rev-parse", "--show-toplevel"]);
+  process.chdir(root);
+  const work = await mkdtemp(join(tmpdir(), "secrets-scan-hook-"));
+  let tree: string | null = null;
+  try {
+    const policy = join(work, "policy");
+    await mkdir(policy);
+    const base = (await workingText(".gitleaks.toml")) ?? FALLBACK_GITLEAKS_CONFIG;
+    const { gitleaksConfig, betterleaksConfig } = await writeScanConfigs(policy, base);
+    const config = tool === "gitleaks" ? gitleaksConfig : betterleaksConfig;
+    const common = ["--config", config, "--ignore-gitleaks-allow", "--redact", "--no-banner"];
+    let command: string[];
+    let cwd: string;
+    if (kind === "dir") {
+      tree = await mkdtemp(join(tmpdir(), "secrets-scan-index-"));
+      await mustGit(["checkout-index", "--all", `--prefix=${tree}/`]);
+      const ignore = await copiedIgnore(tree, ".gitleaks-dir-ignore", policy, false);
+      await Promise.all(POLICY_FILES.map((file) => rm(join(tree, file), { force: true })));
+      command = [tool, "dir", ".", ...common, "--verbose", "--gitleaks-ignore-path", ignore];
+      cwd = tree;
+    } else {
+      const ignoreName = tool === "gitleaks" ? ".gitleaksignore" : ".betterleaksignore";
+      const ignore = await copiedIgnore(root, ignoreName, policy, true);
+      const gitDir = await mustGit(["rev-parse", "--absolute-git-dir"]);
+      command = [tool, "git", gitDir, ...common, "--gitleaks-ignore-path", ignore, "--log-opts", logOpts];
+      cwd = work;
+    }
+    const label = `${tool} ${kind}`;
+    log(label);
+    const outcome = await exec(command, { cwd, inherit: true });
+    if (outcome.code !== 0) {
+      log(`${label} reported findings or failed (exit ${outcome.code})`);
+      return outcome.code;
+    }
+    return 0;
+  } finally {
+    if (tree !== null) {
+      await rm(tree, { recursive: true, force: true });
+    }
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+async function main(): Promise<number> {
+  const args = process.argv.slice(2);
   sandbox.home = await mkdtemp(join(tmpdir(), "secrets-scan-home-"));
   try {
+    if (args[0] === "hook") {
+      return await runHook(args.slice(1));
+    }
+    const local = args.includes("--local");
+    let rest = args.filter((arg) => arg !== "--local");
+    let allowedOrigin: string | null = null;
+    const flag = rest.indexOf("--allow-origin");
+    if (flag >= 0) {
+      allowedOrigin = rest[flag + 1] ?? null;
+      rest = rest.filter((_, index) => index !== flag && index !== flag + 1);
+      sandbox.allowFileProtocol = allowedOrigin !== null;
+    }
+    const mode = rest[0] ?? "scan";
+    if (rest.length > 1 || (flag >= 0 && allowedOrigin === null)) {
+      log("unexpected arguments; usage: secrets-scan.ts [scan|prepare|hook] [--local] [--allow-origin <url>]");
+      return 2;
+    }
+    sandbox.allowFileProtocol ||= local;
     if (mode === "prepare") {
       const { sha, description } = await preparePolicyRef(local, allowedOrigin);
       log(`policy base: ${sha ?? "none"} (${description})`);
@@ -773,7 +890,7 @@ async function main(): Promise<number> {
     if (mode === "scan") {
       return await scan(local, allowedOrigin);
     }
-    log(`unknown mode ${mode}; use scan or prepare`);
+    log(`unknown mode ${mode}; use scan, prepare or hook`);
     return 2;
   } finally {
     await rm(sandbox.home, { recursive: true, force: true });

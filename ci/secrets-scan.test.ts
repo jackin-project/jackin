@@ -422,18 +422,91 @@ describe("trustedBase under a hostile mise [env]", () => {
 });
 
 describe("hook parity", () => {
-  test("every history scan of hk.pkl passes -m, so a merge commit resolution is scanned", async () => {
+  test("gitleaks and betterleaks hooks call secrets-scan.ts, and every git hook passes -m", async () => {
     const hk = await readFile(join(import.meta.dir, "..", "hk.pkl"), "utf8");
-    const scans = hk.split("\n").filter((line) => /(gitleaks|betterleaks) git /.test(line));
-    expect(scans.length).toBeGreaterThanOrEqual(3);
-    for (const line of scans) {
-      expect(line, line).toMatch(/--log-opts=\\"-m[ \\"]/);
+    const hooks = hk.split("\n").filter((line) => line.includes("secrets-scan.ts hook"));
+    expect(hooks.filter((line) => line.includes("hook gitleaks dir"))).toHaveLength(1);
+    const git = hooks.filter((line) => /hook (gitleaks|betterleaks) git /.test(line));
+    expect(git).toHaveLength(3);
+    for (const line of hooks) {
+      expect(line, line).toContain("bun --no-env-file --config=/dev/null ci/secrets-scan.ts hook ");
+      expect(line, line).not.toContain(".gitleaks.toml");
     }
-    const audit = scans.filter((line) => !line.includes("--not --remotes"));
+    for (const line of git) {
+      expect(line, line).toMatch(/-- -m( |")/);
+    }
+    const audit = git.filter((line) => !line.includes("--not --remotes"));
+    expect(audit).toHaveLength(2);
     for (const line of audit) {
       expect(line, line).toContain("--full-history --all");
     }
+    expect(hk).not.toContain("--config .gitleaks.toml");
+    expect(hk).not.toContain("gitleaks dir ");
   });
+
+  test("a git hook without -m is refused before it scans", async () => {
+    const missing = await run([...BUN, SCRIPT, "hook", "gitleaks", "git", "--", "--all"], import.meta.dir);
+    expect(missing.code).toBe(2);
+    expect(missing.err).toContain("must pass -m");
+    const config = await run([...BUN, SCRIPT, "hook", "gitleaks", "git", "--", "-m", "--config", ".gitleaks.toml"], import.meta.dir);
+    expect(config.code).toBe(2);
+    expect(config.err).toContain("cannot set the scanner config");
+  });
+
+  test("the dir hook finds a token in package-lock.json, which the default gitleaks config skips", async () => {
+    const world = await scratchClone();
+    const token = fakeGithubToken();
+    await writeFile(join(world.clone, "package-lock.json"), `token = "${token}"\n`);
+    await writeFile(join(world.clone, ".gitleaks-dir-ignore"), "");
+    await commitAll(world.clone, "add a token under a default path allowlist");
+    const home = await mkdtemp(join(tmpdir(), "secrets-scan-hook-home-"));
+    scratch.push(home);
+    const quiet = { HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const kingfisher = await run(
+      ["kingfisher", "scan", ".", "--git-history", "none", "--confidence", "low", "--no-validate", "--redact", "--no-ignore", "--no-update-check"],
+      world.clone,
+      quiet,
+    );
+    expect(kingfisher.code, `${kingfisher.out}\n${kingfisher.err}`).toBe(0);
+    expect(`${kingfisher.out}\n${kingfisher.err}`).not.toContain(token);
+    const raw = await run(
+      ["gitleaks", "dir", ".", "--redact", "--no-banner", "--ignore-gitleaks-allow"],
+      world.clone,
+      quiet,
+    );
+    expect(raw.code, raw.err).toBe(0);
+    await writeFile(join(world.clone, "plain.ts"), `token = "${token}"\n`);
+    const seen = await run(
+      ["kingfisher", "scan", "plain.ts", "--git-history", "none", "--confidence", "low", "--no-validate", "--redact", "--no-ignore", "--no-update-check"],
+      world.clone,
+      quiet,
+    );
+    expect(seen.code, `${seen.out}\n${seen.err}`).not.toBe(0);
+    expect(`${seen.out}\n${seen.err}`).toContain("plain.ts");
+    for (const tool of ["gitleaks", "betterleaks"]) {
+      const result = await run([...BUN, SCRIPT, "hook", tool, "dir"], world.clone);
+      expect(result.code, `${tool}: ${result.err}`).not.toBe(0);
+      expect(result.err, tool).toContain(`${tool} dir reported findings`);
+      expect(`${result.out}\n${result.err}`, tool).toContain("package-lock.json");
+    }
+  }, 120_000);
+
+  test("a path-only ignore line does not waive a hook finding", async () => {
+    const world = await scratchClone();
+    const token = fakeGithubToken();
+    await writeFile(join(world.clone, "note.txt"), `token = "${token}"\n`);
+    await writeFile(join(world.clone, ".gitleaksignore"), "note.txt:github-pat:1\n");
+    await writeFile(join(world.clone, ".betterleaksignore"), "note.txt:github-pat:1\n");
+    await commitAll(world.clone, "try to waive a token without a commit key");
+    for (const tool of ["gitleaks", "betterleaks"]) {
+      const dir = await run([...BUN, SCRIPT, "hook", tool, "dir"], world.clone);
+      expect(dir.code, `${tool} dir: ${dir.err}`).not.toBe(0);
+      expect(`${dir.out}\n${dir.err}`, tool).toContain("note.txt");
+      const git = await run([...BUN, SCRIPT, "hook", tool, "git", "--", "-m", "HEAD"], world.clone);
+      expect(git.code, `${tool} git: ${git.err}`).not.toBe(0);
+      expect(git.err, tool).toContain(`${tool} git reported findings`);
+    }
+  }, 120_000);
 });
 
 describe("scan", () => {
