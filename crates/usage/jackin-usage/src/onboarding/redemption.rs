@@ -59,11 +59,32 @@ impl OwnedLogin {
     ) -> Result<ClaimOutcome, LoginError> {
         if selection.provider == UsageProvider::MiniMax {
             let target = selection.minimax_region().ok_or(ResetError::Ineligible)?;
-            let (_, bytes) = self.read_credential(account.id).await?;
-            let credential =
-                minimax_connection::Credential::decode(&bytes).ok_or(ResetError::Ineligible)?;
-            if credential.region() != target {
-                return Err(ResetError::Changed.into());
+            let (version, bytes) = self.read_credential(account.id).await?;
+            if let Some(credential) = minimax_connection::Credential::decode(&bytes) {
+                if credential.region() != target {
+                    return Err(ResetError::Changed.into());
+                }
+            } else {
+                let Some(root) = self.minimax_host.clone() else {
+                    return Err(ResetError::Ineligible.into());
+                };
+                if db.hub_link(account.id)?.is_some() {
+                    return Err(ResetError::Ineligible.into());
+                }
+                let http = self
+                    .account_http_budget(account, self.http(account.provider).await?)
+                    .await?;
+                let token = crate::connected::minimax::host_access(
+                    &http,
+                    &root,
+                    target,
+                    self.clock.now().0,
+                )
+                .await
+                .ok_or(ResetError::Ineligible)?;
+                return self
+                    .send_claim(db, selection, &http, &token, None, version)
+                    .await;
             }
         }
         if let Some(link) = db.hub_link(account.id)? {

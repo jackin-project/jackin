@@ -6,10 +6,11 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jackin_core::{Provider, Secret};
+use jackin_core::{Provider, Secret, Timestamp};
 use jackin_testkit::{FakeClock, MemoryVault, Method, Route, UsageServer};
 use jackin_usage::accounts::{AccountRegistry, UsageProvider};
 use jackin_usage::onboarding::{LoginPrompt, OwnedLogin, UsageAuth};
+use jackin_usage::resets::{ClaimOutcome, ResetSelection};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -18,6 +19,8 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const NOW: i64 = 1_767_225_600;
+const USE_PATH: &str = "/backend/account/reset_card/use";
+static GRANT_LOCK_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 const PLAN_PATH: &str = "/v1/token_plan/remains";
 const CARDS_PATH: &str = "/backend/account/reset_card/list?page=1&size=20";
 const PLAN_BODY: &str = r#"{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_remaining_percent":50,"end_time":1767243600000}]}"#;
@@ -484,6 +487,56 @@ fn write_host(
     Ok(())
 }
 
+fn lock_host(root: &std::path::Path) -> Result<std::fs::File> {
+    lock_host_at(&root.join("auth/prod/en/mcode-public/auth.lock"))
+}
+
+fn lock_host_at(path: &std::path::Path) -> Result<std::fs::File> {
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDWR
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::CLOEXEC
+            | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )?;
+    let file = std::fs::File::from(fd);
+    rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(0o600))?;
+    rustix::io::retry_on_intr(|| {
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+    })?;
+    Ok(file)
+}
+
+fn grant_while_the_store_is_locked(bytes: &[u8]) -> Value {
+    let root = GRANT_LOCK_ROOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(root) = root {
+        let path = root.join("auth/prod/en/mcode-public/auth.lock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let held = lock_host_at(&path);
+            if tx.send(()).is_err() {
+                return;
+            }
+            if held.is_ok() {
+                std::thread::park_timeout(Duration::from_millis(250));
+            }
+            drop(held);
+        });
+        if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+            return json!({});
+        }
+    }
+    refreshed_grant(bytes)
+}
+
+fn use_body(body: &Value) -> bool {
+    body["source_type"] == "mcode_inner_privilege" && body["out_biz_no"] == "biz-3176743"
+}
+
 fn refreshed_grant(bytes: &[u8]) -> Value {
     let fields: HashMap<String, String> = url::form_urlencoded::parse(bytes).into_owned().collect();
     let scope = fields.get("scope").map_or("", String::as_str);
@@ -586,6 +639,206 @@ async fn an_expired_host_login_is_refreshed_before_the_card_list() -> Result<()>
             .join("auth/prod/en/mcode-public/auth-state.json"),
     )?)?;
     assert_eq!(state["expiresAtMs"], (NOW + 7_200) * 1000);
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_lock_keeps_a_host_token_inside_the_refresh_window() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "en",
+        "host-access",
+        "refresh-1",
+        (NOW + 120) * 1000,
+    )?;
+    let _held = lock_host(root.path())?;
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer plan-key"),
+    );
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::json(200, &cards).requires_header("authorization", "Bearer host-access"),
+    );
+    let id = drive_key(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    assert_eq!(snap["resets"][0]["kind"], "full");
+    let stored: Value = serde_json::from_slice(&std::fs::read(
+        root.path().join("auth/prod/en/mcode-public/auth.json"),
+    )?)?;
+    let record = stored["records"]
+        .as_object()
+        .and_then(|records| records.values().next())
+        .ok_or("missing host record")?;
+    assert_eq!(record["accessToken"], "host-access");
+    assert_eq!(record["refreshToken"], "refresh-1");
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_lock_does_not_spend_an_expired_host_token_or_the_plan_key() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "en",
+        "stale-access",
+        "refresh-1",
+        (NOW - 60) * 1000,
+    )?;
+    let _held = lock_host(root.path())?;
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer plan-key"),
+    );
+    let id = drive_key(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    assert!(snap["resets"].as_array().is_none_or(Vec::is_empty));
+    let stored: Value = serde_json::from_slice(&std::fs::read(
+        root.path().join("auth/prod/en/mcode-public/auth.json"),
+    )?)?;
+    let record = stored["records"]
+        .as_object()
+        .and_then(|records| records.values().next())
+        .ok_or("missing host record")?;
+    assert_eq!(record["accessToken"], "stale-access");
+    assert_eq!(record["refreshToken"], "refresh-1");
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lock_taken_during_refresh_still_stores_the_rotated_token() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "en",
+        "stale-access",
+        "refresh-1",
+        (NOW - 3_600) * 1000,
+    )?;
+    *GRANT_LOCK_ROOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(root.path().to_path_buf());
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer plan-key"),
+    );
+    f.server.serve(
+        Provider::Minimax,
+        Method::Post,
+        "/oauth2/token",
+        Route::status(200).responding_with(grant_while_the_store_is_locked),
+    );
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::json(200, &cards).requires_header("authorization", "Bearer host-access-2"),
+    );
+    let id = drive_key(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    assert_eq!(snap["resets"][0]["id"], "3176743");
+    let stored: Value = serde_json::from_slice(&std::fs::read(
+        root.path().join("auth/prod/en/mcode-public/auth.json"),
+    )?)?;
+    let record = stored["records"]
+        .as_object()
+        .and_then(|records| records.values().next())
+        .ok_or("missing host record")?;
+    assert_eq!(record["accessToken"], "host-access-2");
+    assert_eq!(record["refreshToken"], "refresh-2");
+    assert!(
+        f.server.mismatches().is_empty(),
+        "{:?}",
+        f.server.mismatches()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_account_spends_a_host_login_card() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    write_host(
+        root.path(),
+        "en",
+        "host-access",
+        "refresh-1",
+        (NOW + 86_400) * 1000,
+    )?;
+    let f = opened(Some(root.path().to_path_buf())).await?;
+    let cards = card_list(&[card("3176743", (NOW + 86_400) * 1000)], 1);
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        PLAN_PATH,
+        Route::json(200, PLAN_BODY).requires_header("authorization", "Bearer plan-key"),
+    );
+    f.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        CARDS_PATH,
+        Route::json(200, &cards).requires_header("authorization", "Bearer host-access"),
+    );
+    let id = drive_key(&f.login).await?;
+    let snap = snapshot(&f.db, id)?;
+    let selection =
+        ResetSelection::from_snapshot(id, UsageProvider::MiniMax, &snap, 0, Timestamp(NOW))?;
+    f.server.serve(
+        Provider::Minimax,
+        Method::Post,
+        USE_PATH,
+        Route::json(200, r#"{"outcome":"SUCCESS"}"#)
+            .requires_header("authorization", "Bearer host-access")
+            .matching_json(use_body),
+    );
+    let held = f.server.hold(Provider::Minimax, Method::Post, USE_PATH);
+    let swap = async {
+        held.arrived().await;
+        f.server.replace(
+            Provider::Minimax,
+            Method::Get,
+            CARDS_PATH,
+            Route::json(
+                200,
+                r#"{"cards":[],"total":0,"base_resp":{"status_code":0}}"#,
+            )
+            .requires_header("authorization", "Bearer host-access"),
+        );
+        held.release();
+    };
+    let cancel = CancellationToken::new();
+    let (outcome, ()) = tokio::join!(f.login.redeem_reset(selection, &cancel), swap);
+    assert_eq!(outcome?, ClaimOutcome::Spent);
+    let after = snapshot(&f.db, id)?;
+    assert!(after["resets"].as_array().is_none_or(Vec::is_empty));
     assert!(
         f.server.mismatches().is_empty(),
         "{:?}",

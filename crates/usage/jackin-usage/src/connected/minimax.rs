@@ -173,7 +173,12 @@ fn apply_reset_rows(snapshot: &mut Value, mut rows: Vec<Value>, now: i64) {
         json!({"kind":"balance","unit":"resets","available":available});
 }
 
-async fn host_access(http: &Http, host: &Path, region: Region, now: i64) -> Option<Secret> {
+pub(crate) async fn host_access(
+    http: &Http,
+    host: &Path,
+    region: Region,
+    now: i64,
+) -> Option<Secret> {
     let name = match region {
         Region::Global => "en",
         Region::China => "cn",
@@ -194,7 +199,9 @@ async fn host_access(http: &Http, host: &Path, region: Region, now: i64) -> Opti
         return still_valid(&access, expires_ms, now);
     }
     let refresh = {
-        let _lock = HostLock::acquire(&dir.join("auth.lock"))?;
+        let Some(_lock) = HostLock::acquire(&dir.join("auth.lock")) else {
+            return still_valid(&access, expires_ms, now);
+        };
         let auth = read_private_json(&auth_path)?;
         let key = matching_record_key(&auth, region)?;
         let record = auth["records"].get(&key)?.as_object()?;
@@ -239,7 +246,11 @@ async fn host_access(http: &Http, host: &Path, region: Region, now: i64) -> Opti
     let Some(granted) = granted_access(&reply.body, refresh_secret.expose(), now) else {
         return still_valid(&access, expires_ms, now);
     };
-    let _lock = HostLock::acquire(&dir.join("auth.lock"))?;
+    let Some(_lock) = acquire_for_store(&dir.join("auth.lock")).await else {
+        return granted
+            .access
+            .or_else(|| still_valid(&access, expires_ms, now));
+    };
     let Some(mut auth) = read_private_json(&auth_path) else {
         return granted
             .access
@@ -599,6 +610,20 @@ struct HostLock {
     file: fs::File,
 }
 
+async fn acquire_for_store(path: &Path) -> Option<HostLock> {
+    for _ in 0..40 {
+        if let Some(lock) = HostLock::acquire(path) {
+            return Some(lock);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || HostLock::acquire_blocking(&path))
+        .await
+        .ok()
+        .flatten()
+}
+
 impl HostLock {
     fn acquire(path: &Path) -> Option<Self> {
         let file = open_lock(path)?;
@@ -611,6 +636,18 @@ impl HostLock {
             {
                 return None;
             }
+        }
+        Some(Self { file })
+    }
+
+    fn acquire_blocking(path: &Path) -> Option<Self> {
+        let file = open_lock(path)?;
+        #[cfg(unix)]
+        {
+            rustix::io::retry_on_intr(|| {
+                rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+            })
+            .ok()?;
         }
         Some(Self { file })
     }
