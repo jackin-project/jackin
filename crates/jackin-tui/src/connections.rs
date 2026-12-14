@@ -4,7 +4,7 @@
 mod board;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -214,7 +214,7 @@ impl JackinBackend {
             Arc::clone(&self.inputs.host.clock),
             Arc::clone(&self.inputs.vault),
         )
-        .with_minimax_host(PathBuf::from(&self.inputs.home).join(".minimax")))
+        .with_minimax_host_from_home(Path::new(&self.inputs.home)))
     }
 
     fn prompt(&self, ticket: Ticket, prompt: LoginPrompt) {

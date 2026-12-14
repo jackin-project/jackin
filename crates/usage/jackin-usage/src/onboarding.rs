@@ -368,6 +368,11 @@ impl OwnedLogin {
     }
 
     #[must_use]
+    pub fn with_minimax_host_from_home(self, home: &Path) -> Self {
+        self.with_minimax_host(home.join(".minimax"))
+    }
+
+    #[must_use]
     pub fn with_store_wait(mut self, wait: std::time::Duration) -> Self {
         self.store_wait = wait;
         self
