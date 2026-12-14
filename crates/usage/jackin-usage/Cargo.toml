@@ -55,7 +55,6 @@ gio = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-rustix = { workspace = true }
 jackin-testkit = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 tempfile = { workspace = true }
