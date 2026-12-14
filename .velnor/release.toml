@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+# SPDX-License-Identifier: Apache-2.0
+
+roots = ["."]
+family_tag = "v{{ version }}"
+family_trigger = "tag_push"
+attest = true
+commit_file = true
+family_required_checks = true
+pr_only_checks = ["DCO"]
+release_app_slug = "jackin-release"
+
+[preview]
+
+[tap]
+repo = "jackin-project/homebrew-tap"
+formulas = ["jackin"]
+casks = ["jackin"]
+
+[[binaries]]
+package = "jackin"
+platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"]
+target = "gnu"
+macos_runner = true
+build_setup = "ci/native-libs.sh"
+include = ["LICENSE", "NOTICE"]
+
+[[assets]]
+name = "jackin-usage-app"
+file = "dist/jackin-usage-app.zip"
+runs_on = "macos-26"
+tools = ["bun"]
+run = [
+  "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/tools/package.ts",
+  "bun --no-env-file --config=/dev/null apps/jackin-usage-macos/tools/verify.ts",
+]
+
+[assets.env]
+DEVELOPER_DIR = "/Applications/Xcode_26.1.app/Contents/Developer"

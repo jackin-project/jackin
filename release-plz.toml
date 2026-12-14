@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+# SPDX-License-Identifier: Apache-2.0
+
+[workspace]
+release = false
+release_always = false
+semver_check = false
+git_only = true
+git_release_draft = true
+pr_branch_prefix = "release-plz-"
+
+[[package]]
+name = "jackin"
+release = false
+
+[[package]]
+name = "jackin-core"
+release = false
+
+[[package]]
+name = "jackin-image"
+release = false
+
+[[package]]
+name = "jackin-openshell"
+release = false
+
+[[package]]
+name = "jackin-session"
+release = false
+
+[[package]]
+name = "jackin-testkit"
+release = false
+
+[[package]]
+name = "jackin-tui"
+release = false
+
+[[package]]
+name = "jackin-usage"
+release = false
+
+[[package]]
+name = "jackin-usage-client"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-claude"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-codex"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-core"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-grok"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-kimi"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-mimo"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-minimax"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-opencode"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-openrouter"
+release = false
+
+[[package]]
+name = "jackin-usage-provider-zai"
+release = false
+
+[[package]]
+name = "jackin-xtask"
+release = false
