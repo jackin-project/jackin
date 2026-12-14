@@ -260,6 +260,7 @@ fn service_with_database(app: &App, database: PathBuf) -> OwnedLogin {
         Arc::clone(&app.deps.host.clock),
         Arc::clone(&app.deps.usage_vault),
     )
+    .with_minimax_host_from_home(app.deps.host.home.as_path())
 }
 
 async fn connect(
