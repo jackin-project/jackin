@@ -32,7 +32,7 @@ python = "3.15.2"
 "pipx:reuse" = { version = "6.3.0", extras = "charset-normalizer", os = ["macos"] }
 zizmor = "1.32.0"
 "aqua:release-plz/release-plz" = "0.4.3"
-"github:tailrocks/velnor-new" = { version = "tools-v0.1.133", matching = "velnor-gen", os = ["linux", "macos"] }
+"github:tailrocks/velnor-new" = { version = "tools-v0.1.134", matching = "velnor-gen", os = ["linux", "macos"] }
 
 [settings]
 cargo.binstall = true
