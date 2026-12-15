@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 roots = ["."]
+after = ["CI", "macOS app"]
 family_tag = "v{{ version }}"
 family_trigger = "tag_push"
 attest = true
@@ -16,6 +17,8 @@ release_app_slug = "jackin-release"
 repo = "jackin-project/homebrew-tap"
 formulas = ["jackin"]
 casks = ["jackin"]
+app_id_secret = "RELEASE_APP_ID"
+app_key_secret = "RELEASE_APP_PRIVATE_KEY"
 
 [[binaries]]
 package = "jackin"
