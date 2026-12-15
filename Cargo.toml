@@ -245,9 +245,5 @@ debug = 0
 lto = "thin"
 strip = "symbols"
 
-[profile.preview]
-inherits = "release"
-lto = "off"
-
 [patch.crates-io]
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
