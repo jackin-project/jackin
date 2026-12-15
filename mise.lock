@@ -668,65 +668,65 @@ url_api = "https://api.github.com/repos/mongodb/kingfisher/releases/assets/69071
 provenance = "github-attestations"
 
 [[tools."github:tailrocks/velnor-new"]]
-version = "tools-v0.1.133"
+version = "tools-v0.1.134"
 backend = "github:tailrocks/velnor-new"
-specifiers = ["tools-v0.1.133"]
+specifiers = ["tools-v0.1.134"]
 
 [tools."github:tailrocks/velnor-new".options]
 matching = "velnor-gen"
 
 [tools."github:tailrocks/velnor-new"."platforms.linux-arm64"]
-checksum = "sha256:978c21001d696ddfd6f95f00022fba684089dd000273fdc35c96726e339a9b79"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-aarch64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681764"
+checksum = "sha256:434eeab5658cb55b8c3b40c9ca2da3de7e88abd65cc0ceea5f9915f9f1725fbb"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873465"
 provenance = "github-attestations"
 
 [tools."github:tailrocks/velnor-new"."platforms.linux-arm64-musl"]
-checksum = "sha256:978c21001d696ddfd6f95f00022fba684089dd000273fdc35c96726e339a9b79"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-aarch64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681764"
+checksum = "sha256:434eeab5658cb55b8c3b40c9ca2da3de7e88abd65cc0ceea5f9915f9f1725fbb"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873465"
 provenance = "github-attestations"
 
 [tools."github:tailrocks/velnor-new"."platforms.linux-x64"]
-checksum = "sha256:0b6a6a7fd809e660bb67b9df7a7e7cb86a4e8fada8bcc84847fb00bd13914bd7"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681874"
+checksum = "sha256:551386c299c1ebdee7b22dc9d11c93d8777b156804ab8acb4a9af9b737c21e45"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873555"
 provenance = "github-attestations"
 
 [tools."github:tailrocks/velnor-new"."platforms.linux-x64-baseline"]
-checksum = "sha256:0b6a6a7fd809e660bb67b9df7a7e7cb86a4e8fada8bcc84847fb00bd13914bd7"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681874"
+checksum = "sha256:551386c299c1ebdee7b22dc9d11c93d8777b156804ab8acb4a9af9b737c21e45"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873555"
 provenance = "github-attestations"
 
 [tools."github:tailrocks/velnor-new"."platforms.linux-x64-musl"]
-checksum = "sha256:0b6a6a7fd809e660bb67b9df7a7e7cb86a4e8fada8bcc84847fb00bd13914bd7"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681874"
+checksum = "sha256:551386c299c1ebdee7b22dc9d11c93d8777b156804ab8acb4a9af9b737c21e45"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873555"
 provenance = "github-attestations"
 
 [tools."github:tailrocks/velnor-new"."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:0b6a6a7fd809e660bb67b9df7a7e7cb86a4e8fada8bcc84847fb00bd13914bd7"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681874"
+checksum = "sha256:551386c299c1ebdee7b22dc9d11c93d8777b156804ab8acb4a9af9b737c21e45"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873555"
 provenance = "github-attestations"
 
 [tools."github:tailrocks/velnor-new"."platforms.macos-arm64"]
-checksum = "sha256:937264541385b7e673117709486805b995f460a2d84ab02147970fcb92448e3b"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681711"
+checksum = "sha256:ec490aff32477126dc5e61aa1660b018ae06ee7563b64d0ffb3b608c3c306f6e"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873405"
 provenance = "github-attestations"
 
 [tools."github:tailrocks/velnor-new"."platforms.macos-x64"]
-checksum = "sha256:9b798c1b711f555ef5352090645f8d01f9672a805a56f37d5e1e6ed4752895d8"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-x86_64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681812"
+checksum = "sha256:131daa16523a24210f6eff60916d44d4df93b062b3271f3d6bdc2c7df7119003"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873510"
 provenance = "github-attestations"
 
 [tools."github:tailrocks/velnor-new"."platforms.macos-x64-baseline"]
-checksum = "sha256:9b798c1b711f555ef5352090645f8d01f9672a805a56f37d5e1e6ed4752895d8"
-url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.133/velnor-gen-x86_64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/882681812"
+checksum = "sha256:131daa16523a24210f6eff60916d44d4df93b062b3271f3d6bdc2c7df7119003"
+url = "https://github.com/tailrocks/velnor-new/releases/download/tools-v0.1.134/velnor-gen-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/tailrocks/velnor-new/releases/assets/883873510"
 provenance = "github-attestations"
 
 [[tools.hk]]
