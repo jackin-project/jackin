@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use jackin_core::{
     AccountName, BuilderName, EnvName, GatewayName, LaunchId, OpReference, OpenShellWorkspace,
-    PlainEnvValue, Platform, Provider, RoleName, RoleRev, SandboxName, WorkspaceName,
+    OrganizationMember, OrganizationName, PlainEnvValue, Platform, Provider, RoleName, RoleRev,
+    SandboxName, WorkspaceName,
 };
 
 use crate::error::CommandError;
@@ -63,6 +64,52 @@ pub enum Command {
     Role(RoleCommand),
     #[command(subcommand, about = "Manage workspaces")]
     Workspace(WorkspaceCommand),
+    #[command(subcommand, about = "Group usage accounts into organizations")]
+    Org(OrgCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OrgCommand {
+    #[command(about = "Create an organization")]
+    Create(OrgArg),
+    #[command(about = "Rename an organization")]
+    Rename(OrgRenameArgs),
+    #[command(about = "Remove an organization; its accounts are untouched")]
+    Rm(OrgArg),
+    #[command(
+        about = "List the organizations, their members and the usage accounts in none of them"
+    )]
+    Ls(JsonArg),
+    #[command(about = "Put accounts in an organization, moving them from another one")]
+    Assign(OrgMembersArgs),
+    #[command(about = "Take accounts out of an organization")]
+    Unassign(OrgMembersArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct OrgArg {
+    #[arg(help = "Organization name")]
+    pub name: OrganizationName,
+}
+
+#[derive(Debug, Args)]
+pub struct OrgRenameArgs {
+    #[arg(help = "Organization name")]
+    pub name: OrganizationName,
+    #[arg(help = "New organization name")]
+    pub new_name: OrganizationName,
+}
+
+#[derive(Debug, Args)]
+pub struct OrgMembersArgs {
+    #[arg(help = "Organization name")]
+    pub name: OrganizationName,
+    #[arg(
+        required = true,
+        value_name = "ACCOUNT",
+        help = "Account email, or a stable usage account ID"
+    )]
+    pub accounts: Vec<OrganizationMember>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -113,6 +160,8 @@ pub struct UsageArgs {
     pub command: Option<UsageCommand>,
     #[arg(long, help = "Print JSON")]
     pub json: bool,
+    #[arg(long, value_name = "NAME", help = "Show only one organization")]
+    pub org: Option<OrganizationName>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -134,6 +183,8 @@ pub enum UsageCommand {
         provider: Option<String>,
         #[arg(long, help = "Print a structured provider catalog")]
         json: bool,
+        #[arg(long, value_name = "NAME", help = "Count only one organization")]
+        org: Option<OrganizationName>,
     },
     #[command(about = "Set the usage proxy interactively, or disable it")]
     Proxy {
@@ -147,7 +198,10 @@ pub enum UsageCommand {
     #[command(about = "Install, open, check or remove the Jackin Usage macOS app")]
     App(UsageAppArgs),
     #[command(about = "Print a redacted usage report for sharing")]
-    Share,
+    Share {
+        #[arg(long, value_name = "NAME", help = "Share only one organization")]
+        org: Option<OrganizationName>,
+    },
 
     #[command(about = "Read saved usage without accessing providers or credentials")]
     Snapshot {
@@ -300,6 +354,8 @@ pub struct UsageLsArgs {
     pub json: bool,
     #[arg(long, help = "Show the fetch time, the full ID and the last error")]
     pub wide: bool,
+    #[arg(long, value_name = "NAME", help = "Select one organization")]
+    pub org: Option<OrganizationName>,
 }
 
 #[derive(Debug, Args)]
@@ -308,6 +364,36 @@ pub struct UsageFilter {
     pub provider: Option<String>,
     #[arg(long, help = "Select a usage account by its stable ID")]
     pub account: Option<uuid::Uuid>,
+    #[arg(long, value_name = "NAME", help = "Select one organization")]
+    pub org: Option<OrganizationName>,
+}
+
+impl UsageFilter {
+    pub fn within(mut self, outer: Option<OrganizationName>) -> Result<UsageFilter, CommandError> {
+        self.org = merge_org(outer, self.org)?;
+        Ok(self)
+    }
+}
+
+pub fn merge_org(
+    outer: Option<OrganizationName>,
+    inner: Option<OrganizationName>,
+) -> Result<Option<OrganizationName>, CommandError> {
+    match (outer, inner) {
+        (Some(outer), Some(inner)) if outer != inner => Err(CommandError::Argument(format!(
+            "--org names both {outer} and {inner}"
+        ))),
+        (outer, inner) => Ok(outer.or(inner)),
+    }
+}
+
+pub fn reject_org(org: Option<&OrganizationName>) -> Result<(), CommandError> {
+    match org {
+        Some(_) => Err(CommandError::Argument(
+            "--org does not apply to this usage command".to_owned(),
+        )),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Subcommand)]

@@ -13,6 +13,7 @@ mod gateway;
 mod inspect;
 mod load;
 mod ls;
+mod org;
 mod power;
 mod progress;
 mod purge;
@@ -25,7 +26,7 @@ mod workspace;
 use crate::app::App;
 use jackin_openshell::PowerAction;
 
-use crate::cli::Command;
+use crate::cli::{Command, UsageArgs, UsageCommand, merge_org, reject_org};
 use crate::error::CommandError;
 
 pub(crate) async fn dispatch(app: &mut App, command: Command) -> Result<(), CommandError> {
@@ -44,68 +45,102 @@ pub(crate) async fn dispatch(app: &mut App, command: Command) -> Result<(), Comm
         Command::Start(arg) => power::run(app, arg, PowerAction::Start).await,
         Command::Purge(args) => purge::run(app, args).await,
         Command::Ls(arg) => ls::run(app, &arg).await,
-        Command::Usage(arg) => match arg.command {
-            Some(crate::cli::UsageCommand::Host(mut host)) => {
-                host.json = host.json || arg.json;
-                usage::run(app, &host).await
-            }
-            Some(crate::cli::UsageCommand::Providers { provider, json }) => {
-                connections::providers(app, provider.as_deref(), json || arg.json)
-            }
-            Some(crate::cli::UsageCommand::Details { filter, json }) => {
-                connections::usage(
-                    app,
-                    crate::cli::UsageCommand::Details {
-                        filter,
-                        json: json || arg.json,
-                    },
-                )
-                .await
-            }
-            Some(crate::cli::UsageCommand::Refresh {
-                filter,
-                json,
-                scheduled,
-            }) => {
-                connections::usage(
-                    app,
-                    crate::cli::UsageCommand::Refresh {
-                        filter,
-                        json: json || arg.json,
-                        scheduled,
-                    },
-                )
-                .await
-            }
-            Some(crate::cli::UsageCommand::Snapshot { filter, json }) => {
-                connections::usage(
-                    app,
-                    crate::cli::UsageCommand::Snapshot {
-                        filter,
-                        json: json || arg.json,
-                    },
-                )
-                .await
-            }
-            Some(crate::cli::UsageCommand::Plan { filter, json }) => {
-                connections::usage(
-                    app,
-                    crate::cli::UsageCommand::Plan {
-                        filter,
-                        json: json || arg.json,
-                    },
-                )
-                .await
-            }
-            Some(crate::cli::UsageCommand::Local(mut local)) => {
-                local.json = local.json || arg.json;
-                connections::usage(app, crate::cli::UsageCommand::Local(local)).await
-            }
-            Some(command) => connections::usage(app, command).await,
-            None => connections::overview(app, arg.json).await,
-        },
+        Command::Usage(arg) => usage_command(app, arg).await,
         Command::Inspect(args) => inspect::run(app, args).await,
         Command::Role(command) => role::run(app, command).await,
         Command::Workspace(command) => workspace::run(app, command).await,
+        Command::Org(command) => org::run(app, command).await,
+    }
+}
+
+async fn usage_command(app: &mut App, arg: UsageArgs) -> Result<(), CommandError> {
+    let UsageArgs { command, json, org } = arg;
+    match command {
+        Some(UsageCommand::Host(mut host)) => {
+            reject_org(org.as_ref())?;
+            host.json = host.json || json;
+            usage::run(app, &host).await
+        }
+        Some(UsageCommand::Providers {
+            provider,
+            json: own,
+            org: inner,
+        }) => {
+            connections::providers(
+                app,
+                provider.as_deref(),
+                own || json,
+                merge_org(org, inner)?,
+            )
+            .await
+        }
+        Some(UsageCommand::Share { org: inner }) => {
+            connections::usage(
+                app,
+                UsageCommand::Share {
+                    org: merge_org(org, inner)?,
+                },
+            )
+            .await
+        }
+        Some(UsageCommand::Details { filter, json: own }) => {
+            let filter = filter.within(org)?;
+            connections::usage(
+                app,
+                UsageCommand::Details {
+                    filter,
+                    json: own || json,
+                },
+            )
+            .await
+        }
+        Some(UsageCommand::Refresh {
+            filter,
+            json: own,
+            scheduled,
+        }) => {
+            let filter = filter.within(org)?;
+            connections::usage(
+                app,
+                UsageCommand::Refresh {
+                    filter,
+                    json: own || json,
+                    scheduled,
+                },
+            )
+            .await
+        }
+        Some(UsageCommand::Snapshot { filter, json: own }) => {
+            let filter = filter.within(org)?;
+            connections::usage(
+                app,
+                UsageCommand::Snapshot {
+                    filter,
+                    json: own || json,
+                },
+            )
+            .await
+        }
+        Some(UsageCommand::Plan { filter, json: own }) => {
+            let filter = filter.within(org)?;
+            connections::usage(
+                app,
+                UsageCommand::Plan {
+                    filter,
+                    json: own || json,
+                },
+            )
+            .await
+        }
+        Some(UsageCommand::Local(mut local)) => {
+            reject_org(org.as_ref())?;
+            local.json = local.json || json;
+            connections::usage(app, UsageCommand::Local(local)).await
+        }
+        Some(command) => {
+            reject_org(org.as_ref())?;
+            connections::usage(app, command).await
+        }
+        None => connections::overview(app, json, org).await,
     }
 }

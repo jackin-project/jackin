@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jackin_core::{Clock, HostPath, Secret, TerminalText, plain};
+use jackin_core::{Clock, HostPath, OrganizationName, Secret, TerminalText, plain};
 use jackin_usage::accounts::hubs::Hub;
 use jackin_usage::accounts::{AccountRegistry, ConnectedAccount, UsageProvider};
 use jackin_usage::browser_bridge::{install_native_messaging_hosts, run_browser_bridge_host};
@@ -44,7 +44,7 @@ use crate::terminal::{Terminal, TerminalInput};
 
 use self::refresh_live::{LiveRefresh, Status};
 
-fn database(app: &App) -> Result<PathBuf, CommandError> {
+pub(super) fn database(app: &App) -> Result<PathBuf, CommandError> {
     Ok(app
         .store
         .path()
@@ -54,12 +54,56 @@ fn database(app: &App) -> Result<PathBuf, CommandError> {
         .join(jackin_usage::accounts::DATABASE_PATH))
 }
 
-fn failure(e: impl std::fmt::Display) -> CommandError {
+pub(super) fn failure(e: impl std::fmt::Display) -> CommandError {
     CommandError::Session(e.to_string())
 }
 
 fn cancelled() -> CommandError {
     CommandError::Cancelled("usage operation cancelled".into())
+}
+
+pub(super) async fn organization_filter(
+    app: &App,
+    org: Option<&OrganizationName>,
+) -> Result<ViewFilter, CommandError> {
+    let Some(name) = org else {
+        return Ok(ViewFilter::default());
+    };
+    let config = app.store.load().await?;
+    let organizations = config.organizations();
+    let scope = organizations.scope(name).ok_or_else(|| {
+        let known: Vec<String> = organizations.names().map(ToString::to_string).collect();
+        if known.is_empty() {
+            CommandError::Argument(format!(
+                "unknown organization {name}; none exists, create one with jackin org create"
+            ))
+        } else {
+            CommandError::Argument(format!(
+                "unknown organization {name}; known organizations: {}",
+                known.join(", ")
+            ))
+        }
+    })?;
+    Ok(ViewFilter {
+        organization: Some(scope),
+        ..ViewFilter::default()
+    })
+}
+
+pub(super) async fn view_filter(
+    app: &App,
+    filter: &UsageFilter,
+) -> Result<ViewFilter, CommandError> {
+    let provider = filter
+        .provider
+        .as_deref()
+        .map(providers::connector)
+        .transpose()?;
+    Ok(ViewFilter {
+        provider,
+        account: filter.account,
+        ..organization_filter(app, filter.org.as_ref()).await?
+    })
 }
 
 struct NonblockingStdin {
@@ -170,7 +214,7 @@ pub(super) async fn account(
     command: UsageAccountCommand,
 ) -> Result<(), CommandError> {
     if let UsageAccountCommand::Ls(args) = &command {
-        return ls::show(app, args);
+        return ls::show(app, args).await;
     }
     if let UsageAccountCommand::Connect {
         provider,
@@ -405,7 +449,8 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
             .await
             .map_err(failure);
     }
-    if matches!(command, UsageCommand::Share) {
+    if let UsageCommand::Share { org } = &command {
+        let filter = organization_filter(app, org.as_ref()).await?;
         let Some(db) = AccountRegistry::open_read_only_with_vault(
             &database(app)?,
             Arc::clone(&app.deps.usage_vault),
@@ -414,10 +459,14 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
         else {
             return Err(CommandError::NoUsageSnapshot);
         };
-        let dashboard = jackin_usage::dashboard::Dashboard::load(
+        if filter.narrows() && !db.list().map_err(failure)?.iter().any(|a| filter.admits(a)) {
+            return Err(CommandError::Argument("no matching usage account".into()));
+        }
+        let dashboard = jackin_usage::dashboard::Dashboard::load_scoped(
             &db,
             &mut DashboardMemory::default(),
             app.deps.host.clock.now().0,
+            &filter,
         )
         .map_err(failure)?;
         return app.io.json(&dashboard.redacted_export());
@@ -459,13 +508,19 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
             json,
             scheduled,
         } => refresh(app, filter, json, scheduled).await,
-        UsageCommand::Snapshot { filter, json } => overview::snapshot(app, &filter, json).await,
-        UsageCommand::Plan { filter, json } => overview::plan(app, &filter, json),
-        UsageCommand::Details { filter, json } => details::show(app, &filter, json).await,
+        UsageCommand::Snapshot { filter, json } => {
+            overview::snapshot(app, &view_filter(app, &filter).await?, json).await
+        }
+        UsageCommand::Plan { filter, json } => {
+            overview::plan(app, &view_filter(app, &filter).await?, json)
+        }
+        UsageCommand::Details { filter, json } => {
+            details::show(app, &view_filter(app, &filter).await?, json).await
+        }
         UsageCommand::Local(args) => local::run(app, &args).await,
         UsageCommand::Providers { .. }
         | UsageCommand::Host(_)
-        | UsageCommand::Share
+        | UsageCommand::Share { .. }
         | UsageCommand::Proxy { .. } => Err(CommandError::Argument("choose a usage filter".into())),
         UsageCommand::Redeem { .. } => Err(CommandError::Argument("invalid reset action".into())),
     }
@@ -606,19 +661,20 @@ async fn refresh(
     json: bool,
     scheduled: bool,
 ) -> Result<(), CommandError> {
-    let provider = filter
-        .provider
-        .as_deref()
-        .map(providers::connector)
-        .transpose()?;
+    let filter = view_filter(app, &filter).await?;
     let db = service(app)?.with_registry(Ok).await.map_err(failure)?;
-    let (outcome, streamed) =
-        refresh_selected(app, &db, &filter, provider, json, scheduled).await?;
+    let (outcome, streamed) = refresh_selected(app, &db, &filter, json, scheduled).await?;
     if json {
-        return overview::emit(app, Some(&db), &filter, provider, Some(&outcome));
+        return overview::emit(
+            app,
+            Some(&db),
+            &filter,
+            overview::Catalog::Omit,
+            Some(&outcome),
+        );
     }
     if !streamed {
-        overview::refreshed(app, &db, &filter, provider, &outcome)?;
+        overview::refreshed(app, &db, &filter, &outcome)?;
     }
     let accounts = outcome.messages.len();
     match outcome.first_error {
@@ -691,8 +747,7 @@ impl RefreshOutcome {
 async fn refresh_selected(
     app: &mut App,
     db: &AccountRegistry,
-    filter: &UsageFilter,
-    provider: Option<UsageProvider>,
+    filter: &ViewFilter,
     json: bool,
     scheduled: bool,
 ) -> Result<(RefreshOutcome, bool), CommandError> {
@@ -711,14 +766,14 @@ async fn refresh_selected(
             db.list()
                 .map_err(failure)?
                 .into_iter()
-                .filter(|account| selected(account, filter, provider))
+                .filter(|account| filter.admits(account))
                 .collect(),
         )
     };
-    let hubs = if provider.is_none() && filter.account.is_none() {
-        db.hubs().map_err(failure)?
-    } else {
+    let hubs = if filter.narrows() {
         Vec::new()
+    } else {
+        db.hubs().map_err(failure)?
     };
     let should_sync_hubs = if hubs.is_empty() {
         false
@@ -759,13 +814,7 @@ async fn refresh_selected(
             run.output = run.output.start()?;
             if let Some(live) = run.output.live() {
                 live.begin_accounts(total)?;
-                run.index_accounts(
-                    &accounts,
-                    &ViewFilter {
-                        provider,
-                        account: filter.account,
-                    },
-                )?;
+                run.index_accounts(&accounts, filter)?;
             }
         } else {
             run.output = run.output.dismiss()?;
@@ -777,7 +826,12 @@ async fn refresh_selected(
     run.poll_accounts(polled, manual).await?;
     run.capture_accounts(&browser, trigger).await?;
     let streamed = if let Some(live) = run.output.live().filter(|_| total > 0) {
-        live.settle()?;
+        live.settle(
+            filter
+                .organization
+                .as_ref()
+                .map(|scope| scope.name().as_str()),
+        )?;
         true
     } else {
         false
@@ -1308,15 +1362,6 @@ impl RefreshAccount {
             view::text::IdForm::Hyphenated,
         ))
     }
-}
-
-fn selected(
-    account: &ConnectedAccount,
-    filter: &UsageFilter,
-    provider: Option<UsageProvider>,
-) -> bool {
-    provider.is_none_or(|p| p == account.provider)
-        && filter.account.is_none_or(|id| id == account.id)
 }
 
 type BrowserSnapshots = BTreeMap<Uuid, (Option<i64>, Option<String>)>;

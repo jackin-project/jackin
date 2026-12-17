@@ -13,6 +13,7 @@ use std::fmt;
 use uuid::Uuid;
 
 use crate::accounts::{AccountRegistry, ConnectedAccount, ConnectionError, UsageProvider};
+use crate::view::ViewFilter;
 
 use alerts::State;
 use reading::{Measure, Metrics};
@@ -299,8 +300,23 @@ impl Dashboard {
         memory: &mut DashboardMemory,
         now: i64,
     ) -> Result<Self, ConnectionError> {
+        Self::load_scoped(db, memory, now, &ViewFilter::default())
+    }
+
+    pub fn load_scoped(
+        db: &AccountRegistry,
+        memory: &mut DashboardMemory,
+        now: i64,
+        filter: &ViewFilter,
+    ) -> Result<Self, ConnectionError> {
         let settings = db.dashboard_settings()?;
-        let mut snapshots = db.snapshots()?.into_iter().enumerate().collect::<Vec<_>>();
+        let mut snapshots = db
+            .snapshots()?
+            .into_iter()
+            .filter(|(account, _, _)| filter.admits_organization(account))
+            .enumerate()
+            .filter(|(_, (account, _, _))| filter.admits(account))
+            .collect::<Vec<_>>();
         snapshots.sort_by_key(|(_, (a, _, _))| {
             settings
                 .provider_order

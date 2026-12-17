@@ -64,6 +64,17 @@ impl Config {
                 self.set_workspace_roles(&workspace, roles)
             }
             ConfigEdit::SetEnv { scope, name, value } => self.set_env(&scope, name, value),
+            ConfigEdit::AddOrganization(name) => self.organizations.add(name),
+            ConfigEdit::RemoveOrganization(name) => self.organizations.remove(&name),
+            ConfigEdit::RenameOrganization { from, to } => self.organizations.rename(&from, to),
+            ConfigEdit::AssignOrganizationMembers {
+                organization,
+                members,
+            } => self.organizations.assign(&organization, members),
+            ConfigEdit::UnassignOrganizationMembers {
+                organization,
+                members,
+            } => self.organizations.unassign(&organization, &members),
         }
     }
 

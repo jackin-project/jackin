@@ -1,19 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::path::Path;
 
 use super::{
     Account, AllowedRoles, Config, ConfigError, CredentialSource, EnvTable, GatewayEntry,
-    PlainEnvValue, RoleEntry, RoleSet, RoleSource, ScopedEnvName, Workspace,
+    OrganizationMember, Organizations, PlainEnvValue, RoleEntry, RoleSet, RoleSource,
+    ScopedEnvName, Workspace,
 };
 use crate::agent::Agent;
 use crate::docker::EngineConfig;
 use crate::ids::{
     AccountName, BuilderName, ChatgptAccountId, EnvName, GatewayName, IdError, OpAccountId,
-    OpReference, OpenShellWorkspace, RoleName, RoleRev, RoleUrl, WorkspaceName,
+    OpReference, OpenShellWorkspace, OrganizationName, RoleName, RoleRev, RoleUrl, WorkspaceName,
 };
 use crate::paths::{HostPath, PathError};
 use crate::platform::Platform;
@@ -86,6 +87,7 @@ impl Config {
             config.env = read_env(&mut env);
         }
         read_workspaces(&mut root, &mut config.workspaces);
+        read_organizations(&mut root, &mut config.organizations, &mut deferred);
         root.finish();
         if let Some(first) = findings.into_iter().next() {
             return Err(first.into());
@@ -361,6 +363,54 @@ fn read_workspaces(root: &mut Reader<'_, '_>, out: &mut BTreeMap<WorkspaceName, 
             );
         }
     }
+}
+
+fn read_organizations(
+    root: &mut Reader<'_, '_>,
+    out: &mut Organizations,
+    deferred: &mut Option<ConfigError>,
+) {
+    let Some(mut organizations) = root.table("organizations") else {
+        return;
+    };
+    for (key, value) in organizations.entries() {
+        let name = match OrganizationName::parse(key) {
+            Ok(name) => name,
+            Err(error) => {
+                organizations.report_invalid(key, &error.to_string());
+                continue;
+            }
+        };
+        let Some(mut entry) = organizations.entry_table(key, value) else {
+            continue;
+        };
+        let members = read_members(&mut entry);
+        entry.finish();
+        if let Err(error) = out.insert(name, members) {
+            deferred.get_or_insert(error);
+        }
+    }
+}
+
+fn read_members(entry: &mut Reader<'_, '_>) -> BTreeSet<OrganizationMember> {
+    const EXPECTED: &str = "expected a list of account emails or usage account IDs";
+    let mut members = BTreeSet::new();
+    let Some(value) = entry.value("accounts") else {
+        return members;
+    };
+    let Value::Array(items) = value else {
+        entry.report_invalid("accounts", EXPECTED);
+        return members;
+    };
+    for item in items {
+        match item.as_str().map(OrganizationMember::parse) {
+            Some(Ok(member)) => {
+                members.insert(member);
+            }
+            Some(Err(_)) | None => entry.report_invalid("accounts", EXPECTED),
+        }
+    }
+    members
 }
 
 fn read_env(table: &mut Reader<'_, '_>) -> EnvTable {

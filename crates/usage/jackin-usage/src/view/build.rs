@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use jackin_core::{Timestamp, plain};
+use jackin_core::{OrganizationScope, Timestamp, plain};
 use jackin_usage_provider_core::Decimal;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -63,6 +63,29 @@ const TABLE: &[(&str, &str, Role)] = &[
 pub struct ViewFilter {
     pub provider: Option<UsageProvider>,
     pub account: Option<Uuid>,
+    pub organization: Option<OrganizationScope>,
+}
+
+impl ViewFilter {
+    pub fn admits(&self, account: &ConnectedAccount) -> bool {
+        self.admits_organization(account) && self.admits_selection(account)
+    }
+
+    pub fn admits_organization(&self, account: &ConnectedAccount) -> bool {
+        self.organization
+            .as_ref()
+            .is_none_or(|scope| scope.admits(account.id, account.email_str()))
+    }
+
+    fn admits_selection(&self, account: &ConnectedAccount) -> bool {
+        self.provider
+            .is_none_or(|provider| provider == account.provider)
+            && self.account.is_none_or(|id| id == account.id)
+    }
+
+    pub fn narrows(&self) -> bool {
+        self.provider.is_some() || self.account.is_some() || self.organization.is_some()
+    }
 }
 
 struct Source {
@@ -90,24 +113,29 @@ pub fn build_from_bundle(
     now: Timestamp,
     utc_offset_secs: i32,
 ) -> UsageView {
-    let mut sources = Vec::new();
-    for (index, ((account, fetched_at, payload), failure)) in bundle.entries.iter().enumerate() {
-        let wanted = filter
-            .provider
-            .is_none_or(|provider| provider == account.provider)
-            && filter.account.is_none_or(|id| id == account.id);
-        if wanted {
-            sources.push(Source {
+    let sources: Vec<Source> = bundle
+        .selected(filter)
+        .map(
+            |(index, ((account, fetched_at, payload), failure))| Source {
                 index,
                 identity: bundle.identities.get(&account.id).cloned(),
                 account: account.clone(),
                 fetched_at: *fetched_at,
                 payload: payload.clone(),
                 failure: failure.clone(),
-            });
-        }
-    }
-    assemble(&bundle.settings, &sources, now, utc_offset_secs)
+            },
+        )
+        .collect();
+    assemble(
+        &bundle.settings,
+        &sources,
+        filter
+            .organization
+            .as_ref()
+            .map(|scope| scope.name().to_string()),
+        now,
+        utc_offset_secs,
+    )
 }
 
 fn threshold(remaining_percent: u8) -> UsedFraction {
@@ -117,6 +145,7 @@ fn threshold(remaining_percent: u8) -> UsedFraction {
 fn assemble(
     settings: &DashboardSettings,
     sources: &[Source],
+    organization: Option<String>,
     now: Timestamp,
     utc_offset_secs: i32,
 ) -> UsageView {
@@ -148,6 +177,7 @@ fn assemble(
     }
     let critical_at = threshold(settings.critical);
     UsageView {
+        organization,
         now,
         utc_offset_secs,
         warn_at: threshold(settings.warning),

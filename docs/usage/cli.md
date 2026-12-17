@@ -40,6 +40,7 @@ The listing gives the stable ID used by subsequent commands. Rename changes the 
 jackin account usage ls
 jackin account usage ls --wide
 jackin account usage ls --json
+jackin account usage ls --org chainargos
 jackin account usage rename "$account_id" "Work account"
 jackin account usage reconnect "$account_id"
 jackin account usage replace-key "$account_id"
@@ -79,6 +80,7 @@ jackin usage refresh
 jackin usage refresh --account "$account_id"
 jackin usage refresh --json
 jackin usage share
+jackin usage --org chainargos
 ```
 
 Use `jackin usage providers` to list products even before connecting your first account. Select **Antigravity (Google AI)** to track the Gemini and Claude quotas on a personal Google AI subscription. The output is a table with each product's ID, its account count and a note, such as a duplicate connection. An **Info** line explains that the Gemini app (web) has no usage source, because Jackin does not track chat limits and does not connect Gemini Code Assist.
@@ -117,6 +119,24 @@ Claude                                                                2 accounts
 ```
 
 `usage details` adds the window length and exact amounts. Per-day history is in its `--json` output. Add `--json` to any of these commands for the machine-readable form, which is the only JSON path. `jackin usage snapshot` and `jackin usage refresh` print text by default. A stale reading is labeled on its own card. Snapshot and share commands read persisted data using read-only SQLite WAL connections. Manual refresh contacts providers that support polling and batches browser-capture accounts through the Jackin browser extension bridge. Jackin skips browser capture when the extension is disconnected, the provider requires sign-in, or a refresh runs on a schedule. These skips leave the last refresh status intact. Accounts fed by the Antigravity status-line hook (`push_status_line`) also skip provider reads. Only a real refresh failure exits non-zero. A rejected refresh preserves the last successful reading and reports that reading's age with the error. Snapshots become stale ten minutes after polling and 24 hours after browser capture. The console updates polling accounts while it runs. For existing execution-account sources, request an explicit host read with `jackin usage host`.
+
+## Organizations
+
+An organization groups usage accounts. Jackin keeps organizations in the jackin config under `[organizations.<name>]`, so `jackin usage` works without a config file.
+
+```sh
+jackin org create chainargos
+jackin org assign chainargos alexey@example.com "$account_id"
+jackin org unassign chainargos alexey@example.com
+jackin org rename chainargos acme
+jackin org rm acme
+jackin org ls
+jackin org ls --json
+```
+
+An account is an email or a stable usage account ID. An email covers every provider connected with that email, now and later. Emails compare without regard to case and match the email that `jackin usage` shows. An ID covers one connection and wins over an email assignment. An account belongs to at most one organization: assigning one that another organization holds moves it and says so on stderr. `org rm` leaves the accounts alone. `org ls` shows each organization, its members, how many connections each matches, and the connected accounts in no organization.
+
+Add `--org <name>` to `jackin usage`, `snapshot`, `plan`, `details`, `refresh`, `providers` and `share`. It combines with `--provider` and `--account`. With `--org`, no output, count, error or refresh request involves an account of another organization, and a refresh skips hub sync. The text header names the organization, and the JSON report carries a top-level `organization` field. An unknown organization and an organization with no matching account exit 2.
 
 ## Capture browser usage
 
@@ -173,6 +193,7 @@ See the [terminal walkthrough](terminal-walkthrough.md) for the keyboard control
 | --- | --- |
 | `schema` | Integer schema version, currently 3. |
 | `generated_at` | Time jackin read the database. |
+| `organization` | Present only with `--org`: the organization name. |
 | `accounts` | Array of matching accounts in saved order. |
 | `providers` | In `jackin usage --json`, the same product inventory as `jackin usage providers --json`. |
 | `account.id`, `account.provider`, `account.label` | Stable UUID, provider ID and user-visible name within each array entry. The snapshot export includes account labels. Use `usage share` for a redacted report. |

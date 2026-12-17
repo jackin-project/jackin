@@ -159,12 +159,24 @@ pub fn title(view: &UsageView, kind: Report, ctx: &Ctx) -> Vec<Line> {
     ];
     let mut lines = Vec::new();
     for stamp in stamps {
-        let parts = [
+        let mut parts = vec![
             Part::new(word, Tone::Strong),
             Part::new(format!("{stamp} ({offset})"), Tone::Plain),
-            Part::new(text::plural(view.account_count(), "account"), Tone::Plain),
-            Part::new(text::plural(view.groups.len(), "provider"), Tone::Plain),
         ];
+        if let Some(organization) = &view.organization {
+            parts.push(Part::new(
+                format!("organization {organization}"),
+                Tone::Plain,
+            ));
+        }
+        parts.push(Part::new(
+            text::plural(view.account_count(), "account"),
+            Tone::Plain,
+        ));
+        parts.push(Part::new(
+            text::plural(view.groups.len(), "provider"),
+            Tone::Plain,
+        ));
         lines = text::wrap(Vec::new(), TITLE_INDENT, &parts, ctx.columns());
         if lines.len() == 1 {
             break;
@@ -211,13 +223,14 @@ fn age_range_banner(
 }
 
 pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+    let refresh_command = text::scoped_command(REFRESH_COMMAND, view.organization.as_deref());
     let mut lines = age_range_banner(
         STALE_TAG,
         Tone::Warn,
         &view.refreshable_stale_ages(),
         view.refreshable_count(),
         "fetched",
-        Some(REFRESH_COMMAND),
+        Some(&refresh_command),
         *ctx,
     );
     let browser_stale: Vec<_> = view
@@ -250,7 +263,7 @@ pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         } else {
             "jackin usage capture <id>".to_owned()
         };
-        let refresh_command = format!("jackin usage refresh or {command}");
+        let refresh_command = format!("{refresh_command} or {command}");
         let parts = vec![
             Part::new(format!("{who}, captured {range} ago"), Tone::Plain),
             Part::new(refresh_command, Tone::Plain).atom(command),

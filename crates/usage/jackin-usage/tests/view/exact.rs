@@ -39,6 +39,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         matched_profiles: Vec::new(),
     };
     let view = UsageView {
+        organization: None,
         now: Timestamp(0),
         utc_offset_secs: 0,
         warn_at: UsedFraction::new(0.8),

@@ -33,6 +33,7 @@ Commands:
   inspect    Show a sandbox, its labels, providers, and policy status
   role       Manage role sources
   workspace  Manage workspaces
+  org        Group usage accounts into organizations
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -317,6 +318,7 @@ Options:
       --gateway <GATEWAY>  Gateway name from the jackin config
       --json               Print JSON
       --wide               Show the fetch time, the full ID and the last error
+      --org <NAME>         Select one organization
   -h, --help               Print help
 ```
 
@@ -680,6 +682,7 @@ Commands:
 Options:
       --gateway <GATEWAY>  Gateway name from the jackin config
       --json               Print JSON
+      --org <NAME>         Show only one organization
   -h, --help               Print help
 ```
 
@@ -740,6 +743,7 @@ Arguments:
 Options:
       --gateway <GATEWAY>  Gateway name from the jackin config
       --json               Print a structured provider catalog
+      --org <NAME>         Count only one organization
   -h, --help               Print help
 ```
 
@@ -866,6 +870,7 @@ Usage: jackin usage share [OPTIONS]
 
 Options:
       --gateway <GATEWAY>  Gateway name from the jackin config
+      --org <NAME>         Share only one organization
   -h, --help               Print help
 ```
 
@@ -880,6 +885,7 @@ Options:
       --gateway <GATEWAY>    Gateway name from the jackin config
       --provider <PROVIDER>  Select a provider
       --account <ACCOUNT>    Select a usage account by its stable ID
+      --org <NAME>           Select one organization
       --json                 Print JSON
   -h, --help                 Print help
 ```
@@ -895,6 +901,7 @@ Options:
       --gateway <GATEWAY>    Gateway name from the jackin config
       --provider <PROVIDER>  Select a provider
       --account <ACCOUNT>    Select a usage account by its stable ID
+      --org <NAME>           Select one organization
       --json                 Print JSON
   -h, --help                 Print help
 ```
@@ -910,6 +917,7 @@ Options:
       --gateway <GATEWAY>    Gateway name from the jackin config
       --provider <PROVIDER>  Select a provider
       --account <ACCOUNT>    Select a usage account by its stable ID
+      --org <NAME>           Select one organization
       --json                 Print a structured JSON report
   -h, --help                 Print help
 ```
@@ -944,7 +952,9 @@ Options:
       --gateway <GATEWAY>    Gateway name from the jackin config
       --provider <PROVIDER>  Select a provider
       --account <ACCOUNT>    Select a usage account by its stable ID
+      --org <NAME>           Select one organization
       --json                 Print the refreshed snapshot as JSON
+      --scheduled            Run a background scheduled refresh that honors cooldowns and skips browser capture
   -h, --help                 Print help
 ```
 
@@ -1116,6 +1126,118 @@ Usage: jackin workspace rm [OPTIONS] <NAME>
 
 Arguments:
   <NAME>  Workspace name
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+## jackin org
+
+```text
+Group usage accounts into organizations
+
+Usage: jackin org [OPTIONS] <COMMAND>
+
+Commands:
+  create    Create an organization
+  rename    Rename an organization
+  rm        Remove an organization; its accounts are untouched
+  ls        List the organizations, their members and the usage accounts in none of them
+  assign    Put accounts in an organization, moving them from another one
+  unassign  Take accounts out of an organization
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+### jackin org create
+
+```text
+Create an organization
+
+Usage: jackin org create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Organization name
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+### jackin org rename
+
+```text
+Rename an organization
+
+Usage: jackin org rename [OPTIONS] <NAME> <NEW_NAME>
+
+Arguments:
+  <NAME>      Organization name
+  <NEW_NAME>  New organization name
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+### jackin org rm
+
+```text
+Remove an organization; its accounts are untouched
+
+Usage: jackin org rm [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Organization name
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+### jackin org ls
+
+```text
+List the organizations, their members and the usage accounts in none of them
+
+Usage: jackin org ls [OPTIONS]
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+      --json               Print JSON
+  -h, --help               Print help
+```
+
+### jackin org assign
+
+```text
+Put accounts in an organization, moving them from another one
+
+Usage: jackin org assign [OPTIONS] <NAME> <ACCOUNT>...
+
+Arguments:
+  <NAME>        Organization name
+  <ACCOUNT>...  Account email, or a stable usage account ID
+
+Options:
+      --gateway <GATEWAY>  Gateway name from the jackin config
+  -h, --help               Print help
+```
+
+### jackin org unassign
+
+```text
+Take accounts out of an organization
+
+Usage: jackin org unassign [OPTIONS] <NAME> <ACCOUNT>...
+
+Arguments:
+  <NAME>        Organization name
+  <ACCOUNT>...  Account email, or a stable usage account ID
 
 Options:
       --gateway <GATEWAY>  Gateway name from the jackin config

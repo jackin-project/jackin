@@ -18,7 +18,8 @@ const EXACT_AMOUNT_FROM: f64 = 100_000.0;
 const STATUS_WIDTH: usize = 11;
 const MIN_KIND_WIDTH: usize = 6;
 const TOP_MODELS: usize = 3;
-const DETAILS_JSON: (&str, &str) = ("per-day counts:", "jackin usage details --json");
+const DETAILS_LEAD: &str = "per-day counts:";
+const DETAILS_COMMAND: &str = "jackin usage details --json";
 const REDEEM_COMMAND: &str = "jackin usage redeem <id> <n>";
 const REDEEM_LABEL: &str = "redeem a reset:";
 const UNKNOWN_FETCH: &str = "not fetched yet";
@@ -73,7 +74,13 @@ pub fn note_lines_at(
         Note::Resets(credits) => reset_lines(credits, view, indent, ctx),
         Note::Tokens {
             yesterday, last30, ..
-        } => token_lines(yesterday.as_ref(), last30.as_ref(), indent, ctx),
+        } => token_lines(
+            yesterday.as_ref(),
+            last30.as_ref(),
+            view.organization.as_deref(),
+            indent,
+            ctx,
+        ),
         Note::Spend {
             today,
             week,
@@ -396,6 +403,7 @@ fn breakdown(activity: &Activity) -> Vec<String> {
 fn token_lines(
     yesterday: Option<&Activity>,
     last30: Option<&Activity>,
+    organization: Option<&str>,
     indent: usize,
     ctx: Ctx,
 ) -> Vec<Line> {
@@ -439,7 +447,8 @@ fn token_lines(
             lines.extend(sub(&parts, indent, ctx));
         }
     }
-    lines.extend(command_note(DETAILS_JSON, indent, ctx));
+    let command = text::scoped_command(DETAILS_COMMAND, organization);
+    lines.extend(command_note((DETAILS_LEAD, &command), indent, ctx));
     lines
 }
 

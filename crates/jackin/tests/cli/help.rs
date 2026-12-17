@@ -79,6 +79,13 @@ const COMMANDS: &[&str] = &[
     "workspace add",
     "workspace ls",
     "workspace rm",
+    "org",
+    "org assign",
+    "org create",
+    "org ls",
+    "org rename",
+    "org rm",
+    "org unassign",
 ];
 
 fn walk(command: &clap::Command, path: &str, seen: &mut Vec<String>) -> Result<(), Failure> {

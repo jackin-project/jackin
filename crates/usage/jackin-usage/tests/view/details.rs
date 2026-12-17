@@ -20,6 +20,7 @@ fn one(seeded: &Seeded, provider: &str, label: &str, nth: usize) -> Result<Strin
     let filter = ViewFilter {
         provider: None,
         account: Some(seeded.id_of(provider, label, nth)?),
+        ..ViewFilter::default()
     };
     details(seeded, &filter, 80)
 }
@@ -48,6 +49,7 @@ fn details_report_matches_the_golden_for_the_failing_duplicate_pair() -> Result<
     let filter = ViewFilter {
         provider: Some("antigravity".parse()?),
         account: None,
+        ..ViewFilter::default()
     };
     let text = details(&seeded, &filter, 80)?;
     assert_golden(
@@ -169,6 +171,7 @@ fn each_card_ends_with_its_id_the_fetch_deadline_and_its_facts() -> Result<()> {
     let filter = ViewFilter {
         provider: None,
         account: Some(failing),
+        ..ViewFilter::default()
     };
     let text = details(&seeded, &filter, 80)?;
     assert!(contains_line(

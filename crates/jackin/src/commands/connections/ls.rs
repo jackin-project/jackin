@@ -4,14 +4,14 @@
 use jackin_usage::accounts::AccountRegistry;
 use jackin_usage::view::text;
 use jackin_usage::view::{
-    AccountQuota, Attention, Ctx, Line, ProviderGroup, Span, Tone, UsageView, ViewFilter, build,
+    AccountQuota, Attention, Ctx, Line, ProviderGroup, Span, Tone, UsageView, build,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::overview::context;
-use super::{database, failure};
+use super::{database, failure, organization_filter};
 use crate::app::App;
 use crate::cli::UsageLsArgs;
 use crate::error::CommandError;
@@ -24,7 +24,8 @@ const FLAG_INDENT: usize = 2;
 const NOTE_LEAD: &str = "  ";
 const NOTE_INDENT: usize = 4;
 
-pub(super) fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), CommandError> {
+pub(super) async fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), CommandError> {
+    let filter = organization_filter(app, args.org.as_ref()).await?;
     let now = app.deps.host.clock.now();
     let offset = app.deps.host.clock.utc_offset_secs();
     let registry = AccountRegistry::open_read_only_with_vault(
@@ -33,17 +34,24 @@ pub(super) fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), CommandError
     )
     .map_err(failure)?;
     let Some(db) = registry else {
+        if filter.narrows() {
+            return Err(CommandError::Argument("no matching usage account".into()));
+        }
         return if args.json {
             app.io.json(&Vec::<Value>::new())
         } else {
             app.io.lines(&none_connected())
         };
     };
-    let view = build(&db, &ViewFilter::default(), now, offset).map_err(failure)?;
+    let view = build(&db, &filter, now, offset).map_err(failure)?;
+    if filter.narrows() && view.account_count() == 0 {
+        return Err(CommandError::Argument("no matching usage account".into()));
+    }
     if args.json {
         let rows = db.list().map_err(failure)?;
         let rows: Vec<Value> = rows
             .iter()
+            .filter(|row| filter.admits(row))
             .map(|row| {
                 let mut value = serde_json::to_value(row).map_err(failure)?;
                 if let (Some(object), Some((group, quota))) =

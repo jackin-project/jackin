@@ -928,7 +928,15 @@ pub enum ConfigEdit {
     SetWorkspaceDefaultRole { workspace: WorkspaceName, role: Option<RoleName> },
     SetWorkspaceRoles { workspace: WorkspaceName, roles: AllowedRoles },
     SetEnv { scope: EnvScope, name: EnvName, value: Option<PlainEnvValue> },   // None unsets; a reserved name is InvalidValue at the key of its scope (env.X, workspaces.<w>.env.X, workspaces.<w>.role_env.<r>.X)
+    AddOrganization(OrganizationName),
+    RemoveOrganization(OrganizationName),
+    RenameOrganization { from: OrganizationName, to: OrganizationName },
+    AssignOrganizationMembers { organization: OrganizationName, members: Vec<OrganizationMember> },   // moves a member out of the organization that held it
+    UnassignOrganizationMembers { organization: OrganizationName, members: Vec<OrganizationMember> },
 }
+pub enum OrganizationMember { Email(AccountEmail), Account(Uuid) }   // [organizations.<n>] accounts = ["a@example.com", "<usage account id>"]; a member belongs to one organization; an Account member wins over an Email member
+pub struct Organizations { }                       // owner_of(id, email) -> Option<&OrganizationName>; scope(&name) -> Option<OrganizationScope>
+pub struct OrganizationScope { }                   // admits(id, email) -> bool: the usage account belongs to this organization
 
 impl Config {
     pub fn empty() -> Config;
@@ -3126,6 +3134,8 @@ pub enum Command {
     Role(RoleCommand),
     #[command(subcommand)]
     Workspace(WorkspaceCommand),
+    #[command(subcommand)]
+    Org(OrgCommand),
 }
 
 #[derive(Subcommand)]
@@ -3189,6 +3199,8 @@ pub enum AccountCommand { Add(AccountAddArgs), Ls(JsonArg), Rm(AccountArg), Defa
 pub enum RoleCommand { Add(RoleAddArgs), Ls(JsonArg), Rm(RoleArg), Check(RoleCheckArgs) }
 #[derive(Subcommand)]
 pub enum WorkspaceCommand { Add(WorkspaceAddArgs), Ls(JsonArg), Rm(WorkspaceArg) }
+#[derive(Subcommand)]
+pub enum OrgCommand { Create(OrgArg), Rename(OrgRenameArgs), Rm(OrgArg), Ls(JsonArg), Assign(OrgMembersArgs), Unassign(OrgMembersArgs) }
 
 #[derive(Args)]
 pub struct BuildArgs { pub role: Option<RoleName>, pub rebuild: bool, pub json: bool }
