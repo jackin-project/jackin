@@ -24,6 +24,10 @@ pub(super) struct Work {
 }
 
 impl Work {
+    pub(super) fn claim(due: Timestamp) -> Self {
+        Self { secs: 0, due }
+    }
+
     pub(super) fn windows(count: u128, full: i64, due: Timestamp) -> Self {
         Self {
             secs: full

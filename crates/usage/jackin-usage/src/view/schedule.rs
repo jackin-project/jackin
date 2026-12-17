@@ -118,10 +118,11 @@ fn phase(view: &UsageView, route: SpendRoute, step: &Step) -> SchedulePhase {
         Some((number, rest)) if number.chars().all(|c| c.is_ascii_digit()) => rest,
         _ => &step.plan,
     };
+    let (starts_at, ends_at) = step.window(view.now);
     SchedulePhase {
         kind,
-        starts_at: step.available_at.unwrap_or(view.now).max(view.now),
-        ends_at: Some(step.deadline_at),
+        starts_at,
+        ends_at: Some(ends_at),
         target_pct_per_hour: (route == SpendRoute::RunningClient
             && kind == ScheduleActionKind::Burn)
             .then(|| required_rate(view.now, &step.pace))

@@ -160,6 +160,14 @@ impl Step {
         !self.work.is_empty()
     }
 
+    pub(super) fn window(&self, now: Timestamp) -> (Timestamp, Timestamp) {
+        let due = self.work.iter().map(|work| work.due).max();
+        (
+            self.available_at.unwrap_or(now).max(now),
+            due.unwrap_or(self.deadline_at),
+        )
+    }
+
     fn working(mut self, work: Work) -> Self {
         self.work.push(work);
         self
@@ -245,6 +253,14 @@ impl Quota<'_> {
 
     fn need(&self) -> i64 {
         self.work(self.resets_at).secs
+    }
+
+    fn next_reset(&self) -> Timestamp {
+        Timestamp(
+            self.resets_at
+                .0
+                .saturating_add(timing::window_secs(self.meter.window_secs)),
+        )
     }
 }
 
@@ -1304,12 +1320,19 @@ fn buffer_reset_step(view: &UsageView, reset: &ReadyReset<'_>) -> Step {
     reset_step(reset, (plan, tone), tone, None, StepPace::BufferReset)
 }
 
-fn claim_step(view: &UsageView, reset: &ReadyReset<'_>, pace: StepPace, plan: String) -> Step {
+fn claim_step(
+    view: &UsageView,
+    reset: &ReadyReset<'_>,
+    pace: StepPace,
+    plan: String,
+    work: Work,
+) -> Step {
     let tone = urgent(seconds_left(view, reset.expires_at));
     Step {
         deadline_is_clock: true,
         ..reset_step(reset, (plan, tone), tone, Some(tone), pace)
     }
+    .working(work)
 }
 
 fn claim_again_step(
@@ -1325,7 +1348,7 @@ fn claim_again_step(
         clock_at(view, reset.expires_at),
         timing::span_text(work.secs)
     );
-    let step = claim_step(view, reset, pace, plan).working(work);
+    let step = claim_step(view, reset, pace, plan, work);
     match available_at {
         Some(at) => step.available_from(at),
         None => step,
@@ -1459,6 +1482,7 @@ fn blocker_cleared_units(
                 "Claim by {} to lift the cap",
                 clock_at(view, clear_reset.expires_at)
             ),
+            Work::claim(clear_reset.expires_at),
         )],
     }];
     let burn = StepUnit {
@@ -1540,12 +1564,7 @@ fn capped_rollover_units(
     let full = quota.full();
     let fresh = timing::span_text(full);
     let mut extras = Vec::new();
-    let horizon = Timestamp(
-        quota
-            .resets_at
-            .0
-            .saturating_add(timing::window_secs(quota.meter.window_secs)),
-    );
+    let horizon = quota.next_reset();
     let first_work = pool_resets
         .iter()
         .map(|reset| reset.expires_at)
@@ -1563,9 +1582,7 @@ fn capped_rollover_units(
                 deadline_date(view, reset.expires_at),
                 timing::span_text(work.secs)
             );
-            claim_step(view, reset, pace.clone(), plan)
-                .working(work)
-                .available_from(quota.resets_at)
+            claim_step(view, reset, pace.clone(), plan, work).available_from(quota.resets_at)
         } else {
             buffer_reset_step(view, reset)
         };
@@ -1660,8 +1677,7 @@ fn capped_claim_units(
         kind: UnitKind::Branch2Claim,
         order_pos,
         steps: vec![
-            claim_step(view, earliest, pace.clone(), claim_plan)
-                .working(claim_work)
+            claim_step(view, earliest, pace.clone(), claim_plan, claim_work)
                 .available_from(burn_start),
         ],
     });
@@ -1687,16 +1703,20 @@ fn capped_claim_units(
             sort_at: quota.resets_at,
             kind: UnitKind::QuotaBlock,
             order_pos,
-            steps: vec![quota_step(
-                view,
-                quota,
-                name,
-                (
-                    format!("Burn {scope} again after rollover"),
-                    plan_tone(view, quota.resets_at),
-                ),
-                pace.clone(),
-            )],
+            steps: vec![
+                quota_step(
+                    view,
+                    quota,
+                    name,
+                    (
+                        format!("Burn {scope} again after rollover"),
+                        plan_tone(view, quota.resets_at),
+                    ),
+                    pace.clone(),
+                )
+                .working(Work::fraction(1.0, full, quota.next_reset()))
+                .available_from(quota.resets_at),
+            ],
         },
         extras,
     )

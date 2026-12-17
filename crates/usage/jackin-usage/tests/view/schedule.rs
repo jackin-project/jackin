@@ -584,3 +584,86 @@ fn a_reset_with_the_largest_count_exports_a_bounded_start_and_a_bounded_span() {
         );
     }
 }
+
+fn monthly_overall(used: f64, resets_at: Timestamp) -> Meter {
+    Meter {
+        window_secs: Some(30 * 86_400),
+        ..s_meter("Monthly", Role::Overall, used, resets_at)
+    }
+}
+
+#[test]
+fn a_claim_that_lifts_a_cap_keeps_its_own_deadline_as_the_latest_start() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            vec![s_reset("full", sat(DAY), 0)],
+            monthly_overall(1.0, sat(20 * DAY)),
+            gemini_pool(0.0, sat(5 * DAY), 7),
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    assert_eq!(plan.start, StartState::By, "{plan:#?}");
+    assert_eq!(plan.start_by, sat(DAY), "{plan:#?}");
+    assert_eq!(row.start_by, sat(DAY), "{row:#?}");
+    assert!(
+        plan.phases[0].summary.starts_with("Claim by "),
+        "{:#?}",
+        plan.phases
+    );
+    assert!(
+        plan.current_action.ends_with(&plan.phases[0].summary),
+        "{}",
+        plan.current_action
+    );
+}
+
+#[test]
+fn a_burn_after_rollover_runs_from_the_rollover_to_the_next_claim() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "rolling",
+            vec![s_reset("weekly", sat(4 * DAY), 0)],
+            vec![s_meter("Weekly", Role::Overall, 1.0, sat(3 * DAY))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let burn = &plan.phases[0];
+    assert_eq!(burn.kind, ScheduleActionKind::Burn, "{plan:#?}");
+    assert_eq!(burn.summary, "Wait for reset, then burn weekly (~24h)");
+    assert_eq!(burn.starts_at, sat(3 * DAY), "{plan:#?}");
+    assert_eq!(burn.ends_at, Some(sat(4 * DAY)), "{plan:#?}");
+    for phase in &plan.phases {
+        assert!(
+            phase.ends_at.is_some_and(|end| end > phase.starts_at),
+            "{plan:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_burn_again_after_rollover_starts_at_the_rollover_not_now() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "claiming",
+            vec![s_reset("weekly", sat(2 * DAY), 0)],
+            vec![s_meter("Weekly", Role::Overall, 1.0, sat(5 * DAY))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let claim = &plan.phases[0];
+    assert_eq!(claim.kind, ScheduleActionKind::RedeemReset, "{plan:#?}");
+    assert_eq!(claim.starts_at, SCHEDULE_NOW, "{plan:#?}");
+    assert_eq!(claim.ends_at, Some(sat(2 * DAY)), "{plan:#?}");
+    let again = &plan.phases[1];
+    assert_eq!(again.kind, ScheduleActionKind::Burn, "{plan:#?}");
+    assert_eq!(again.summary, "Burn weekly again after rollover");
+    assert_eq!(again.starts_at, sat(5 * DAY), "{plan:#?}");
+    assert_eq!(again.ends_at, Some(sat(12 * DAY)), "{plan:#?}");
+}
