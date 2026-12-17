@@ -115,6 +115,11 @@ struct PriorityBoardList: View {
                         Text(row.spendable)
                             .font(.system(size: 13, weight: .medium))
                         HStack(spacing: 4) {
+                            if let start = row.start.label(now: now) {
+                                Text(start)
+                                    .fontWeight(.medium)
+                                Text("·")
+                            }
                             Text(row.providerName)
                             if !row.accountLabel.isEmpty {
                                 Text("·")

@@ -4,7 +4,7 @@
   "delay_ms": 0,
   "version": "jackin 0.1.0 (50a6115a)",
   "overview": {
-    "schema": 3,
+    "schema": 4,
     "generated_at": 1797041087,
     "providers": [
       {
@@ -656,7 +656,6 @@
         "parallel_count": 1,
         "account_id": "10000001-0000-4000-8000-000000000001",
         "route": "running_client",
-        "urgency": "urgent_now",
         "kind": "reset_credit",
         "provider": "Claude",
         "account": "claude-1@example.invalid",
@@ -664,16 +663,17 @@
         "deadline": "13 Dec (in 20h 15m)",
         "deadline_at": 1797113965,
         "run": "now",
+        "start": "now",
+        "start_by": 1797040000,
+        "available_at": 1797041087,
         "recommendation": "Use weekly quota and ready reset credit",
-        "required_pct_per_hour": 1.45,
-        "pace_ratio": 1.82
+        "required_pct_per_hour": 1.45
       },
       {
         "rank": 2,
         "parallel_count": 1,
         "account_id": "10000002-0000-4000-8000-000000000002",
         "route": "running_client",
-        "urgency": "active_soon",
         "kind": "quota_window",
         "provider": "OpenAI",
         "account": "codex-1@example.invalid",
@@ -681,14 +681,16 @@
         "deadline": "16 Dec (in 4d)",
         "deadline_at": 1797391087,
         "run": "next",
+        "start": "by",
+        "start_by": 1797060000,
+        "available_at": 1797041087,
         "recommendation": "Keep steady pace across weekly window",
-        "required_pct_per_hour": 0.79,
-        "pace_ratio": 1.12
+        "required_pct_per_hour": 0.79
       }
     ]
   },
   "details": {
-    "schema": 3,
+    "schema": 4,
     "generated_at": 1797041087,
     "accounts": [
       {

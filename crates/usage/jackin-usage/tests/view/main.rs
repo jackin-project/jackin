@@ -6,6 +6,7 @@ mod balances;
 mod details;
 mod exact;
 mod model;
+mod order;
 mod priority;
 mod quota_cjk;
 mod render;

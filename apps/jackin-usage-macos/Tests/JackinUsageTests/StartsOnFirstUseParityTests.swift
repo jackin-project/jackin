@@ -11,7 +11,7 @@ final class StartsOnFirstUseParityTests: XCTestCase {
 
     private static let overviewJSON = """
     {
-      "schema": 3,
+      "schema": 4,
       "generated_at": 1800000000,
       "providers": [
         { "id": "claude", "name": "Claude", "status": "connected", "account_count": 2 },

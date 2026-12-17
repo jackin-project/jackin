@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use jackin_usage_client::{
     Account, ClientError, FailureKind, KeyType, Number, Outcome, Reading, Recovery, SkipReason,
-    Snapshot, SpendKind, SpendRoute, Status, UnixSeconds, UrgencyTier, decode_details,
+    Snapshot, SpendKind, SpendRoute, StartState, Status, UnixSeconds, decode_details,
     decode_snapshot,
 };
 
@@ -175,9 +175,10 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
     assert_eq!((first.rank, first.parallel_count), (1, 1));
     assert_eq!(first.kind, SpendKind::QuotaWindow);
     assert_eq!(first.route, SpendRoute::RunningClient);
-    assert_eq!(first.urgency, UrgencyTier::UrgentNow);
+    assert_eq!(first.start, StartState::Now);
+    assert_eq!(first.start_by, at(1_796_871_752));
+    assert_eq!(first.available_at, at(1_796_871_752));
     assert_eq!(first.required_pct_per_hour, Some(3.37));
-    assert_eq!(first.pace_ratio, Some(5.66));
     assert_eq!(first.provider_name, "Claude");
     assert!(
         first
@@ -210,9 +211,9 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
     assert_eq!((second.rank, second.parallel_count), (2, 2));
     assert_eq!(second.kind, SpendKind::ResetCredit);
     assert_eq!(second.route, SpendRoute::RunningClient);
-    assert_eq!(second.urgency, UrgencyTier::Low);
+    assert_eq!(second.start, StartState::By);
+    assert_eq!(second.start_by, at(1_796_853_600));
     assert_eq!(second.required_pct_per_hour, Some(0.05));
-    assert_eq!(second.pace_ratio, Some(0.09));
     assert!(is_text(&second.run), "{:?}", second.run);
     assert_ne!(second.run, first.run);
 
@@ -222,11 +223,8 @@ fn usage_fixture_spend_priority_rows_keep_every_field() -> Result<(), ClientErro
         .find(|row| row.kind == SpendKind::ExpiringBalance)
         .ok_or_else(|| fail("no expiring balance row"))?;
     assert_eq!(balance.route, SpendRoute::ApiKey);
-    assert_eq!(balance.urgency, UrgencyTier::OtherClient);
-    assert_eq!(
-        (balance.required_pct_per_hour, balance.pace_ratio),
-        (None, None)
-    );
+    assert_eq!(balance.start, StartState::From);
+    assert_eq!(balance.required_pct_per_hour, None);
     assert_eq!(second.deadline_at, at(1_796_940_000));
     Ok(())
 }
@@ -449,7 +447,7 @@ macro_rules! assert_distinct_measure {
 
 fn with_resource(resource: serde_json::Value) -> Result<Snapshot, ClientError> {
     let document = serde_json::json!({
-        "schema": 3,
+        "schema": 4,
         "generated_at": 21,
         "accounts": [{
             "account": {"id": ID, "provider": "claude", "label": "x"},
@@ -524,7 +522,7 @@ fn every_offer_field_is_mapped_from_its_own_wire_field() -> Result<(), ClientErr
 #[test]
 fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result<(), ClientError> {
     let document = serde_json::json!({
-        "schema": 3,
+        "schema": 4,
         "generated_at": 1,
         "accounts": [{
             "account": {"id": ID, "provider": "claude", "label": "x"},
@@ -534,10 +532,11 @@ fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result
         "summary": {"total": 5, "refreshed": 4, "skipped": 3, "failed": 2, "hubs_failed": 1},
         "spend_priority": [{
             "rank": 6, "parallel_count": 7, "account_id": ID,
-            "route": "browser", "urgency": "active_soon", "kind": "reset_credit",
+            "route": "browser", "start": "by", "start_by": 7, "available_at": 3,
+            "kind": "reset_credit",
             "provider": "P", "account": "A", "spendable": "S", "deadline": "D",
             "deadline_at": 8, "run": "R", "recommendation": "C",
-            "required_pct_per_hour": 4.5, "pace_ratio": 6.25,
+            "required_pct_per_hour": 4.5,
             "steps": [{
                 "kind": "quota_window", "spendable": "s", "deadline": "d",
                 "deadline_at": 9, "recommendation": "c",
@@ -571,11 +570,9 @@ fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result
         (6, 7, at(8))
     );
     assert_eq!(row.route, SpendRoute::Browser);
-    assert_eq!(row.urgency, UrgencyTier::ActiveSoon);
-    assert_eq!(
-        (row.required_pct_per_hour, row.pace_ratio),
-        (Some(4.5), Some(6.25))
-    );
+    assert_eq!(row.start, StartState::By);
+    assert_eq!((row.start_by, row.available_at), (at(7), at(3)));
+    assert_eq!(row.required_pct_per_hour, Some(4.5));
     assert_eq!(row.steps[0].deadline_at, at(9));
     assert_eq!(snapshot.providers[0].account_count, 3);
     Ok(())
@@ -584,7 +581,7 @@ fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result
 #[test]
 fn details_notice_cap_activity_and_key_type_map_every_field() -> Result<(), ClientError> {
     let document = serde_json::json!({
-        "schema": 3,
+        "schema": 4,
         "generated_at": 1,
         "accounts": [
             {
@@ -735,7 +732,7 @@ fn details_notice_cap_activity_and_key_type_map_every_field() -> Result<(), Clie
 #[test]
 fn details_optional_and_empty_activity_shapes_decode() -> Result<(), ClientError> {
     let document = serde_json::json!({
-        "schema": 3,
+        "schema": 4,
         "generated_at": 1,
         "accounts": [
             {
@@ -791,7 +788,7 @@ fn details_optional_and_empty_activity_shapes_decode() -> Result<(), ClientError
 fn snapshot_extra_usage_cap_decodes_when_present_and_omits_when_absent() -> Result<(), ClientError>
 {
     let document = serde_json::json!({
-        "schema": 3,
+        "schema": 4,
         "generated_at": 1,
         "accounts": [
             {
@@ -850,7 +847,7 @@ fn snapshot_extra_usage_cap_decodes_when_present_and_omits_when_absent() -> Resu
 #[test]
 fn snapshot_key_type_decodes_when_present_and_omits_when_absent() -> Result<(), ClientError> {
     let document = serde_json::json!({
-        "schema": 3,
+        "schema": 4,
         "generated_at": 1,
         "accounts": [
             {
@@ -920,7 +917,7 @@ fn snapshot_key_type_decodes_when_present_and_omits_when_absent() -> Result<(), 
 fn snapshot_notice_decodes_when_present_and_omits_absent_null_or_blank() -> Result<(), ClientError>
 {
     let document = serde_json::json!({
-        "schema": 3,
+        "schema": 4,
         "generated_at": 1,
         "accounts": [
             {

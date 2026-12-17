@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use jackin_usage_client::{
     Account, Acquisition, CatalogStatus, ClientError, FailureKind, Freshness, Outcome, Reading,
-    Recovery, SkipReason, Snapshot, SpendKind, SpendRoute, Status, UrgencyTier, decode_details,
+    Recovery, SkipReason, Snapshot, SpendKind, SpendRoute, StartState, Status, decode_details,
     decode_snapshot,
 };
 
@@ -277,8 +277,8 @@ fn evolved_document_degrades_to_unknown_values_instead_of_failing() -> Result<()
         SpendRoute::Unknown("relay".into())
     );
     assert_eq!(
-        snapshot.spend_priority[0].urgency,
-        UrgencyTier::Unknown("paused".into())
+        snapshot.spend_priority[0].start,
+        StartState::Unknown("paused".into())
     );
     assert_eq!(
         snapshot.spend_priority[0].steps[0].kind,

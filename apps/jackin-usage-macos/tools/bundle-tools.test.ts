@@ -160,7 +160,8 @@ afterEach(() => {
 
 describe("metadata, schema, and Info.plist generation", () => {
   test("readExportSchema parses EXPORT_SCHEMA from repo and rejects missing or malformed sources", () => {
-    expect(readExportSchema(repoRootPath())).toBe(3);
+    const wireSource = readFileSync(join(repoRootPath(), "apps", "jackin-usage-macos", "Sources", "JackinUsage", "Jackin", "JackinWire.swift"), "utf8");
+    expect(readExportSchema(repoRootPath())).toBe(Number(wireSource.match(/static let supportedSchema: UInt32 = (\d+)/)?.[1]));
 
     const missingRoot = createTempDir("jackin-missing-schema-");
     expect(() => readExportSchema(missingRoot)).toThrow();
@@ -450,7 +451,7 @@ describe("verifyBundle and bundle CLI", () => {
     copyAppBundle(baseApp, schemaApp);
     runCommand(["/usr/bin/plutil", "-replace", "JackinUsageSchema", "-integer", "99", join(schemaApp, "Contents", "Info.plist")]);
     signAppBundle(schemaApp, "-");
-    expect(verifyBundle(schemaApp, repoRootPath()).failures).toContain("Info.plist JackinUsageSchema expected 3, got 99");
+    expect(verifyBundle(schemaApp, repoRootPath()).failures).toContain(`Info.plist JackinUsageSchema expected ${readExportSchema(repoRootPath())}, got 99`);
 
     const plistBadApp = join(dir, "PlistBad.app");
     copyAppBundle(baseApp, plistBadApp);
@@ -561,7 +562,7 @@ describe("verifyBundle and bundle CLI", () => {
       schemaApp,
     ]);
     expect(cliFail.exitCode).toBe(1);
-    expect(cliFail.stderr).toContain("Info.plist JackinUsageSchema expected 3, got 99");
+    expect(cliFail.stderr).toContain(`Info.plist JackinUsageSchema expected ${readExportSchema(repoRootPath())}, got 99`);
   },
     SUBPROCESS_TEST_TIMEOUT_MS,
   );

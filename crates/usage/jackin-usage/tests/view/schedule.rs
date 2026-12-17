@@ -5,9 +5,8 @@ use jackin_core::Timestamp;
 use jackin_usage::accounts::{FailureKind, UsageProvider};
 use jackin_usage::view::{
     AccountQuota, AccountSpendPlan, Ctx, Currency, Meter, MeterTree, Note, ProviderGroup,
-    ResetCredit, ResetStatus, Role, ScheduleActionKind, SchedulePhase, SpendRoute, Unit,
-    UrgencyTier, UsageView, UsedFraction, render, spend_plan, spend_plan_lines,
-    spend_priority_rows,
+    ResetCredit, ResetStatus, Role, ScheduleActionKind, SchedulePhase, SpendRoute, Unit, UsageView,
+    UsedFraction, render, spend_plan, spend_plan_lines, spend_priority_rows,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use uuid::Uuid;
@@ -235,57 +234,27 @@ fn spend_plan_builds_owner_time_ordered_schedules_and_excludes_non_expiring() {
                     .strip_prefix("no email · ")
                     .unwrap_or(&plan.account),
                 plan.route,
-                plan.urgency,
             )
         })
         .collect();
     assert_eq!(
         ordered,
         [
-            (
-                1,
-                "alexey@",
-                SpendRoute::RunningClient,
-                UrgencyTier::UrgentNow
-            ),
-            (
-                2,
-                "alexey3",
-                SpendRoute::RunningClient,
-                UrgencyTier::UrgentNow
-            ),
-            (
-                3,
-                "alexey2",
-                SpendRoute::RunningClient,
-                UrgencyTier::UrgentNow
-            ),
-            (3, "alexey3", SpendRoute::ApiKey, UrgencyTier::OtherClient),
-            (
-                4,
-                "no email",
-                SpendRoute::RunningClient,
-                UrgencyTier::UrgentNow
-            ),
-            (5, "ali-org", SpendRoute::ApiKey, UrgencyTier::OtherClient),
-            (
-                5,
-                "alexey-org",
-                SpendRoute::ApiKey,
-                UrgencyTier::OtherClient
-            ),
-            (6, "buffer", SpendRoute::RunningClient, UrgencyTier::Low),
-            (
-                7,
-                "codex",
-                SpendRoute::RunningClient,
-                UrgencyTier::ActiveSoon
-            ),
+            (1, "alexey@", SpendRoute::RunningClient),
+            (1, "alexey3", SpendRoute::RunningClient),
+            (1, "alexey3", SpendRoute::ApiKey),
+            (1, "alexey2", SpendRoute::RunningClient),
+            (2, "no email", SpendRoute::RunningClient),
+            (3, "ali-org", SpendRoute::ApiKey),
+            (3, "alexey-org", SpendRoute::ApiKey),
+            (4, "codex", SpendRoute::RunningClient),
+            (5, "buffer", SpendRoute::RunningClient),
         ]
     );
     assert!(plans.iter().all(|plan| plan.account != "credits-only"));
     assert_eq!(plans[1].account_id, Uuid::from_u128(2));
-    assert_eq!(plans[3].account_id, Uuid::from_u128(2));
+    assert_eq!(plans[2].account_id, Uuid::from_u128(2));
+    assert_eq!(plans[3].account_id, Uuid::from_u128(3));
     assert_fleet_phases(&plans);
 }
 
@@ -346,7 +315,7 @@ fn assert_fleet_phases(plans: &[AccountSpendPlan]) {
 
 fn assert_fleet_later_phases(plans: &[AccountSpendPlan]) {
     assert_eq!(
-        plans[8].current_action,
+        plans[7].current_action,
         "Wait until Fri 08:30 for weekly reset, then burn at ~1.0%/h & redeem reset #1 before Tue 08:30"
     );
     let expected_p4 = [
@@ -383,18 +352,18 @@ fn assert_fleet_later_phases(plans: &[AccountSpendPlan]) {
             "Burn fresh weekly window",
         ),
     ];
-    assert_eq!(plans[8].phases.len(), expected_p4.len());
-    for (got, want) in plans[8].phases.iter().zip(&expected_p4) {
+    assert_eq!(plans[7].phases.len(), expected_p4.len());
+    for (got, want) in plans[7].phases.iter().zip(&expected_p4) {
         assert_phase(got, want);
     }
 
     assert_eq!(
-        plans[7].current_action,
+        plans[8].current_action,
         "Hold reset #1 until cap; redeem before 20 Dec"
     );
-    assert_eq!(plans[7].phases.len(), 1);
+    assert_eq!(plans[8].phases.len(), 1);
     assert_phase(
-        &plans[7].phases[0],
+        &plans[8].phases[0],
         &phase(
             ScheduleActionKind::RedeemReset,
             SCHEDULE_NOW,
@@ -406,12 +375,12 @@ fn assert_fleet_later_phases(plans: &[AccountSpendPlan]) {
     );
 
     assert_eq!(
-        plans[3].current_action,
+        plans[2].current_action,
         "Route API key traffic to spend 50 USD · Prepaid before Today 20:30"
     );
-    assert_eq!(plans[3].phases.len(), 1);
+    assert_eq!(plans[2].phases.len(), 1);
     assert_phase(
-        &plans[3].phases[0],
+        &plans[2].phases[0],
         &phase(
             ScheduleActionKind::SpendBalance,
             SCHEDULE_NOW,
@@ -739,7 +708,6 @@ fn assert_multistep_stale_and_empty(plans: &[AccountSpendPlan]) -> super::Result
 
     let p_gcp = find_plan(plans, "gcp-trial")?;
     assert_eq!(p_gcp.route, SpendRoute::Browser);
-    assert_eq!(p_gcp.urgency, UrgencyTier::OtherClient);
     assert_eq!(
         p_gcp.current_action,
         "Route browser usage to spend 300 USD · Trial before Mon 08:30"
@@ -779,6 +747,37 @@ fn assert_multistep_stale_and_empty(plans: &[AccountSpendPlan]) -> super::Result
     assert!(spend_plan(&exhausted).is_empty());
     assert!(spend_plan_lines(&exhausted, &Ctx::new(80)).is_empty());
     Ok(())
+}
+
+#[test]
+fn spend_plan_matches_the_spend_first_table_in_order_and_start() {
+    let view = fleet_view();
+    let plans = spend_plan(&view);
+    let rows = spend_priority_rows(&view);
+    assert_eq!(plans.len(), rows.len());
+    for (plan, row) in plans.iter().zip(&rows) {
+        assert_eq!(plan.rank, row.rank);
+        assert_eq!(plan.account_id, row.account_id);
+        assert_eq!(plan.route, row.route);
+        assert_eq!(plan.start, row.start);
+        assert_eq!(plan.start_by, row.start_by);
+        assert_eq!(plan.available_at, row.available_at);
+    }
+
+    let text = render::plain(&spend_plan_lines(&view, &Ctx::new(160)));
+    let headers: Vec<&str> = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with('#'))
+        .collect();
+    assert_eq!(headers.len(), rows.len());
+    for (header, plan) in headers.iter().zip(&plans) {
+        assert!(
+            header.trim_start().starts_with(&format!("#{} ", plan.rank)),
+            "{header}"
+        );
+    }
+    assert!(!text.contains("Running clients"));
+    assert!(!text.contains("Other clients"));
 }
 
 #[test]
@@ -856,7 +855,7 @@ fn spend_plan_lines_formats_sections_and_respects_column_widths() {
 
     let running_text = render::plain(&spend_plan_lines(&running_only, &Ctx::new(100)));
     assert!(running_text.contains("Spend when"));
-    assert!(running_text.contains("Running clients (1)"));
+    assert!(!running_text.contains("Running clients"));
     assert!(!running_text.contains("Other clients"));
     assert!(!running_text.contains("[API key]"));
     assert!(!running_text.contains("[Browser]"));
@@ -864,13 +863,13 @@ fn spend_plan_lines_formats_sections_and_respects_column_widths() {
     let other_text = render::plain(&spend_plan_lines(&other_only, &Ctx::new(100)));
     assert!(other_text.contains("Spend when"));
     assert!(!other_text.contains("Running clients"));
-    assert!(other_text.contains("Other clients (2)"));
+    assert!(!other_text.contains("Other clients"));
     assert!(other_text.contains("[API key]"));
     assert!(other_text.contains("[Browser]"));
 
     let both_text = render::plain(&spend_plan_lines(&both, &Ctx::new(120)));
-    assert!(both_text.contains("Running clients (1)"));
-    assert!(both_text.contains("Other clients (2)"));
+    assert!(!both_text.contains("Running clients"));
+    assert!(!both_text.contains("Other clients"));
     assert!(both_text.contains("Now: "));
     assert!(both_text.contains("1. "));
     assert!(both_text.contains("2. "));
@@ -878,6 +877,10 @@ fn spend_plan_lines_formats_sections_and_respects_column_widths() {
         .lines()
         .filter(|line| line.trim_start().starts_with('#'))
     {
+        assert!(
+            header.contains("· now") || header.contains("· by ") || header.contains("· from "),
+            "start missing from {header}"
+        );
         if header.contains("Claude") {
             assert!(!header.contains("[API key]") && !header.contains("[Browser]"));
         } else if header.contains("OpenAI API") {
@@ -981,7 +984,6 @@ fn spend_plan_orders_mixed_capped_and_active_pools_chronologically() -> super::R
         .collect();
     assert_eq!(ag_plans.len(), 2);
     let p_ag = ag_plans[0];
-    assert_eq!(p_ag.urgency, UrgencyTier::UrgentNow);
     assert!(
         p_ag.current_action.starts_with("Burn claude weekly"),
         "{}",
@@ -1005,7 +1007,12 @@ fn spend_plan_orders_mixed_capped_and_active_pools_chronologically() -> super::R
         .iter()
         .map(|phase| phase.starts_at)
         .collect();
-    assert_eq!(ag_wait_starts, [SCHEDULE_NOW, sat(DAY), sat(DAY), sat(DAY)]);
+    assert_eq!(ag_wait_starts, [SCHEDULE_NOW, sat(DAY), sat(DAY)]);
+    assert_eq!(p_ag_wait.phases[1].kind, ScheduleActionKind::RedeemReset);
+    assert_eq!(
+        p_ag_wait.phases[1].summary,
+        "Hold reset #1 until cap; redeem before 20 Dec"
+    );
     assert_eq!(p_ag_wait.phases[0].kind, ScheduleActionKind::Wait);
     assert_eq!(p_ag_wait.phases[0].starts_at, SCHEDULE_NOW);
     assert_eq!(p_ag_wait.phases[0].ends_at, Some(sat(DAY)));
@@ -1207,7 +1214,7 @@ fn spend_plan_defers_capped_pool_buffer_resets_until_unlock() -> super::Result<(
 }
 
 #[test]
-fn spend_plan_breaks_equal_wait_deadline_ties_by_urgency() -> super::Result<()> {
+fn spend_plan_breaks_equal_wait_deadline_ties_by_step_deadline() -> super::Result<()> {
     let ag_capped_trees = || {
         vec![
             MeterTree {
@@ -1261,10 +1268,8 @@ fn spend_plan_breaks_equal_wait_deadline_ties_by_urgency() -> super::Result<()> 
                 .strip_prefix("no email · ")
                 .unwrap_or(&plan.account)
                 == "ag-gemini-urgent"
-                && plan.urgency == UrgencyTier::ActiveSoon
         })
-        .ok_or("missing ag-gemini-urgent ActiveSoon plan")?;
-    assert_eq!(p_gemini.urgency, UrgencyTier::ActiveSoon);
+        .ok_or("missing ag-gemini-urgent plan")?;
     assert!(
         p_gemini.current_action.contains("for weekly reset"),
         "{}",
@@ -1287,7 +1292,6 @@ fn spend_plan_breaks_equal_wait_deadline_ties_by_urgency() -> super::Result<()> 
     );
 
     let p_claude = find_plan(&plans, "ag-claude-urgent")?;
-    assert_eq!(p_claude.urgency, UrgencyTier::ActiveSoon);
     assert!(
         p_claude.current_action.contains("for claude weekly reset"),
         "{}",

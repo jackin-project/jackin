@@ -275,8 +275,10 @@ pub(crate) struct Spend {
     pub(crate) account_id: Uuid,
     #[cfg_attr(test, schemars(with = "crate::model::SpendRoute"))]
     pub(crate) route: String,
-    #[cfg_attr(test, schemars(with = "crate::model::UrgencyTier"))]
-    pub(crate) urgency: String,
+    #[cfg_attr(test, schemars(with = "crate::model::StartState"))]
+    pub(crate) start: String,
+    pub(crate) start_by: i64,
+    pub(crate) available_at: i64,
     #[cfg_attr(test, schemars(with = "crate::model::SpendKind"))]
     pub(crate) kind: String,
     pub(crate) provider: String,
@@ -287,7 +289,6 @@ pub(crate) struct Spend {
     pub(crate) run: String,
     pub(crate) recommendation: String,
     pub(crate) required_pct_per_hour: Option<f64>,
-    pub(crate) pace_ratio: Option<f64>,
     #[serde(default)]
     pub(crate) steps: Vec<Step>,
 }

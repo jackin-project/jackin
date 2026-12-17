@@ -143,7 +143,8 @@ enum JackinMapper {
                 deadlineAt: Date(timeIntervalSince1970: row.deadlineAt),
                 run: row.run,
                 recommendation: row.recommendation,
-                steps: steps
+                steps: steps,
+                start: Self.mapSpendStart(row)
             )
         }
 
@@ -705,6 +706,15 @@ enum JackinMapper {
             return .skipped(mapSkipReason(outcome.reason), retryAt: retryAt)
         default:
             return .ok
+        }
+    }
+
+    private static func mapSpendStart(_ row: WireSpendPriority) -> SpendStart {
+        switch row.start {
+        case "now": .now
+        case "by": .by(Date(timeIntervalSince1970: row.startBy))
+        case "from": .from(Date(timeIntervalSince1970: row.availableAt))
+        default: .unknown
         }
     }
 

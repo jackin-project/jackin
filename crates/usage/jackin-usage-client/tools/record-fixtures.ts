@@ -11,7 +11,7 @@ type JsonObject = { [key: string]: Json };
 
 const FIXTURES = fileURLToPath(new URL("../tests/fixtures/", import.meta.url));
 const WIRE_SCHEMA = new URL("./wire-schema.json", import.meta.url);
-const SCHEMA = 3;
+const SCHEMA = 4;
 const ACCEPTED_EXIT_CODES: readonly number[] = [0, 4];
 const STAGING = ".recording-";
 
@@ -37,7 +37,7 @@ Numbers: a number survives only under a key that tools/wire-schema.json declares
 this tool's own extra numeric fields: oldest_reset_at and period_start, and in evolved.json
 nested and shiny_new_field), inside the domain of that key and within the digit cap of that
 domain. The caps follow what jackin emits (crates/usage/jackin-usage/src/export.rs):
-  required_pct_per_hour, pace_ratio   round2 there: at most 2 decimals, below 10^6
+  required_pct_per_hour               round2 there: at most 2 decimals, below 10^6
                                       (8 significant digits)
   timestamps                          integers from 2020-01-01 to 2100-01-01 (10 digits)
   rank, parallel_count, account_count, summary counts, the remaining of a reset grant,
@@ -126,7 +126,7 @@ const FUTURE = {
   recovery: "pray",
   skipReason: "solar_eclipse",
   route: "relay",
-  urgency: "paused",
+  start: "paused",
   spendKind: "teleport",
   stepKind: "wormhole",
   readingKind: "telemetry",
@@ -262,6 +262,8 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   starts_at: "timestamp",
   resets_at: "timestamp",
   deadline_at: "timestamp",
+  start_by: "timestamp",
+  available_at: "timestamp",
   remaining_percent: "percent",
   base_remaining_percent: "percent",
   utilization: "percent",
@@ -285,7 +287,6 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   exponent: "exponent",
   usd: "amount",
   required_pct_per_hour: "round2",
-  pace_ratio: "round2",
 };
 
 type ExtraKind = "text" | "bool" | DomainName;
@@ -307,7 +308,7 @@ const FILE_RULES: Readonly<Record<string, FileRules>> = {
       recovery: [FUTURE.recovery],
       reason: [FUTURE.skipReason],
       route: [FUTURE.route],
-      urgency: [FUTURE.urgency],
+      start: [FUTURE.start],
       status: [FUTURE.readingStatus, FUTURE.catalogStatus],
       message: [DERIVED_TEXT.unknownKind],
       new_measure: [DERIVED_TEXT.later],
@@ -1538,7 +1539,7 @@ function deriveEvolved(source: Json): Json {
   const row = rows[0];
   if (row !== undefined) {
     row.route = FUTURE.route;
-    row.urgency = FUTURE.urgency;
+    row.start = FUTURE.start;
     row.kind = FUTURE.spendKind;
     const steps = list(row.steps).filter(isObject);
     if (steps[0] !== undefined) steps[0].kind = FUTURE.stepKind;

@@ -7,11 +7,12 @@ use uuid::Uuid;
 
 use super::model::UsageView;
 use super::priority::{
-    Candidate, DAY, SpendKind, SpendRoute, Step, StepPace, UrgencyTier, candidate_metrics,
-    deadline_date, round2, seconds_left, spend_priority_candidates,
+    Candidate, DAY, SpendKind, SpendRoute, Step, StepPace, deadline_date, required_rate, round2,
+    seconds_left, spend_priority_candidates, start_text,
 };
 use super::render::{self, Ctx, Line, Span, Tone};
 use super::text::{self, Part};
+use super::timing::StartState;
 
 const MAX_EXPANDED_RESETS_PER_ACCOUNT: usize = 64;
 
@@ -41,7 +42,9 @@ pub struct AccountSpendPlan {
     pub provider: String,
     pub account: String,
     pub route: SpendRoute,
-    pub urgency: UrgencyTier,
+    pub start: StartState,
+    pub start_by: Timestamp,
+    pub available_at: Timestamp,
     pub current_action: String,
     pub phases: Vec<SchedulePhase>,
 }
@@ -59,35 +62,10 @@ pub fn spend_plan_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         return Vec::new();
     }
     let columns = ctx.columns();
-    let (running, other): (Vec<_>, Vec<_>) = plans
-        .into_iter()
-        .partition(|plan| plan.route == SpendRoute::RunningClient);
     let mut lines = vec![Line::of(vec![Span::strong("Spend when")])];
-    if !running.is_empty() {
+    for plan in &plans {
         lines.push(Line::blank());
-        lines.push(Line::of(vec![Span::strong(format!(
-            "Running clients ({})",
-            running.len()
-        ))]));
-        for (index, plan) in running.iter().enumerate() {
-            if index > 0 {
-                lines.push(Line::blank());
-            }
-            lines.extend(plan_lines(plan, columns));
-        }
-    }
-    if !other.is_empty() {
-        lines.push(Line::blank());
-        lines.push(Line::of(vec![Span::strong(format!(
-            "Other clients ({})",
-            other.len()
-        ))]));
-        for (index, plan) in other.iter().enumerate() {
-            if index > 0 {
-                lines.push(Line::blank());
-            }
-            lines.extend(plan_lines(plan, columns));
-        }
+        lines.extend(plan_lines(view, plan, columns));
     }
     lines
 }
@@ -99,8 +77,8 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
     let mut phases = Vec::new();
     let mut sort_ends = Vec::new();
     let mut reset_budget = MAX_EXPANDED_RESETS_PER_ACCOUNT;
-    let mut best_active: Option<((UrgencyTier, Timestamp, i64), String)> = None;
-    let mut wait_fallback: Option<((bool, i64, UrgencyTier), String)> = None;
+    let mut best_active: Option<((Timestamp, Timestamp, i64), String)> = None;
+    let mut wait_fallback: Option<((bool, i64, Timestamp), String)> = None;
 
     for index in 0..steps.len() {
         if consumed[index] {
@@ -136,7 +114,7 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
             }
         }
         sort_ends.extend(unit_ends);
-        let unit_urgency = candidate_metrics(view, step, route).0;
+        let unit_deadline = step.deadline_at;
         let first_active = (unit_start..phases.len())
             .filter(|&i| {
                 phases[i].starts_at <= view.now
@@ -145,7 +123,7 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
             .min_by_key(|&i| (phases[i].starts_at, sort_ends[i]));
         if let Some(active_idx) = first_active {
             let key = (
-                unit_urgency,
+                unit_deadline,
                 phases[active_idx].starts_at,
                 sort_ends[active_idx],
             );
@@ -169,7 +147,7 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
                 })
                 .min()
                 .unwrap_or(i64::MAX);
-            let wait_key = (!has_wait, wait_ends_at, unit_urgency);
+            let wait_key = (!has_wait, wait_ends_at, unit_deadline);
             if wait_fallback
                 .as_ref()
                 .is_none_or(|(best_key, _)| wait_key < *best_key)
@@ -209,7 +187,9 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
         provider: candidate.row.provider.clone(),
         account: candidate.row.account.clone(),
         route,
-        urgency: candidate.row.urgency,
+        start: candidate.row.start,
+        start_by: candidate.row.start_by,
+        available_at: candidate.row.available_at,
         current_action,
         phases,
     }
@@ -699,7 +679,7 @@ fn emit_active_quota(
         });
     }
 
-    let req = candidate_metrics(view, step, route).1;
+    let req = required_rate(view.now, &step.pace).filter(|_| route == SpendRoute::RunningClient);
     let rate_text = format_rate(req);
 
     if collision.is_some() {
@@ -769,8 +749,8 @@ fn emit_active_colliding(
     let reset_tag = reset_label(Some(first.1));
 
     let cap_rate = if let Some(&(first_deadline, first_num)) = pre_resets.first() {
-        let initial_pct = if let StepPace::ActiveQuota { used, .. } = step.pace {
-            (1.0 - used) * 100.0
+        let initial_pct = if let StepPace::ActiveQuota { left, .. } = step.pace {
+            left * 100.0
         } else {
             100.0
         };
@@ -1045,10 +1025,12 @@ fn route_suffix(route: SpendRoute) -> &'static str {
     }
 }
 
-fn plan_lines(plan: &AccountSpendPlan, columns: usize) -> Vec<Line> {
+fn plan_lines(view: &UsageView, plan: &AccountSpendPlan, columns: usize) -> Vec<Line> {
     let rank = format!("  #{}  ", plan.rank);
     let suffix = route_suffix(plan.route);
-    let fixed = text::width(&rank) + text::width(suffix);
+    let (start, start_tone) = start_text(view, plan.start, plan.start_by, plan.available_at);
+    let start_suffix = format!("  · {start}");
+    let fixed = text::width(&rank) + text::width(suffix) + text::width(&start_suffix);
     let identity = format!("{} · {}", plan.provider, plan.account);
     let identity = if fixed + text::width(&identity) <= columns {
         identity
@@ -1070,14 +1052,11 @@ fn plan_lines(plan: &AccountSpendPlan, columns: usize) -> Vec<Line> {
     if !suffix.is_empty() {
         head.push(Span::dim(suffix));
     }
+    head.push(Span::dim("  · "));
+    head.push(Span::new(start, start_tone));
     let mut lines = vec![Line::of(render::truncate_spans(head, columns))];
-    let now_tone = match plan.urgency {
-        UrgencyTier::UrgentNow => Tone::Crit,
-        UrgencyTier::ActiveSoon => Tone::Warn,
-        UrgencyTier::Low | UrgencyTier::OtherClient => Tone::Strong,
-    };
     lines.extend(text::wrap(
-        vec![Span::plain("      "), Span::new("Now: ", now_tone)],
+        vec![Span::plain("      "), Span::strong("Now: ")],
         11,
         &[Part::new(&plan.current_action, Tone::Plain)],
         columns,

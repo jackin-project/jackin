@@ -3,6 +3,22 @@
 
 import Foundation
 
+enum SpendStart: Equatable, Sendable {
+    case now
+    case by(Date)
+    case from(Date)
+    case unknown
+
+    func label(now: Date) -> String? {
+        switch self {
+        case .now: String(localized: "now")
+        case .by(let date): String(localized: "by \(Formatters.compactClock(date, now: now))")
+        case .from(let date): String(localized: "from \(Formatters.compactClock(date, now: now))")
+        case .unknown: nil
+        }
+    }
+}
+
 struct SpendFirstRow: Identifiable, Equatable, Sendable {
     struct Step: Equatable, Sendable {
         let spendable: String
@@ -22,6 +38,7 @@ struct SpendFirstRow: Identifiable, Equatable, Sendable {
     let run: String
     let recommendation: String
     var steps: [Step] = []
+    var start: SpendStart = .now
 
     var window: SpendWindow { SpendWindow(account: account, deadlineAt: deadlineAt) }
     var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))#\(stablePoolKey)" }
@@ -101,7 +118,8 @@ extension SpendFirstRow {
                     spendable: scrubber.scrub($0.spendable), deadline: scrubber.scrub($0.deadline), deadlineAt: $0.deadlineAt,
                     recommendation: scrubber.scrub($0.recommendation)
                 )
-            }
+            },
+            start: start
         )
     }
 }

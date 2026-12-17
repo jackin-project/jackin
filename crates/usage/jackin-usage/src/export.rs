@@ -11,14 +11,14 @@ use crate::state::{
 use crate::view::priority::round2;
 use crate::view::{
     AccountSpendPlan, ScheduleActionKind, SchedulePhase, SpendKind, SpendPriorityRow,
-    SpendPriorityStep, SpendRoute, UrgencyTier,
+    SpendPriorityStep, SpendRoute, StartState,
 };
 use jackin_usage_provider_core::Decimal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-pub const EXPORT_SCHEMA: u32 = 3;
+pub const EXPORT_SCHEMA: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UsageExportReport {
@@ -62,7 +62,9 @@ pub struct SpendPriorityExport {
     pub parallel_count: usize,
     pub account_id: Uuid,
     pub route: SpendRoute,
-    pub urgency: UrgencyTier,
+    pub start: StartState,
+    pub start_by: i64,
+    pub available_at: i64,
     pub kind: SpendKind,
     pub provider: String,
     pub account: String,
@@ -73,8 +75,6 @@ pub struct SpendPriorityExport {
     pub recommendation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_pct_per_hour: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pace_ratio: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<SpendPriorityStepExport>,
 }
@@ -94,7 +94,9 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             parallel_count: row.parallel_count,
             account_id: row.account_id,
             route: row.route,
-            urgency: row.urgency,
+            start: row.start,
+            start_by: row.start_by.0,
+            available_at: row.available_at.0,
             kind: row.kind,
             provider: row.provider,
             account: row.account,
@@ -104,7 +106,6 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             run: row.run,
             recommendation: row.recommendation,
             required_pct_per_hour: row.required_pct_per_hour.map(round2),
-            pace_ratio: row.pace_ratio.map(round2),
             steps,
         }
     }
@@ -143,7 +144,9 @@ pub struct SpendPlanExport {
     pub provider: String,
     pub account: String,
     pub route: SpendRoute,
-    pub urgency: UrgencyTier,
+    pub start: StartState,
+    pub start_by: i64,
+    pub available_at: i64,
     pub current_action: String,
     pub phases: Vec<SchedulePhaseExport>,
 }
@@ -156,7 +159,9 @@ impl From<AccountSpendPlan> for SpendPlanExport {
             provider: plan.provider,
             account: plan.account,
             route: plan.route,
-            urgency: plan.urgency,
+            start: plan.start,
+            start_by: plan.start_by.0,
+            available_at: plan.available_at.0,
             current_action: plan.current_action,
             phases: plan
                 .phases

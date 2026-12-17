@@ -108,7 +108,7 @@ final class QAScenariosTests: XCTestCase {
         XCTAssertEqual(JackinMapper.providerKind("unrecognized-provider"), .other)
         let noSpendJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "providers": [
             { "id": "unrecognized-provider", "name": "Unrecognized AI", "status": "connected", "account_count": 1 }
@@ -244,7 +244,7 @@ final class QAScenariosTests: XCTestCase {
 
         let failedNullUsageJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "providers": [
             { "id": "claude", "name": "Claude", "status": "connected", "account_count": 1 }
@@ -306,24 +306,24 @@ final class QAScenariosTests: XCTestCase {
             XCTAssertTrue(failure.message.contains("Update jackin"), failure.message)
         }
 
-        let schema4 = try loadScenario("schema-4")
-        let schema4Overview = JackinProcessResult(
-            status: schema4.exitCode,
-            stdout: try XCTUnwrap(schema4.overviewData),
-            stderr: Data(schema4.stderr.utf8)
+        let schema5 = try loadScenario("schema-5")
+        let schema5Overview = JackinProcessResult(
+            status: schema5.exitCode,
+            stdout: try XCTUnwrap(schema5.overviewData),
+            stderr: Data(schema5.stderr.utf8)
         )
-        guard case .failure(let snap4Failure) = ProcessUsageSource.decodeOverviewResult(schema4Overview) else {
-            return XCTFail("Expected schema-4 overview rejection")
+        guard case .failure(let snap5Failure) = ProcessUsageSource.decodeOverviewResult(schema5Overview) else {
+            return XCTFail("Expected schema-5 overview rejection")
         }
-        XCTAssertTrue(snap4Failure.message.contains("Update Jackin Usage"), snap4Failure.message)
-        let schema4Details = JackinProcessResult(
-            status: schema4.exitCode,
-            stdout: try XCTUnwrap(schema4.detailsData),
-            stderr: Data(schema4.stderr.utf8)
+        XCTAssertTrue(snap5Failure.message.contains("Update Jackin Usage"), snap5Failure.message)
+        let schema5Details = JackinProcessResult(
+            status: schema5.exitCode,
+            stdout: try XCTUnwrap(schema5.detailsData),
+            stderr: Data(schema5.stderr.utf8)
         )
         do {
-            _ = try ProcessUsageSource.decodeDetailsResult(schema4Details, for: probeAccount.id)
-            XCTFail("Expected schema-4 details rejection")
+            _ = try ProcessUsageSource.decodeDetailsResult(schema5Details, for: probeAccount.id)
+            XCTFail("Expected schema-5 details rejection")
         } catch let failure as JackinConnectionFailure {
             XCTAssertTrue(failure.message.contains("Update Jackin Usage"), failure.message)
         }
