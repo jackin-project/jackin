@@ -3019,7 +3019,7 @@ fn spend_priority_ignores_passive_buffer_resets_and_preserves_quota_pace() {
     assert_close(booster.required_pct_per_hour, 80.0 / 120.0);
 
     let capped = by_name("cg_capped_two_resets");
-    assert_close(capped.required_pct_per_hour, 100.0 / 3.0);
+    assert_close(capped.required_pct_per_hour, 200.0 / 4.0);
 }
 
 #[test]

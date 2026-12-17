@@ -39,7 +39,7 @@ impl Work {
 
     pub(super) fn fraction(left: f64, full: i64, due: Timestamp) -> Self {
         Self {
-            secs: (left.max(0.0) * full as f64).round() as i64,
+            secs: ((left.max(0.0) * full as f64).round() as i64).min(MAX_WORK),
             due,
         }
     }

@@ -7,8 +7,7 @@ use uuid::Uuid;
 
 use super::model::UsageView;
 use super::priority::{
-    Candidate, SpendKind, SpendRoute, Step, clock_at, required_rate, spend_priority_candidates,
-    start_text,
+    Candidate, SpendKind, SpendRoute, Step, clock_at, spend_priority_candidates, start_text,
 };
 use super::render::{self, Ctx, Line, Span, Tone};
 use super::text::{self, Part};
@@ -75,9 +74,7 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
         .map(|step| phase(view, row.route, step))
         .collect();
     let lead = candidate
-        .steps
-        .iter()
-        .position(Step::carries_work)
+        .lead_step()
         .and_then(|index| phases.get(index))
         .or_else(|| phases.first());
     let first = lead.map_or("", |phase| phase.summary.as_str());
@@ -123,10 +120,13 @@ fn phase(view: &UsageView, route: SpendRoute, step: &Step) -> SchedulePhase {
         kind,
         starts_at,
         ends_at: Some(ends_at),
-        target_pct_per_hour: (route == SpendRoute::RunningClient
-            && kind == ScheduleActionKind::Burn)
-            .then(|| required_rate(view.now, &step.pace))
-            .flatten(),
+        target_pct_per_hour: if route == SpendRoute::RunningClient
+            && kind == ScheduleActionKind::Burn
+        {
+            step.required_rate()
+        } else {
+            None
+        },
         reset_number,
         summary: summary.to_owned(),
     }

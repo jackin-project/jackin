@@ -667,3 +667,280 @@ fn a_burn_again_after_rollover_starts_at_the_rollover_not_now() {
     assert_eq!(again.starts_at, sat(5 * DAY), "{plan:#?}");
     assert_eq!(again.ends_at, Some(sat(12 * DAY)), "{plan:#?}");
 }
+
+fn burn_phase_rate(plan: &jackin_usage::view::AccountSpendPlan) -> Option<f64> {
+    plan.phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::Burn)
+        .and_then(|phase| phase.target_pct_per_hour)
+}
+
+fn two_weekly_credits(first: i64, second: i64) -> UsageView {
+    s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "chained",
+            vec![
+                s_reset("weekly", sat(first), 0),
+                s_reset("weekly", sat(second), 1),
+            ],
+            vec![s_meter("Weekly", Role::Overall, 0.0, sat(5 * DAY))],
+        )],
+    )])
+}
+
+#[test]
+fn the_target_rate_counts_the_burn_between_two_claims() {
+    let together = two_weekly_credits(2 * DAY, 2 * DAY);
+    let plan = &spend_plan(&together)[0];
+    let row = &spend_priority_rows(&together)[0];
+    assert!((burn_phase_rate(plan).expect("rate") - 200.0 / 48.0).abs() < 0.01);
+    assert!((row.required_pct_per_hour.expect("rate") - 200.0 / 48.0).abs() < 0.01);
+
+    let staggered = two_weekly_credits(DAY, DAY + 6 * HOUR);
+    let plan = &spend_plan(&staggered)[0];
+    let row = &spend_priority_rows(&staggered)[0];
+    assert!((burn_phase_rate(plan).expect("rate") - 200.0 / 30.0).abs() < 0.01);
+    assert!((row.required_pct_per_hour.expect("rate") - 200.0 / 30.0).abs() < 0.01);
+
+    let early_first = two_weekly_credits(12 * HOUR, 2 * DAY);
+    let plan = &spend_plan(&early_first)[0];
+    assert!((burn_phase_rate(plan).expect("rate") - 100.0 / 12.0).abs() < 0.01);
+}
+
+#[test]
+fn a_reset_behind_an_exhausted_overall_window_adds_no_burn_time() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            vec![s_reset("gemini", sat(3 * DAY), 0)],
+            monthly_overall(0.9, sat(20 * DAY)),
+            gemini_pool(0.0, sat(5 * DAY), 7),
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    let burn_only = sat(5 * DAY - DAY / 10);
+    assert_eq!(plan.start_by, burn_only, "{plan:#?}");
+    assert_eq!(row.start_by, burn_only, "{row:#?}");
+    let reset = plan
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .expect("reset phase");
+    assert!(reset.summary.starts_with("Spare reset;"), "{plan:#?}");
+    assert!(
+        !plan
+            .phases
+            .iter()
+            .any(|phase| phase.summary.contains("then burn again")),
+        "{plan:#?}"
+    );
+}
+
+#[test]
+fn a_reset_behind_a_part_used_overall_window_adds_only_the_burn_it_can_use() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            vec![s_reset("gemini", sat(3 * DAY), 0)],
+            monthly_overall(0.0, sat(20 * DAY)),
+            gemini_pool(0.5, sat(5 * DAY), 7),
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    assert_eq!(plan.start_by, sat(2 * DAY), "{plan:#?}");
+    assert_eq!(row.start_by, sat(2 * DAY), "{row:#?}");
+    assert!(
+        plan.phases
+            .iter()
+            .any(|phase| phase.summary.starts_with("Claim by ")),
+        "{plan:#?}"
+    );
+}
+
+#[test]
+fn the_action_to_follow_is_one_that_can_start_before_the_latest_start() {
+    let kimi = s_account(
+        1,
+        "kimi",
+        vec![
+            s_reset("weekly", sat(5 * DAY), 0),
+            s_balance("booster", "Booster", 10.0, USD, Some(sat(36 * HOUR))),
+        ],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(DAY))],
+    );
+    let view = s_view(vec![s_group(UsageProvider::Kimi, vec![kimi])]);
+    let plan = &spend_plan(&view)[0];
+    assert_eq!(plan.start, StartState::By, "{plan:#?}");
+    assert_eq!(plan.start_by, sat(12 * HOUR), "{plan:#?}");
+    assert_eq!(plan.available_at, SCHEDULE_NOW, "{plan:#?}");
+    let balance = plan
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::SpendBalance)
+        .expect("balance phase");
+    assert!(
+        plan.current_action
+            .ends_with(&format!(": {}", balance.summary)),
+        "{}",
+        plan.current_action
+    );
+    assert!(
+        !plan.current_action.contains("Wait for reset"),
+        "{}",
+        plan.current_action
+    );
+}
+
+#[test]
+fn a_capped_window_targets_the_burn_between_its_claims_too() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "capped",
+            vec![
+                s_reset("weekly", sat(DAY), 0),
+                s_reset("weekly", sat(DAY + 12 * HOUR), 1),
+            ],
+            vec![s_meter("Weekly", Role::Overall, 1.0, sat(5 * DAY))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    assert!(
+        plan.phases
+            .iter()
+            .filter(|phase| phase.kind == ScheduleActionKind::Burn)
+            .all(|phase| phase
+                .target_pct_per_hour
+                .is_some_and(|rate| (rate - 200.0 / 36.0).abs() < 0.01)),
+        "{plan:#?}"
+    );
+    assert!((row.required_pct_per_hour.expect("rate") - 200.0 / 36.0).abs() < 0.01);
+}
+
+fn capped_gemini_behind(overall_used: f64) -> UsageView {
+    s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            vec![s_reset("gemini", sat(3 * DAY), 0)],
+            monthly_overall(overall_used, sat(20 * DAY)),
+            gemini_pool(1.0, sat(5 * DAY), 7),
+        )],
+    )])
+}
+
+fn every_text(
+    plan: &jackin_usage::view::AccountSpendPlan,
+    row: &jackin_usage::view::SpendPriorityRow,
+) -> Vec<String> {
+    plan.phases
+        .iter()
+        .map(|phase| phase.summary.clone())
+        .chain([plan.current_action.clone()])
+        .chain(row.steps.iter().map(|step| step.recommendation.clone()))
+        .collect()
+}
+
+#[test]
+fn a_capped_pool_behind_an_exhausted_overall_window_promises_no_burn() {
+    let view = capped_gemini_behind(1.0);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    let texts = every_text(plan, row);
+    assert!(
+        texts.iter().all(|text| !text.contains("then burn")),
+        "{texts:#?}"
+    );
+    assert!(
+        plan.phases
+            .iter()
+            .any(|phase| phase.summary.starts_with("Spare reset;")),
+        "{plan:#?}"
+    );
+    assert!(
+        plan.phases
+            .iter()
+            .all(|phase| phase.target_pct_per_hour.is_none()),
+        "{plan:#?}"
+    );
+    assert!(row.required_pct_per_hour.is_none(), "{row:#?}");
+}
+
+#[test]
+fn a_capped_pool_behind_a_part_used_overall_window_claims_only_the_burn_it_can_use() {
+    let view = capped_gemini_behind(0.9);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    let start_by = sat(3 * DAY - DAY / 10);
+    assert_eq!(plan.start_by, start_by, "{plan:#?}");
+    assert_eq!(row.start_by, start_by, "{row:#?}");
+    assert_eq!(
+        plan.phases[0].summary, "Claim, then burn gemini weekly (~2h)",
+        "{plan:#?}"
+    );
+    let texts = every_text(plan, row);
+    assert!(
+        texts.iter().all(|text| !text.contains("~24h")),
+        "{texts:#?}"
+    );
+    assert!(
+        !plan
+            .phases
+            .iter()
+            .any(|phase| phase.summary.contains("again after rollover")),
+        "{plan:#?}"
+    );
+    let plan_json = serde_json::to_value(SpendPlanExport::from(plan.clone())).expect("json");
+    let row_json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
+    assert_eq!(plan_json["start_by"], start_by.0);
+    assert_eq!(row_json["start_by"], start_by.0);
+}
+
+#[test]
+fn a_capped_pool_behind_an_untouched_overall_window_keeps_its_full_claim() {
+    let view = capped_gemini_behind(0.0);
+    let plan = &spend_plan(&view)[0];
+    assert_eq!(
+        plan.phases[0].summary, "Claim, then burn gemini weekly (~24h)",
+        "{plan:#?}"
+    );
+    assert_eq!(plan.start_by, sat(2 * DAY), "{plan:#?}");
+}
+
+#[test]
+fn a_capped_pool_that_rolls_over_behind_a_part_used_overall_window_burns_only_what_is_left() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            vec![s_reset("gemini", sat(4 * DAY), 0)],
+            monthly_overall(0.9, sat(20 * DAY)),
+            gemini_pool(1.0, sat(2 * DAY), 7),
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    let texts = every_text(plan, row);
+    assert_eq!(
+        plan.phases[0].summary, "Wait for reset, then burn gemini weekly (~2h)",
+        "{plan:#?}"
+    );
+    assert!(
+        texts.iter().all(|text| !text.contains("burn again")),
+        "{texts:#?}"
+    );
+    assert!(
+        plan.phases
+            .iter()
+            .any(|phase| phase.summary.starts_with("Spare reset;")),
+        "{plan:#?}"
+    );
+}
