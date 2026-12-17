@@ -95,7 +95,7 @@ struct SpendFirst: Equatable, Sendable {
     func imminent(within lead: TimeInterval, now: Date) -> [SpendFirstRow] {
         rows.filter {
             let remaining = $0.deadlineAt.timeIntervalSince(now)
-            return $0.rank == 1 && remaining > 0 && remaining <= lead
+            return remaining > 0 && remaining <= lead
         }
     }
 

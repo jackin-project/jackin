@@ -719,13 +719,11 @@ fn claim_pool_resets<'b>(
     (order, per_pool, unmatched)
 }
 
-fn lead_first(steps: &mut [Step], available_at: Timestamp) {
+fn lead_first(steps: &mut [Step], start: Timestamp) {
     let lead = steps
         .iter()
         .enumerate()
-        .filter(|(_, step)| {
-            step.carries_work() && step.available_at.is_none_or(|at| at <= available_at)
-        })
+        .filter(|(_, step)| step.carries_work() && step.available_at.is_none_or(|at| at <= start))
         .min_by_key(|(_, step)| step.work.iter().map(|work| work.due).min())
         .map(|(index, _)| index);
     if let Some(lead) = lead {
@@ -765,7 +763,15 @@ fn build_candidate(
         .map(|step| step.available_at.unwrap_or(view.now))
         .min()
         .unwrap_or(view.now);
-    lead_first(&mut steps, available_at);
+    let chain: Vec<Work> = steps
+        .iter()
+        .flat_map(|step| step.work.iter().copied())
+        .collect();
+    let timing = Timing::new(view.now, available_at, &chain).unwrap_or(Timing {
+        available_at: view.now,
+        start_by: steps.iter().map(|step| step.deadline_at).min()?,
+    });
+    lead_first(&mut steps, timing.key(view.now));
     finalize_steps(
         &mut steps,
         matches!(account.outcome, LastOutcome::Failed { .. }),
@@ -793,14 +799,6 @@ fn build_candidate(
     let earliest = steps
         .iter()
         .min_by_key(|step| (step.deadline_at, step.kind))?;
-    let chain: Vec<Work> = steps
-        .iter()
-        .flat_map(|step| step.work.iter().copied())
-        .collect();
-    let timing = Timing::new(view.now, available_at, &chain).unwrap_or(Timing {
-        available_at: view.now,
-        start_by: earliest.deadline_at,
-    });
     let required_pct_per_hour = (route == SpendRoute::RunningClient)
         .then(|| {
             steps

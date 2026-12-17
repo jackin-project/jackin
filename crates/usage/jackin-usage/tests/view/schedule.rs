@@ -1032,6 +1032,8 @@ fn varied_views() -> Vec<UsageView> {
             s_group(UsageProvider::Kimi, vec![kimi]),
             s_group(UsageProvider::Claude, vec![waiting, spare_first]),
         ]),
+        kimi_with_booster_at(96, 72),
+        kimi_with_booster_at(36, 120),
         capped_gemini_behind(0.0),
         capped_gemini_behind(0.9),
         capped_gemini_behind(1.0),
@@ -1069,4 +1071,63 @@ fn the_table_first_line_is_the_step_the_plan_leads_with() {
             );
         }
     }
+}
+
+fn kimi_with_booster_at(booster_hours: i64, reset_hours: i64) -> UsageView {
+    let kimi = s_account(
+        1,
+        "kimi",
+        vec![
+            s_reset("weekly", sat(reset_hours * HOUR), 0),
+            s_balance(
+                "booster",
+                "Booster",
+                10.0,
+                USD,
+                Some(sat(booster_hours * HOUR)),
+            ),
+        ],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(DAY))],
+    );
+    s_view(vec![s_group(UsageProvider::Kimi, vec![kimi])])
+}
+
+#[test]
+fn work_released_before_the_latest_start_leads_ahead_of_a_later_balance() {
+    let view = kimi_with_booster_at(96, 72);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    assert_eq!(plan.start_by, sat(DAY), "{plan:#?}");
+    assert_eq!(
+        plan.phases[0].summary, "Wait for reset, then burn weekly (~24h)",
+        "{plan:#?}"
+    );
+    assert_eq!(
+        plan.phases
+            .iter()
+            .map(|phase| phase.kind)
+            .collect::<Vec<_>>(),
+        [
+            ScheduleActionKind::Burn,
+            ScheduleActionKind::RedeemReset,
+            ScheduleActionKind::SpendBalance
+        ],
+        "{plan:#?}"
+    );
+    assert_eq!(
+        text_after_number(&row.steps[0].recommendation),
+        plan.phases[0].summary
+    );
+}
+
+#[test]
+fn a_balance_due_before_the_work_is_released_still_leads() {
+    let view = kimi_with_booster_at(36, 120);
+    let plan = &spend_plan(&view)[0];
+    assert_eq!(plan.start_by, sat(12 * HOUR), "{plan:#?}");
+    assert_eq!(
+        plan.phases[0].kind,
+        ScheduleActionKind::SpendBalance,
+        "{plan:#?}"
+    );
 }

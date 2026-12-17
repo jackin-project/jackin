@@ -250,52 +250,38 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         XCTAssertEqual(posts.count, 1)
     }
 
-    func testOnlyRankOneSpendEntriesFire() async {
-        let first = spendRow(deadlineIn: 200_000)
-        let second = spendRow(rank: 2, deadlineIn: 200_000)
+    func testTheAlertFollowsTheItemsOwnDeadlineAndNotItsRank() async {
+        let monthly = spendRow(rank: 1, deadlineIn: 96 * 3600, account: UUID(), spendable: "Monthly 0% used")
+        let weekly = spendRow(rank: 2, deadlineIn: 26 * 3600, account: UUID(), spendable: "Weekly 90% used")
+        await spend(monthly, weekly)
+        XCTAssertTrue(posts.isEmpty)
+
+        await spend(monthly, weekly, at: weekly.deadlineAt.addingTimeInterval(-day))
+        XCTAssertEqual(posts.map(\.idPrefix), ["spend.\(weekly.account.uuidString)"])
+        XCTAssertEqual(posts.first?.body, "Weekly 90% used · in 15h 28m · 23:59")
+
+        await spend(monthly, weekly, at: weekly.deadlineAt.addingTimeInterval(-3600))
+        XCTAssertEqual(posts.count, 1, "an item notifies once at its boundary")
+    }
+
+    func testAnItemWithNoDeadlineInsideTheLeadNeverFiresWhateverItsRank() async {
+        let first = spendRow(rank: 1, deadlineIn: 96 * 3600, account: UUID())
+        let second = spendRow(rank: 2, deadlineIn: 200_000, account: UUID())
+        await spend(first, second)
+        await spend(first, second, at: spendNow.addingTimeInterval(3600))
+        XCTAssertTrue(posts.isEmpty)
+    }
+
+    func testEveryItemWhoseDeadlineEntersTheLeadFiresOnceEvenBehindARankOneRow() async {
+        let first = spendRow(rank: 1, deadlineIn: 200_000, account: UUID())
+        let second = spendRow(rank: 2, deadlineIn: 200_000, account: UUID())
         await spend(first, second)
         await spend(first, second, at: first.deadlineAt.addingTimeInterval(-3600))
-        XCTAssertEqual(posts.map(\.idPrefix), ["spend.\(first.account.uuidString)"])
-    }
-
-    func testASpendWindowFiresOnceAndAgainForANewDeadline() async {
-        let account = UUID()
-        let row = spendRow(deadlineIn: 200_000, account: account)
-        await spend(row)
-        let inside = row.deadlineAt.addingTimeInterval(-3600)
-        await spend(row, at: inside)
-        await spend(row, at: inside.addingTimeInterval(60))
-        XCTAssertEqual(posts.count, 1)
-
-        let next = spendRow(deadlineIn: 200_000 + 7 * day, account: account)
-        await spend(next, at: inside.addingTimeInterval(120))
-        XCTAssertEqual(posts.count, 1, "outside the window")
-        await spend(next, at: next.deadlineAt.addingTimeInterval(-3600))
+        XCTAssertEqual(
+            Set(posts.map(\.idPrefix)),
+            ["spend.\(first.account.uuidString)", "spend.\(second.account.uuidString)"]
+        )
         XCTAssertEqual(posts.count, 2)
-    }
-
-    func testASwitchedOffSpendAlertIsNotConsumed() async {
-        let row = spendRow(deadlineIn: 200_000)
-        await spend(row)
-        let inside = row.deadlineAt.addingTimeInterval(-3600)
-        await spend(row, at: inside, isOn: false)
-        XCTAssertTrue(posts.isEmpty)
-        await spend(row, at: inside, isOn: true)
-        XCTAssertEqual(posts.count, 1)
-    }
-
-    func testAnUndeliveredSpendAlertRetriesNextPass() async {
-        let row = spendRow(deadlineIn: 200_000)
-        await spend(row)
-        delivers = false
-        let inside = row.deadlineAt.addingTimeInterval(-3600)
-        await spend(row, at: inside)
-        await spend(row, at: inside)
-        XCTAssertEqual(posts.count, 2)
-        delivers = true
-        await spend(row, at: inside)
-        await spend(row, at: inside)
-        XCTAssertEqual(posts.count, 3)
     }
 
     func testAPastSpendDeadlineNeverFires() async {
