@@ -83,9 +83,9 @@ struct SpendFirst: Equatable, Sendable {
     let rows: [SpendFirstRow]
 
     init(_ rows: [SpendFirstRow]) {
-        self.rows = rows.sorted {
-            ($0.rank, $0.deadlineAt, $0.account.uuidString, $0.spendable) < ($1.rank, $1.deadlineAt, $1.account.uuidString, $1.spendable)
-        }
+        self.rows = rows.enumerated()
+            .sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }
+            .map(\.element)
     }
 
     var isEmpty: Bool { rows.isEmpty }

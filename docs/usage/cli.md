@@ -122,21 +122,21 @@ Claude                                                                2 accounts
 
 `jackin usage`, `jackin usage details` and `jackin usage snapshot` show a **Spend first** table when something expires within the horizon: weekly windows that reset within 14 days, expiring credit balances and reset cards. It orders the work by the latest safe start. For each row, jackin subtracts the time needed to burn the remaining quota from its deadline. Rows with the earliest start come first.
 
-The burn time rests on one assumption: a full weekly window takes 24 hours to burn, so one seventh of the window. A 30-day window scales the same way, and a window with no stated length counts as a week. A balance counts as 24 hours of work due at its expiry. Work for one account forms a chain. A reset that expires soon after the window resets, or a second balance, adds to the work due by its expiry, so jackin starts early enough to burn, claim and burn again. A spare reset that expires well after the window resets adds no work and shows as "claim only at cap".
+The burn time rests on one assumption: a full weekly window takes 24 hours to burn, so one seventh of the window. A 30-day window scales the same way, and a window with no stated length counts as a week. A balance counts as 24 hours of work due at its expiry. Work for one account forms a chain. A reset that expires soon after the window resets, or a second balance, adds to the work due by its expiry, so jackin starts early enough to burn, claim and burn again. A spare reset that expires well after the window resets adds no work and shows as "claim only at cap". A reset is sized by the window it restores, so a session reset adds no work, and a reset that restores nothing usable yet, such as a model reset while the overall weekly window is exhausted, adds none either. Its plan says when claiming becomes useful.
 
 A window can also be limited by another one. A scoped pool, such as a model-specific weekly window, is capped by the account's overall weekly window. A short window, such as a five-hour session, that is exhausted delays the start until it unlocks. A row stays only when at least 10% of a window is usable.
 
 | Column | Meaning |
 | --- | --- |
 | `#` | Rank. Rows with the same number start within two hours of the first row of their group and can run in parallel. Higher numbers come next. |
-| `Start` | `now`, `by Sat 12:00` (start no later than this) or `from Wed 03:29` (cannot start before this). Only the first row of an account shows it. |
+| `Start` | `now`, `by Sat 12:00` (available now; start no later than this) or `from Wed 03:29` (cannot start before this; `jackin usage plan` also shows the latest start). Only the first row of an account shows it. |
 | `Provider`, `Account`, `Spendable` | The account and what can be spent. A reset or balance under a quota is indented below it. |
 | `In`, `Date` | Time left to the deadline, as a relative and a local time. |
 | `Plan` | What to do and what follows, for example `Burn weekly; needs ~24h`, `1. Burn weekly to the cap (~24h)` then `2. Claim by Mon 12:23, then burn again (~24h)`, or `[API key] Spend before 5 Jan 2027`. |
 
-A narrow terminal drops the table and prints each row as a short block, with the start next to the deadline. `jackin usage plan` lists the same accounts in the same order as one list, with the start in each header.
+jackin shrinks Account and Spendable first and then wraps Plan, so the plan stays whole and `Start`, `In` and `Date` are never cut. When Plan cannot keep a floor of 34 columns, the terminal is too narrow for the table, and each row prints as a short block with the start next to the deadline. `jackin usage plan` lists the same accounts in the same order as one list, with the start in each header and the same wording as the table.
 
-In JSON, each `spend_priority` and `spend_plan` entry carries `start` (`"now"`, `"by"` or `"from"`), `start_by` and `available_at` as Unix seconds. `start_by` is the latest safe start. `available_at` is the earliest start: now, the unlock time of a capped short window, or the rollover of a capped window. Entries keep `rank`, `parallel_count`, `run` and `required_pct_per_hour`. Schema 4 removes `urgency` and `pace_ratio`.
+In JSON, each `spend_priority` and `spend_plan` entry carries `start` (`"now"`, `"by"` or `"from"`), `start_by` and `available_at` as Unix seconds. `start_by` is the latest safe start. `available_at` is the earliest start: now, the unlock time of a capped short window, or the rollover of a capped window. `start` is `from` whenever `available_at` is later than now, `by` when the work is available now but must start by `start_by`, and `now` when it should start at once. The rank still follows the later of `available_at` and `start_by`. Entries keep `rank`, `parallel_count`, `run` and `required_pct_per_hour`. Schema 4 removes `urgency` and `pace_ratio`.
 
 ## Capture browser usage
 

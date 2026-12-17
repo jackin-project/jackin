@@ -6,8 +6,8 @@ use jackin_usage::accounts::UsageProvider;
 use jackin_usage::export::{EXPORT_SCHEMA, SpendPriorityExport};
 use jackin_usage::view::render;
 use jackin_usage::view::{
-    AccountQuota, Ctx, Currency, Meter, MeterTree, Role, SpendPriorityRow, StartState, Unit,
-    spend_priority_lines, spend_priority_rows,
+    AccountQuota, Ctx, Currency, Meter, MeterTree, Role, SpendKind, SpendPriorityRow, SpendRoute,
+    StartState, Unit, spend_priority_lines, spend_priority_rows,
 };
 
 use super::priority::{
@@ -261,7 +261,7 @@ fn a_short_unlock_does_not_move_the_start_when_the_deadline_is_the_binding_limit
     )]));
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    assert_eq!(row.start, StartState::By);
+    assert_eq!(row.start, StartState::From);
     close(row.available_at.0 - NOW.0, 180);
     close(row.start_by.0 - NOW.0, 6 * HOUR + 13 * 60 - 12_096);
 }
@@ -377,7 +377,7 @@ fn a_capped_pool_treats_a_reset_as_work_only_within_a_window_of_the_rollover() {
     let within = row("within");
     close(offset(within).0, rollover + 7 * DAY - 2 * WEEK_BURN);
     close(offset(within).1, rollover);
-    assert_eq!(within.start, StartState::By);
+    assert_eq!(within.start, StartState::From);
     assert!(
         within.steps[1]
             .recommendation
@@ -405,7 +405,7 @@ fn a_capped_pool_with_a_reset_before_the_rollover_claims_it_now() {
     assert_eq!(row.available_at, NOW);
     close(row.start_by.0 - NOW.0, 2 * DAY - WEEK_BURN);
     assert_eq!(row.start, StartState::By);
-    assert_eq!(row.recommendation, "1. Claim now, then burn weekly (~24h)");
+    assert_eq!(row.recommendation, "1. Claim, then burn weekly (~24h)");
 }
 
 #[test]
@@ -455,6 +455,7 @@ fn start_states_follow_the_availability_against_the_start_by() {
         capped(2, "equal", rollover + 2 * WEEK_BURN),
         capped(3, "from", rollover + WEEK_BURN),
         account(4, "now", Vec::new(), vec![weekly(0.0, 5 * HOUR)]),
+        account(5, "available", Vec::new(), vec![weekly(0.0, 78 * HOUR)]),
     ]));
     let state = |name: &str| {
         rows.iter()
@@ -462,10 +463,11 @@ fn start_states_follow_the_availability_against_the_start_by() {
             .expect("row present")
             .start
     };
-    assert_eq!(state("by"), StartState::By);
+    assert_eq!(state("by"), StartState::From);
     assert_eq!(state("equal"), StartState::From);
     assert_eq!(state("from"), StartState::From);
     assert_eq!(state("now"), StartState::Now);
+    assert_eq!(state("available"), StartState::By);
 }
 
 #[test]
@@ -626,7 +628,7 @@ fn the_seventeenth_of_december_fleet_orders_by_latest_safe_start() {
         ("tech", 10, 1, StartState::By, 99.64, 0.0),
         ("ai", 11, 1, StartState::By, 114.0, 0.0),
         ("a4", 12, 1, StartState::By, 120.0, 0.0),
-        ("sb", 13, 1, StartState::By, 162.0, 128.0),
+        ("sb", 13, 1, StartState::From, 162.0, 128.0),
         ("c1", 14, 2, StartState::By, 411.0, 0.0),
         ("c2", 14, 2, StartState::By, 412.0, 0.0),
         ("c3", 15, 1, StartState::By, 436.0, 0.0),
@@ -656,7 +658,13 @@ fn the_seventeenth_of_december_fleet_orders_by_latest_safe_start() {
 #[test]
 fn the_seventeenth_of_december_fleet_matches_the_goldens() -> Result<()> {
     let fleet = view(dec17_accounts());
-    for (columns, name) in [(160, "spend-order-160"), (80, "spend-order-80")] {
+    for (columns, name) in [
+        (160, "spend-order-160"),
+        (140, "spend-order-140"),
+        (120, "spend-order-120"),
+        (100, "spend-order-100"),
+        (80, "spend-order-80"),
+    ] {
         let shown = render::plain(&spend_priority_lines(&fleet, &Ctx::new(columns)));
         assert_golden(&format!("tests/golden/view/{name}.txt"), &shown, &[])?;
     }
@@ -704,4 +712,324 @@ fn the_export_carries_the_start_fields_in_schema_four() {
             assert!(row.get(key).is_some(), "{key}");
         }
     }
+}
+
+fn plan_cells(shown: &str) -> Vec<String> {
+    let mut plans: Vec<String> = Vec::new();
+    for line in shown.lines().filter(|line| line.starts_with('│')) {
+        let cells: Vec<&str> = line.split('│').collect();
+        if cells[1].trim() == "#" {
+            continue;
+        }
+        let plan = cells[8].trim();
+        if cells[1..8].iter().all(|cell| cell.trim().is_empty()) {
+            if let Some(last) = plans.last_mut() {
+                last.push(' ');
+                last.push_str(plan);
+            }
+        } else {
+            plans.push(plan.to_owned());
+        }
+    }
+    plans
+}
+
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_cannot() {
+    let fleet = view(dec17_accounts());
+    let rows = spend_priority_rows(&fleet);
+    let expected: Vec<String> = rows
+        .iter()
+        .flat_map(|row| {
+            row.steps.iter().enumerate().map(move |(index, step)| {
+                if index == 0 && row.route == SpendRoute::ApiKey {
+                    format!("[API key] {}", step.recommendation)
+                } else {
+                    step.recommendation.clone()
+                }
+            })
+        })
+        .collect();
+    let mut drawn = Vec::new();
+    for columns in (100..=200).step_by(5) {
+        let lines = spend_priority_lines(&fleet, &Ctx::new(columns));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.width() <= usize::from(columns))
+        );
+        let shown = render::plain(&lines);
+        if shown.contains('┌') {
+            drawn.push(columns);
+            assert_eq!(plan_cells(&shown), expected, "{columns} columns");
+            for line in shown.lines().filter(|line| line.starts_with('│')) {
+                let cells: Vec<&str> = line.split('│').collect();
+                for index in [2, 6, 7] {
+                    assert!(!cells[index].contains('…'), "{columns}: {line}");
+                }
+            }
+        } else {
+            let flat = squash(&shown);
+            for plan in &expected {
+                assert!(flat.contains(&squash(plan)), "{columns}: {plan}");
+            }
+        }
+    }
+    assert!(drawn.contains(&200), "{drawn:?}");
+    assert!(!drawn.contains(&100), "{drawn:?}");
+    assert!(
+        drawn.windows(2).all(|pair| pair[0] < pair[1]) && drawn.first() > Some(&100),
+        "{drawn:?}"
+    );
+}
+
+#[test]
+fn a_reset_for_the_exhausted_overall_alone_does_not_lift_the_scoped_pool() {
+    let rows = spend_priority_rows(&view(vec![covered(
+        1,
+        vec![reset("weekly", at(2 * DAY), 1)],
+        weekly(1.0, 3 * DAY),
+        gemini(0.0, 3 * DAY),
+    )]));
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert!(pool_rows(&rows).is_empty());
+    assert_eq!(rows[0].recommendation, "1. Claim, then burn weekly (~24h)");
+    assert!(rows.iter().all(|row| {
+        row.steps
+            .iter()
+            .all(|step| !step.recommendation.contains("gemini"))
+    }));
+}
+
+#[test]
+fn a_reset_for_the_scoped_pool_alone_promises_no_burn_while_the_overall_is_exhausted() {
+    let rows = spend_priority_rows(&view(vec![covered(
+        1,
+        vec![reset("gemini", at(2 * DAY), 1)],
+        weekly(1.0, 3 * DAY),
+        gemini(0.0, 3 * DAY),
+    )]));
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(row.kind, SpendKind::ResetCredit);
+    assert!(
+        row.recommendation
+            .starts_with("Spare reset; Weekly stays capped until after it expires"),
+        "{}",
+        row.recommendation
+    );
+    assert!(!row.recommendation.contains("burn"));
+    close(row.start_by.0 - NOW.0, 2 * DAY);
+}
+
+#[test]
+fn a_blocked_reset_says_when_claiming_becomes_useful() {
+    let far = Meter {
+        window_secs: Some(30 * 86_400),
+        ..gemini(0.0, 20 * DAY)
+    };
+    let rows = spend_priority_rows(&view(vec![covered(
+        1,
+        vec![reset("gemini", at(3 * DAY), 1)],
+        weekly(1.0, DAY),
+        far,
+    )]));
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let row = &rows[0];
+    assert_eq!(
+        row.recommendation,
+        "Claim after Weekly resets Wed 22:37, by Fri 22:37"
+    );
+    assert!(!row.recommendation.contains("burn"));
+    close(row.start_by.0 - NOW.0, 3 * DAY);
+}
+
+#[test]
+fn an_unmatched_reset_is_sized_by_the_window_it_restores() {
+    let month = Meter {
+        window_secs: Some(30 * 86_400),
+        ..gemini(0.0, 20 * DAY)
+    };
+    let mut acc = covered(
+        1,
+        vec![reset("gemini", at(2 * DAY), 1)],
+        weekly(0.0, 5 * DAY),
+        month,
+    );
+    acc.label = "month".to_owned();
+    let rows = spend_priority_rows(&view(vec![acc]));
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let reset_step = rows[0]
+        .steps
+        .iter()
+        .find(|step| step.kind == SpendKind::ResetCredit)
+        .expect("reset step");
+    assert!(
+        reset_step.recommendation.ends_with("then burn (~4d 7h)"),
+        "{}",
+        reset_step.recommendation
+    );
+}
+
+#[test]
+fn a_session_reset_never_moves_a_weekly_start_earlier() {
+    let alone = account(1, "alone", Vec::new(), vec![weekly(0.0, 5 * DAY)]);
+    let with_reset = account(
+        2,
+        "with reset",
+        vec![reset("session", at(HOUR), 1)],
+        vec![weekly(0.0, 5 * DAY), session(0.5, 2 * HOUR)],
+    );
+    let rows = spend_priority_rows(&view(vec![alone, with_reset]));
+    close(start_by_of(&rows, "alone"), 4 * DAY);
+    close(start_by_of(&rows, "with reset"), 4 * DAY);
+    let row = rows
+        .iter()
+        .find(|row| account_name(row) == "with reset")
+        .expect("row");
+    let reset_step = row
+        .steps
+        .iter()
+        .find(|step| step.kind == SpendKind::ResetCredit)
+        .expect("reset step");
+    assert!(
+        reset_step.recommendation.contains("Spare reset;"),
+        "{:#?}",
+        row.steps
+    );
+}
+
+#[test]
+fn a_reset_that_expires_before_the_burn_can_finish_says_how_much_fits() {
+    let rows = spend_priority_rows(&view(vec![account(
+        1,
+        "short",
+        vec![reset("weekly", at(30 * 60), 1)],
+        vec![weekly(0.0, 3 * DAY)],
+    )]));
+    assert_eq!(rows.len(), 1);
+    let steps: Vec<_> = rows[0]
+        .steps
+        .iter()
+        .map(|step| step.recommendation.as_str())
+        .collect();
+    assert_eq!(
+        steps[0],
+        "1. Burn weekly until the claim; only ~30m of ~24h fits"
+    );
+    assert!(steps[1].starts_with("2. Claim by"), "{steps:?}");
+    assert!(steps[1].ends_with("then burn again (~24h)"), "{steps:?}");
+}
+
+#[test]
+fn a_reset_with_the_largest_possible_count_does_not_overflow() {
+    let rows = spend_priority_rows(&view(vec![
+        account(
+            1,
+            "huge",
+            vec![reset("weekly", at(2 * DAY), u64::MAX)],
+            vec![weekly(0.0, 5 * DAY)],
+        ),
+        account(
+            2,
+            "lonely",
+            vec![reset("full", at(DAY), u64::MAX)],
+            Vec::new(),
+        ),
+    ]));
+    assert_eq!(rows.len(), 2);
+    let fleet = view(vec![account(
+        3,
+        "lonely",
+        vec![reset("full", at(DAY), u64::MAX)],
+        Vec::new(),
+    )]);
+    assert!(!spend_priority_lines(&fleet, &Ctx::new(160)).is_empty());
+    let encoded = serde_json::to_value(SpendPriorityExport::from(rows[0].clone())).expect("json");
+    assert!(encoded["start_by"].is_i64());
+}
+
+#[test]
+fn a_row_that_waits_for_its_window_ranks_by_when_it_can_start_not_when_it_must() {
+    let ready = |name: &str, id: u128, resets: i64| {
+        account(id, name, Vec::new(), vec![weekly(0.0, resets)])
+    };
+    let waiting = account(
+        3,
+        "waiting",
+        vec![reset("weekly", at(100 * HOUR + DAY), 1)],
+        vec![weekly(1.0, 100 * HOUR)],
+    );
+    let rows = spend_priority_rows(&view(vec![
+        ready("late", 1, 140 * HOUR),
+        waiting,
+        ready("early", 2, 114 * HOUR),
+    ]));
+    let order: Vec<_> = rows
+        .iter()
+        .map(|row| (account_name(row), row.rank, row.start))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("early", 1, StartState::By),
+            ("waiting", 2, StartState::From),
+            ("late", 3, StartState::By),
+        ]
+    );
+    close(offset(&rows[1]).0, 76 * HOUR);
+    close(offset(&rows[1]).1, 100 * HOUR);
+}
+
+#[test]
+fn a_reset_expiring_exactly_at_the_rollover_is_claimed_now() {
+    let capped = |id: u128, label: &str, expiry: i64| {
+        account(
+            id,
+            label,
+            vec![reset("weekly", at(expiry), 1)],
+            vec![weekly(1.0, 3 * DAY)],
+        )
+    };
+    let rows = spend_priority_rows(&view(vec![
+        capped(1, "exact", 3 * DAY),
+        capped(2, "later", 3 * DAY + 1),
+    ]));
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| account_name(row) == name)
+            .expect("row")
+    };
+    assert_eq!(
+        row("exact").recommendation,
+        "1. Claim, then burn weekly (~24h)"
+    );
+    assert_eq!(row("exact").available_at, NOW);
+    assert_eq!(
+        row("later").recommendation,
+        "1. Wait for reset, then burn weekly (~24h)"
+    );
+    close(offset(row("later")).1, 3 * DAY);
+}
+
+#[test]
+fn a_balance_available_now_makes_the_account_available_now_while_its_pool_waits() {
+    let kimi = account(
+        1,
+        "mixed",
+        vec![
+            reset("weekly", at(5 * DAY), 1),
+            balance_with_key("booster", "Booster", 25.0, USD, Some(at(2 * DAY))),
+        ],
+        vec![weekly(1.0, DAY)],
+    );
+    let rows = spend_priority_rows(&provider_view(UsageProvider::Kimi, vec![kimi]));
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].steps.len(), 3, "{:#?}", rows[0].steps);
+    assert_eq!(rows[0].available_at, NOW);
+    assert_ne!(rows[0].start, StartState::From);
 }

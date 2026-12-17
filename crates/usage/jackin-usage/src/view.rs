@@ -26,8 +26,8 @@ pub use model::{
     UsageView, Used, UsedFraction, short_id,
 };
 pub use priority::{
-    SPEND_PRIORITY_MIN_WIDTH, SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute,
-    spend_priority_lines, spend_priority_rows,
+    SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, spend_priority_lines,
+    spend_priority_rows,
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;

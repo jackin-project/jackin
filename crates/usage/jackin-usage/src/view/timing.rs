@@ -5,6 +5,7 @@ use jackin_core::Timestamp;
 use serde::Serialize;
 
 const DAY: i64 = 86_400;
+const MAX_WORK: i64 = 3_650 * DAY;
 const WINDOW_PARTS: i64 = 7;
 const GROUP_SECS: i64 = 7_200;
 
@@ -25,7 +26,9 @@ pub(super) struct Work {
 impl Work {
     pub(super) fn windows(count: u128, full: i64, due: Timestamp) -> Self {
         Self {
-            secs: full.saturating_mul(i64::try_from(count).unwrap_or(i64::MAX)),
+            secs: full
+                .saturating_mul(i64::try_from(count).unwrap_or(i64::MAX))
+                .min(MAX_WORK),
             due,
         }
     }
@@ -55,7 +58,7 @@ impl Timing {
     pub(super) fn state(&self, now: Timestamp) -> StartState {
         if self.available_at.max(self.start_by) <= now {
             StartState::Now
-        } else if self.available_at > now && self.available_at >= self.start_by {
+        } else if self.available_at > now {
             StartState::From
         } else {
             StartState::By
@@ -84,9 +87,7 @@ pub(super) fn refill(
 ) -> f64 {
     cover_resets_at
         .filter(|&at| at < pool_resets_at)
-        .map_or(0.0, |at| {
-            ((pool_resets_at.0 - at.0) as f64 / full as f64).min(1.0)
-        })
+        .map_or(0.0, |at| (pool_resets_at.0 - at.0) as f64 / full as f64)
 }
 
 pub(super) fn start_by(chain: &[Work]) -> Option<Timestamp> {
@@ -96,8 +97,7 @@ pub(super) fn start_by(chain: &[Work]) -> Option<Timestamp> {
             let total: i64 = chain
                 .iter()
                 .filter(|other| other.due <= item.due)
-                .map(|other| other.secs)
-                .sum();
+                .fold(0_i64, |sum, other| sum.saturating_add(other.secs));
             Timestamp(item.due.0.saturating_sub(total))
         })
         .min()
@@ -112,7 +112,7 @@ pub(super) fn span_text(secs: i64) -> String {
     if secs < 3_600 {
         return format!("{}m", ((secs + 30) / 60).max(1));
     }
-    let hours = (secs + 1_800) / 3_600;
+    let hours = secs.saturating_add(1_800) / 3_600;
     if hours >= 48 {
         format!("{}d {}h", hours / 24, hours % 24)
     } else {

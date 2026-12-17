@@ -45,7 +45,7 @@ Rows with the same # can run in parallel; higher numbers come next.
   12  Claude · no email · a4 · Weekly 0% used
       by Sun 22:37 · in 6d 0h · Mon 22:37 · Burn weekly; needs ~24h
   13  Claude · no email · sb · Weekly 100% used
-      by 1 Dec 16:37 · in 5d 8h · Mon 06:37
+      from Mon 06:37 · in 5d 8h · Mon 06:37
       1. Wait for reset, then burn weekly (~24h)
       └─ 1 ready weekly reset · in 8d 18h · 3 Dec
          2. Claim at cap before 3 Dec, then burn again (~24h)

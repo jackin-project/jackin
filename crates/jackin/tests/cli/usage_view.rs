@@ -395,12 +395,12 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "start": "now",
             "start_by": USAGE_VIEW_NOW - 23 * HOUR,
             "available_at": USAGE_VIEW_NOW,
-            "current_action": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37",
+            "current_action": "Now: Spend before Today 23:37",
             "phases": [{
                 "kind": "spend_balance",
                 "starts_at": USAGE_VIEW_NOW,
                 "ends_at": USAGE_VIEW_NOW + HOUR,
-                "summary": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37"
+                "summary": "Spend before Today 23:37"
             }]
         },
         {
@@ -412,23 +412,14 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "start": "now",
             "start_by": USAGE_VIEW_NOW + 6 * HOUR - 48 * HOUR,
             "available_at": USAGE_VIEW_NOW,
-            "current_action": "Redeem reset #1 before Wed 04:37",
-            "phases": [
-                {
-                    "kind": "redeem_reset",
-                    "starts_at": USAGE_VIEW_NOW,
-                    "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
-                    "reset_number": 1,
-                    "summary": "Redeem reset #1 before Wed 04:37"
-                },
-                {
-                    "kind": "redeem_reset",
-                    "starts_at": USAGE_VIEW_NOW,
-                    "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
-                    "reset_number": 1,
-                    "summary": "Redeem reset #1 before Wed 04:37"
-                }
-            ]
+            "current_action": "Now: Claim by Wed 04:37, then burn (~2d 0h)",
+            "phases": [{
+                "kind": "redeem_reset",
+                "starts_at": USAGE_VIEW_NOW,
+                "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
+                "reset_number": 1,
+                "summary": "Claim by Wed 04:37, then burn (~2d 0h)"
+            }]
         },
         {
             "rank": 1,
@@ -439,13 +430,13 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "start": "by",
             "start_by": USAGE_VIEW_NOW + 2_160,
             "available_at": USAGE_VIEW_NOW,
-            "current_action": "Burn weekly now at ~3.3%/h until Wed 01:37",
+            "current_action": "Start by 23:13: Burn weekly; needs ~2h",
             "phases": [{
                 "kind": "burn",
                 "starts_at": USAGE_VIEW_NOW,
                 "ends_at": USAGE_VIEW_NOW + 3 * HOUR,
                 "target_pct_per_hour": 3.33,
-                "summary": "Burn weekly at ~3.3%/h until Wed 01:37"
+                "summary": "Burn weekly; needs ~2h"
             }]
         }
     ])
@@ -705,7 +696,7 @@ async fn usage_plan_renders_schedule_filters_and_handles_missing_and_expired_sna
         assert!(!plain.stdout.contains("Running clients"));
         assert!(!plain.stdout.contains("Other clients"));
         assert!(plain.stdout.contains("Now: "));
-        assert!(plain.stdout.contains("Wait until"));
+        assert!(plain.stdout.contains("Wait for reset, then burn weekly"));
         assert!(plain.stdout.contains("[API key]"));
 
         let plan_json = cli.run(&["usage", "plan", "--json"]).await?;
@@ -724,17 +715,18 @@ async fn usage_plan_renders_schedule_filters_and_handles_missing_and_expired_sna
             .find(|entry| entry["account_id"] == codex_id)
             .ok_or("missing codex plan")?;
         let phases = codex_entry["phases"].as_array().ok_or("codex phases")?;
-        assert_eq!(phases.len(), 4);
         assert_eq!(
             phases
                 .iter()
                 .map(|phase| phase["kind"].as_str().unwrap_or_default())
                 .collect::<Vec<_>>(),
-            ["wait", "burn", "redeem_reset", "burn"]
+            ["burn", "redeem_reset"]
         );
-        assert!(phases[3].get("ends_at").is_none());
-        assert!(phases[3].get("target_pct_per_hour").is_none());
-        assert!(phases[3].get("reset_number").is_none());
+        assert_eq!(codex_entry["start"], json!("from"));
+        assert_eq!(
+            codex_entry["available_at"],
+            json!(USAGE_VIEW_NOW + 24 * HOUR)
+        );
 
         let overview_json = cli.run(&["usage", "--json"]).await?.value()?;
         assert_eq!(overview_json["spend_plan"], parsed["spend_plan"]);

@@ -9,9 +9,9 @@ use jackin_usage::export::SpendPriorityExport;
 use jackin_usage::view::render;
 use jackin_usage::view::{
     AccountQuota, Ctx, Currency, Fact, Line, Meter, Note, PositiveAmount, ProviderGroup, Report,
-    ResetCredit, ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, SpendRoute,
-    StartState, Tone, Unit, UsageView, Used, UsedFraction, ViewFilter, build_from_bundle, report,
-    spend_priority_lines, spend_priority_rows, text,
+    ResetCredit, ResetStatus, Role, Span, SpendKind, SpendRoute, StartState, Tone, Unit, UsageView,
+    Used, UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_lines,
+    spend_priority_rows, text,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use serde_json::json;
@@ -276,7 +276,10 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
     assert_eq!(rows[0].recommendation, "Spend before Today 23:37 (stale)");
     assert_eq!(rows[1].route, SpendRoute::RunningClient);
     assert_eq!(rows[1].spendable, "Weekly 50% used");
-    assert_eq!(rows[1].recommendation, "1. Burn weekly to the cap (~12h)");
+    assert_eq!(
+        rows[1].recommendation,
+        "1. Burn weekly until the claim; only ~4h of ~12h fits"
+    );
     assert_eq!(rows[1].recommendation_tone, Tone::Crit);
     assert_eq!(rows[2].route, SpendRoute::ApiKey);
     assert_eq!(rows[3].spendable, "Ending soon 90% used");
@@ -700,7 +703,7 @@ fn spend_priority_groups_from_the_leader_start_and_counts_distinct_accounts() {
 }
 
 #[test]
-fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
+fn spend_priority_draws_a_table_when_the_plan_fits_whole_and_uses_two_lines_below_it() {
     let label = "Development account with a long label and 日本語";
     let view = view(vec![account(
         1,
@@ -714,8 +717,7 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
         Vec::new(),
     )]);
 
-    assert_eq!(SPEND_PRIORITY_MIN_WIDTH, 100);
-    let ctx = Ctx::new(100);
+    let ctx = Ctx::new(140);
     let wide = spend_priority_lines(&view, &ctx);
     assert_eq!(wide[0].0, [Span::strong("Spend first (1)")]);
     assert!(wide[1].text().starts_with("Ordered by latest safe start"));
@@ -742,16 +744,12 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
         "In",
         "Date",
         "Plan",
+        "[API key] Spend before Wed 22:37",
     ] {
         assert!(shown.contains(text), "{text} missing from {shown}");
     }
-    let wider = render::plain(&spend_priority_lines(&view, &Ctx::new(140)));
-    assert!(
-        wider.contains("[API key] Spend before Wed 22:37"),
-        "{wider}"
-    );
 
-    for width in [40, 80, 99] {
+    for width in [40, 80, 99, 100] {
         let ctx = Ctx::new(width);
         let narrow = spend_priority_lines(&view, &ctx);
         assert_eq!(narrow[0].0, [Span::strong("Spend first (1)")]);
@@ -760,7 +758,7 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
             "{narrow:?}"
         );
         let shown = render::plain(&narrow);
-        assert!(!shown.contains('┌'), "{shown}");
+        assert!(!shown.contains('┌'), "{width}: {shown}");
         let body = narrow
             .iter()
             .position(|line| line.text().contains("200 USD"))
@@ -1292,7 +1290,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     assert_eq!(session_reset_rows[0].deadline_at, at(HOUR));
     assert_eq!(
         session_reset_rows[0].recommendation,
-        "1. Claim by 23:37, then burn (~24h)"
+        "1. Spare reset; claim only at cap, before Today 23:37"
     );
 
     let narrow40 = render::plain(&spend_priority_lines(
@@ -1388,13 +1386,14 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
 
 #[test]
 fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
-    for (reset_at, quota_at, cutoff, quota_date, tone) in [
+    for (reset_at, quota_at, cutoff, quota_date, tone, burn) in [
         (
             at(54 * HOUR + 23 * 60),
             at(63 * HOUR + 23 * 60),
             "Fri 05:00",
             "Fri 14:00",
             Tone::Warn,
+            "1. Burn weekly to the cap (~10h)",
         ),
         (
             at(2 * HOUR),
@@ -1402,6 +1401,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
             "Wed 00:37",
             "Wed 12:37",
             Tone::Crit,
+            "1. Burn weekly until the claim; only ~2h of ~10h fits",
         ),
     ] {
         let mut view = view(vec![account(
@@ -1412,7 +1412,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
         )]);
         view.groups[0].name = "Provider with a very long display name";
         let rows = spend_priority_rows(&view);
-        let burn = "1. Burn weekly to the cap (~10h)".to_owned();
+        let burn = burn.to_owned();
         let claim = format!("2. Claim by {cutoff}, then burn again (~24h)");
         assert_eq!(rows[0].deadline_at, reset_at);
         assert!(rows[0].deadline.ends_with(cutoff), "{rows:?}");
@@ -1433,7 +1433,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
         assert!(wide[6].0.contains(&Span::new("█████", Tone::Ok)));
         assert!(wide[6].0.contains(&Span::dim("░░░")));
 
-        for columns in [100, 120] {
+        for columns in [150, 160] {
             let lines = spend_priority_lines(&view, &Ctx::new(columns));
             assert_width(&lines, columns);
             let cells = table_body(&lines);
@@ -1704,7 +1704,10 @@ fn spend_priority_collision_step_one_uses_earlier_of_quota_and_reset() {
     )]);
     let lines = spend_priority_lines(&view, &Ctx::new(160));
     let rows = table_body(&lines);
-    assert_eq!(rows[0][7], "1. Burn weekly to the cap (~10h)");
+    assert_eq!(
+        rows[0][7],
+        "1. Burn weekly now at full pace; needs ~10h, 4h left"
+    );
     assert_span(&lines[6], &rows[0][7], Tone::Crit);
     assert_eq!(rows[1][7], "2. Claim by Thu 02:37, then burn again (~24h)");
     assert_span(&lines[7], &rows[1][7], Tone::Warn);
@@ -2074,7 +2077,7 @@ fn spend_priority_includes_capped_quota_with_matching_ready_reset_across_both_br
     let b2u = by_name("branch2_urgent");
     assert_eq!(b2u.kind, SpendKind::ResetCredit);
     assert_eq!(b2u.deadline_at, at(24 * HOUR));
-    assert_eq!(b2u.recommendation, "1. Claim now, then burn weekly (~24h)");
+    assert_eq!(b2u.recommendation, "1. Claim, then burn weekly (~24h)");
     assert_eq!(b2u.recommendation_tone, Tone::Crit);
     assert_eq!(b2u.steps[1].spendable, "Weekly 100% used");
     assert_eq!(
@@ -2085,7 +2088,7 @@ fn spend_priority_includes_capped_quota_with_matching_ready_reset_across_both_br
 
     let b2eq = by_name("branch2_equal");
     assert_eq!(b2eq.kind, SpendKind::ResetCredit);
-    assert_eq!(b2eq.recommendation, "1. Claim now, then burn weekly (~24h)");
+    assert_eq!(b2eq.recommendation, "1. Claim, then burn weekly (~24h)");
     assert_eq!(b2eq.recommendation_tone, Tone::Warn);
     assert_eq!(
         b2eq.steps[1].recommendation,
@@ -2139,7 +2142,7 @@ fn spend_priority_includes_capped_quota_with_matching_ready_reset_across_both_br
     assert_eq!(ag_rows[0].spendable, "1 ready 3p reset");
     assert_eq!(
         ag_rows[0].recommendation,
-        "1. Claim now, then burn claude weekly (~24h)"
+        "1. Claim, then burn claude weekly (~24h)"
     );
     assert_eq!(ag_rows[0].steps[1].spendable, "Claude Weekly 100% used");
     assert_eq!(
@@ -2470,7 +2473,7 @@ fn spend_priority_allows_coterminous_and_reset_cleared_capped_quotas() {
     let b2 = by_name("cleared_b2");
     assert_eq!(b2.kind, SpendKind::ResetCredit);
     assert_eq!(b2.deadline_at, at(12 * HOUR));
-    assert_eq!(b2.recommendation, "1. Claim now, then burn weekly (~24h)");
+    assert_eq!(b2.recommendation, "1. Claim, then burn weekly (~24h)");
     assert_eq!(b2.steps[1].spendable, "Weekly 100% used");
     assert_eq!(b2.steps[1].deadline_at, at(3 * DAY));
     assert_eq!(
@@ -3405,9 +3408,10 @@ fn spend_priority_demotes_short_window_blocked_quotas_and_orders_by_unlock_time(
             .contains("Session capped until Wed 00:37; then burn weekly (~19h)")
     );
     assert!(
-        !by_name("cleared_by_session")
+        by_name("cleared_by_session")
             .recommendation
-            .contains("Session capped")
+            .contains("Session capped until"),
+        "a session reset never moves the weekly start earlier"
     );
     assert_ne!(
         by_name("other_scope_blocker").rank,
@@ -3492,7 +3496,7 @@ fn spend_priority_ranks_by_start_and_groups_within_two_hours_of_the_leader() {
     );
     assert_eq!(rows[1].run, "parallel (3)");
     assert_eq!(rows[0].run, "next");
-    assert_eq!(rows[1].start, StartState::By);
+    assert_eq!(rows[1].start, StartState::From);
     assert_eq!(rows[1].start_by.0 - NOW.0, 2 * DAY - 16 * HOUR - 48 * 60);
 }
 
