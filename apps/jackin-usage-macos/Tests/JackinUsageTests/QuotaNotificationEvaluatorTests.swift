@@ -284,6 +284,78 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         XCTAssertEqual(posts.count, 2)
     }
 
+    func testASpendWindowFiresOnceAndAgainForANewDeadline() async {
+        let account = UUID()
+        let row = spendRow(deadlineIn: 200_000, account: account)
+        await spend(row)
+        let inside = row.deadlineAt.addingTimeInterval(-3600)
+        await spend(row, at: inside)
+        await spend(row, at: inside.addingTimeInterval(60))
+        XCTAssertEqual(posts.count, 1)
+
+        let next = spendRow(deadlineIn: 200_000 + 7 * day, account: account)
+        await spend(next, at: inside.addingTimeInterval(120))
+        XCTAssertEqual(posts.count, 1, "outside the window")
+        await spend(next, at: next.deadlineAt.addingTimeInterval(-3600))
+        XCTAssertEqual(posts.count, 2)
+    }
+
+    func testASwitchedOffSpendAlertIsNotConsumed() async {
+        let row = spendRow(deadlineIn: 200_000)
+        await spend(row)
+        let inside = row.deadlineAt.addingTimeInterval(-3600)
+        await spend(row, at: inside, isOn: false)
+        XCTAssertTrue(posts.isEmpty)
+        await spend(row, at: inside, isOn: true)
+        XCTAssertEqual(posts.count, 1)
+    }
+
+    func testAnUndeliveredSpendAlertRetriesNextPass() async {
+        let row = spendRow(deadlineIn: 200_000)
+        await spend(row)
+        delivers = false
+        let inside = row.deadlineAt.addingTimeInterval(-3600)
+        await spend(row, at: inside)
+        await spend(row, at: inside)
+        XCTAssertEqual(posts.count, 2)
+        delivers = true
+        await spend(row, at: inside)
+        await spend(row, at: inside)
+        XCTAssertEqual(posts.count, 3)
+    }
+
+    func testAnItemOwesItsAlertToItsFirstWorkStepAndNotToASpareReset() async {
+        let work = SpendFirstRow.Step(
+            spendable: "Weekly 20% used", deadline: "in 5d 0h · Wed 23:37", deadlineAt: spendNow.addingTimeInterval(5 * day),
+            recommendation: "1. Burn weekly; needs ~24h"
+        )
+        let spare = SpendFirstRow.Step(
+            spendable: "1 ready session reset", deadline: "in 2h · 23:37", deadlineAt: spendNow.addingTimeInterval(7200),
+            recommendation: "2. Spare reset; claim only at cap, before Today 23:37"
+        )
+        var row = spendRow(deadlineIn: 7200, spendable: "Weekly 20% used")
+        row.steps = [work, spare]
+        await spend(row)
+        await spend(row, at: spendNow.addingTimeInterval(3600))
+        XCTAssertTrue(posts.isEmpty, "a spare reset's deadline is not a spend deadline")
+
+        await spend(row, at: work.deadlineAt.addingTimeInterval(-day))
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(posts.first?.body, "Weekly 20% used · in 5d 0h · Wed 23:37")
+    }
+
+    func testAnItemAbsentForOnePassDoesNotFireAgainOnReturn() async {
+        let row = spendRow(deadlineIn: 200_000, account: UUID())
+        let other = spendRow(deadlineIn: 400_000, account: UUID())
+        await spend(row, other)
+        let inside = row.deadlineAt.addingTimeInterval(-3600)
+        await spend(row, other, at: inside)
+        XCTAssertEqual(posts.count, 1)
+        await spend(other, at: inside.addingTimeInterval(60))
+        await spend(row, other, at: inside.addingTimeInterval(120))
+        XCTAssertEqual(posts.count, 1)
+    }
+
     func testAPastSpendDeadlineNeverFires() async {
         let row = spendRow(deadlineIn: 200_000)
         await spend(row)

@@ -40,7 +40,10 @@ struct SpendFirstRow: Identifiable, Equatable, Sendable {
     var steps: [Step] = []
     var start: SpendStart = .now
 
-    var window: SpendWindow { SpendWindow(account: account, deadlineAt: deadlineAt) }
+    var spendDeadlineAt: Date { steps.first?.deadlineAt ?? deadlineAt }
+    var spendDeadline: String { steps.first?.deadline ?? deadline }
+
+    var window: SpendWindow { SpendWindow(account: account, deadlineAt: spendDeadlineAt) }
     var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))#\(stablePoolKey)" }
 
     private var stablePoolKey: String {
@@ -94,7 +97,7 @@ struct SpendFirst: Equatable, Sendable {
 
     func imminent(within lead: TimeInterval, now: Date) -> [SpendFirstRow] {
         rows.filter {
-            let remaining = $0.deadlineAt.timeIntervalSince(now)
+            let remaining = $0.spendDeadlineAt.timeIntervalSince(now)
             return remaining > 0 && remaining <= lead
         }
     }
