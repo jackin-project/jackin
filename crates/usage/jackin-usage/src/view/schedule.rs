@@ -73,11 +73,7 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
         .iter()
         .map(|step| phase(view, row.route, step))
         .collect();
-    let lead = candidate
-        .lead_step()
-        .and_then(|index| phases.get(index))
-        .or_else(|| phases.first());
-    let first = lead.map_or("", |phase| phase.summary.as_str());
+    let first = phases.first().map_or("", |phase| phase.summary.as_str());
     let current_action = match row.start {
         StartState::Now => format!("Now: {first}"),
         StartState::By => format!("Start by {}: {first}", clock_at(view, row.start_by)),

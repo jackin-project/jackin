@@ -112,22 +112,6 @@ pub(super) struct Candidate {
     pub(super) steps: Vec<Step>,
 }
 
-impl Candidate {
-    pub(super) fn lead_step(&self) -> Option<usize> {
-        self.steps
-            .iter()
-            .enumerate()
-            .filter(|(_, step)| {
-                step.carries_work()
-                    && step
-                        .available_at
-                        .is_none_or(|at| at <= self.row.available_at)
-            })
-            .min_by_key(|(_, step)| step.work.iter().map(|work| work.due).min())
-            .map(|(index, _)| index)
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Burn {
     windows: f64,
@@ -207,6 +191,10 @@ impl Step {
         !self.work.is_empty()
     }
 
+    fn waits(&self) -> bool {
+        self.kind == SpendKind::QuotaWindow && self.work.is_empty()
+    }
+
     pub(super) fn required_rate(&self) -> Option<f64> {
         self.pace.as_ref().and_then(Pace::required_rate)
     }
@@ -246,14 +234,43 @@ struct Quota<'a> {
     resets_at: Timestamp,
     used: f64,
     left: f64,
-    ceiling: Option<f64>,
+    budget: Budget,
     unlock: Option<Unlock>,
+}
+
+#[derive(Clone)]
+struct Limit {
+    resets_at: Option<Timestamp>,
+    room: f64,
+}
+
+#[derive(Clone, Default)]
+struct Budget {
+    limits: Vec<Limit>,
+}
+
+impl Budget {
+    fn take(&mut self, at: Timestamp, want: f64) -> f64 {
+        let mut active: Vec<&mut Limit> = self
+            .limits
+            .iter_mut()
+            .filter(|limit| limit.resets_at.is_none_or(|resets_at| resets_at > at))
+            .collect();
+        let granted = active
+            .iter()
+            .map(|limit| limit.room)
+            .fold(want, f64::min)
+            .max(0.0);
+        for limit in &mut active {
+            limit.room -= granted;
+        }
+        granted
+    }
 }
 
 struct Claim<'a> {
     reset: ReadyReset<'a>,
     work: Work,
-    windows: f64,
     last: f64,
 }
 
@@ -322,34 +339,34 @@ impl Quota<'_> {
         )
     }
 
-    fn fresh_windows(&self) -> f64 {
-        self.ceiling.map_or(1.0, |ceiling| ceiling.min(1.0))
+    fn budget_after_burn(&self) -> Budget {
+        let mut budget = self.budget.clone();
+        budget.take(self.resets_at, self.left);
+        budget
     }
 
     fn claims<'r>(
         &self,
-        committed: f64,
+        budget: &mut Budget,
         resets: Vec<ReadyReset<'r>>,
     ) -> (Vec<Claim<'r>>, Vec<ReadyReset<'r>>) {
         let full = self.full();
-        let mut room = self.ceiling.map(|ceiling| (ceiling - committed).max(0.0));
         let mut claims = Vec::new();
         let mut spare = Vec::new();
         for mut reset in resets {
             let count = reset.count();
-            let (usable, windows, last) = match room {
-                None => (count, count as f64, 1.0),
-                Some(room) => {
-                    let windows = room.min(count as f64);
-                    let usable = u128::try_from(windows.ceil() as i64).unwrap_or(0);
-                    (usable, windows, windows - usable.saturating_sub(1) as f64)
-                }
+            let want = count as f64;
+            let windows = budget.take(reset.expires_at, want);
+            let (usable, last) = if windows >= want {
+                (count, 1.0)
+            } else {
+                let usable = u128::try_from(windows.ceil() as i64).unwrap_or(0);
+                (usable, windows - usable.saturating_sub(1) as f64)
             };
             if usable == 0 || windows <= EPSILON {
                 spare.push(reset);
                 continue;
             }
-            room = room.map(|room| room - windows);
             let kept = reset.take(usable);
             if reset.count() > 0 {
                 spare.push(reset);
@@ -357,7 +374,6 @@ impl Quota<'_> {
             claims.push(Claim {
                 work: Work::fraction(windows, full, kept.expires_at),
                 reset: kept,
-                windows,
                 last,
             });
         }
@@ -495,7 +511,7 @@ fn account_candidate(
             } else {
                 (&[][..], &[][..])
             };
-            let mut steps = pool_steps(
+            let steps = pool_steps(
                 view,
                 account,
                 &quotas[pool_idx],
@@ -503,7 +519,6 @@ fn account_candidate(
                 pool_balances,
                 pool_unmatched,
             );
-            finalize_steps(&mut steps, failed);
             if let Some(candidate) =
                 build_candidate(view, group, account, SpendRoute::RunningClient, steps)
             {
@@ -511,8 +526,7 @@ fn account_candidate(
             }
         }
         if extras_target.is_none() && (!running_balances.is_empty() || !unmatched.is_empty()) {
-            let mut steps = standalone_steps(view, account, &running_balances, &unmatched);
-            finalize_steps(&mut steps, failed);
+            let steps = standalone_steps(view, account, &running_balances, &unmatched);
             if let Some(candidate) =
                 build_candidate(view, group, account, SpendRoute::RunningClient, steps)
             {
@@ -520,11 +534,10 @@ fn account_candidate(
             }
         }
     } else {
-        let mut running_steps = match quotas.first() {
+        let running_steps = match quotas.first() {
             Some(quota) => quota_steps(view, account, quota, &running_balances, &resets),
             None => standalone_steps(view, account, &running_balances, &resets),
         };
-        finalize_steps(&mut running_steps, failed);
         if let Some(candidate) = build_candidate(
             view,
             group,
@@ -542,8 +555,7 @@ fn account_candidate(
         if route_balances.is_empty() {
             continue;
         }
-        let mut steps = standalone_steps(view, account, &route_balances, &[]);
-        finalize_steps(&mut steps, failed);
+        let steps = standalone_steps(view, account, &route_balances, &[]);
         if let Some(candidate) = build_candidate(view, group, account, route, steps) {
             candidates.push(candidate);
         }
@@ -707,6 +719,26 @@ fn claim_pool_resets<'b>(
     (order, per_pool, unmatched)
 }
 
+fn lead_first(steps: &mut [Step], available_at: Timestamp) {
+    let lead = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| {
+            step.carries_work() && step.available_at.is_none_or(|at| at <= available_at)
+        })
+        .min_by_key(|(_, step)| step.work.iter().map(|work| work.due).min())
+        .map(|(index, _)| index);
+    if let Some(lead) = lead {
+        let group = steps[..lead]
+            .iter()
+            .rev()
+            .take_while(|step| step.waits())
+            .count()
+            + 1;
+        steps[..=lead].rotate_right(group);
+    }
+}
+
 fn finalize_steps(steps: &mut [Step], failed: bool) {
     if failed {
         for step in steps.iter_mut() {
@@ -725,8 +757,19 @@ fn build_candidate(
     group: &ProviderGroup,
     account: &AccountQuota,
     route: SpendRoute,
-    steps: Vec<Step>,
+    mut steps: Vec<Step>,
 ) -> Option<Candidate> {
+    let available_at = steps
+        .iter()
+        .filter(|step| step.carries_work())
+        .map(|step| step.available_at.unwrap_or(view.now))
+        .min()
+        .unwrap_or(view.now);
+    lead_first(&mut steps, available_at);
+    finalize_steps(
+        &mut steps,
+        matches!(account.outcome, LastOutcome::Failed { .. }),
+    );
     let step_deadline = |step: &Step| {
         if step.deadline_is_clock {
             let distance = text::rel(step.deadline_at.0.saturating_sub(view.now.0));
@@ -754,12 +797,6 @@ fn build_candidate(
         .iter()
         .flat_map(|step| step.work.iter().copied())
         .collect();
-    let available_at = steps
-        .iter()
-        .filter(|step| !step.work.is_empty())
-        .map(|step| step.available_at.unwrap_or(view.now))
-        .min()
-        .unwrap_or(view.now);
     let timing = Timing::new(view.now, available_at, &chain).unwrap_or(Timing {
         available_at: view.now,
         start_by: earliest.deadline_at,
@@ -1152,32 +1189,20 @@ fn limiting_meters<'a>(
         })
 }
 
-fn capped_burn_from(
+fn capped_budget(
     account: &AccountQuota,
     pool: &Meter,
-    resets_at: Timestamp,
     now: Timestamp,
     resets: &[ReadyReset<'_>],
-) -> Timestamp {
-    match matching_resets(resets, pool).min_by_key(|reset| reset.expires_at) {
-        Some(earliest) if earliest.expires_at <= resets_at => {
-            max_blocker_reset_before(account, pool, earliest, now).map_or(now, |at| at.max(now))
-        }
-        _ => resets_at,
+) -> Budget {
+    Budget {
+        limits: limiting_meters(account, pool, now, resets)
+            .map(|other| Limit {
+                resets_at: other.resets_at,
+                room: 1.0 - other.fraction().get(),
+            })
+            .collect(),
     }
-}
-
-fn capped_ceiling(
-    account: &AccountQuota,
-    pool: &Meter,
-    burn_from: Timestamp,
-    now: Timestamp,
-    resets: &[ReadyReset<'_>],
-) -> Option<f64> {
-    limiting_meters(account, pool, now, resets)
-        .filter(|other| other.resets_at.is_none_or(|at| at > burn_from))
-        .map(|other| 1.0 - other.fraction().get())
-        .min_by(f64::total_cmp)
 }
 
 fn cover(
@@ -1240,17 +1265,14 @@ fn quota_windows<'a>(
                     }
                     let has_reset = matching_resets(resets, meter).next().is_some();
                     if used >= 1.0 - EPSILON {
-                        let burn_from = capped_burn_from(account, meter, resets_at, now, resets);
-                        let ceiling = capped_ceiling(account, meter, burn_from, now, resets);
                         return (has_reset
-                            && !capped_blocked_by_limit(account, meter, resets_at, now, resets)
-                            && ceiling.is_none_or(|ceiling| ceiling > EPSILON))
-                        .then_some(Quota {
+                            && !capped_blocked_by_limit(account, meter, resets_at, now, resets))
+                        .then(|| Quota {
                             meter,
                             resets_at,
                             used,
                             left: 0.0,
-                            ceiling,
+                            budget: capped_budget(account, meter, now, resets),
                             unlock: None,
                         });
                     }
@@ -1262,7 +1284,16 @@ fn quota_windows<'a>(
                         resets_at,
                         used,
                         left: cover.left,
-                        ceiling: cover.ceiling,
+                        budget: Budget {
+                            limits: cover
+                                .ceiling
+                                .map(|room| Limit {
+                                    resets_at: None,
+                                    room,
+                                })
+                                .into_iter()
+                                .collect(),
+                        },
                         unlock: cover.unlock,
                     })
                 })
@@ -1575,11 +1606,10 @@ fn blocker_cleared_units(
         .filter(|&(idx, _)| idx != clear_idx)
         .map(|(_, reset)| reset.clone())
         .partition(|reset| reset.expires_at.0 <= quota.resets_at.0.saturating_add(DAY));
-    let (claims, spare) = quota.claims(quota.left, near);
+    let (claims, spare) = quota.claims(&mut quota.budget_after_burn(), near);
     let mut paced = vec![Claim {
         reset: clear_reset.clone(),
         work: Work::claim(clear_reset.expires_at),
-        windows: 0.0,
         last: 0.0,
     }];
     paced.extend(claims);
@@ -1671,7 +1701,8 @@ fn capped_rollover_units(
 ) -> (Vec<StepUnit>, StepUnit, Vec<StepUnit>) {
     let scope = name.to_ascii_lowercase();
     let full = quota.full();
-    let fresh_windows = quota.fresh_windows();
+    let mut budget = quota.budget.clone();
+    let fresh_windows = budget.take(quota.resets_at, 1.0);
     let fresh_work = Work::fraction(fresh_windows, full, quota.resets_at);
     let fresh = timing::span_text(fresh_work.secs);
     let horizon = quota.next_reset();
@@ -1679,7 +1710,7 @@ fn capped_rollover_units(
         .iter()
         .cloned()
         .partition(|reset| reset.expires_at <= horizon);
-    let (claims, spare) = quota.claims(fresh_windows, near);
+    let (claims, spare) = quota.claims(&mut budget, near);
     let base_due = claims
         .first()
         .map_or(horizon, |claim| claim.reset.expires_at);
@@ -1756,10 +1787,9 @@ fn capped_claim_units(
         });
     let near: Vec<_> = near.into_iter().map(|(_, reset)| reset.clone()).collect();
     let far: Vec<_> = far.into_iter().map(|(_, reset)| reset.clone()).collect();
-    let (claims, spare) = quota.claims(0.0, near);
-    let after_rollover = quota.ceiling.map_or(1.0, |ceiling| {
-        (ceiling - claims.iter().map(|claim| claim.windows).sum::<f64>()).clamp(0.0, 1.0)
-    });
+    let mut budget = quota.budget.clone();
+    let (claims, spare) = quota.claims(&mut budget, near);
+    let after_rollover = budget.take(quota.resets_at, 1.0);
     let pace = Pace::new(
         burn_start,
         claims.first().map_or(0.0, |claim| claim.last),
@@ -1953,7 +1983,7 @@ fn pool_steps(
     let (near, mut buffers): (Vec<_>, Vec<_>) = post_unlock_resets
         .into_iter()
         .partition(|reset| reset.expires_at.0 <= quota.resets_at.0.saturating_add(DAY));
-    let (collisions, spare) = quota.claims(quota.left, near);
+    let (collisions, spare) = quota.claims(&mut quota.budget_after_burn(), near);
     buffers.extend(spare);
     let (mut early_unmatched, late_unmatched): (Vec<_>, Vec<_>) =
         unmatched_resets.iter().copied().partition(|reset| {

@@ -1290,7 +1290,14 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     assert_eq!(session_reset_rows[0].deadline_at, at(HOUR));
     assert_eq!(
         session_reset_rows[0].recommendation,
-        "1. Spare reset; claim only at cap, before Today 23:37"
+        "1. Spend before Wed 00:37"
+    );
+    assert!(
+        session_reset_rows[0].steps.iter().any(|step| step
+            .recommendation
+            .ends_with("Spare reset; claim only at cap, before Today 23:37")),
+        "{:#?}",
+        session_reset_rows[0].steps
     );
 
     let narrow40 = render::plain(&spend_priority_lines(

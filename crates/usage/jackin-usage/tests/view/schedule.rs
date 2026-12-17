@@ -421,8 +421,9 @@ fn a_spare_first_step_never_carries_the_start_time_of_the_burn_after_it() {
     let plan = &spend_plan(&view)[0];
     let rows = spend_priority_rows(&view);
     assert_eq!(plan.start, StartState::By);
+    assert_eq!(plan.phases[0].summary, "Burn weekly; needs ~24h");
     assert!(
-        plan.phases[0].summary.starts_with("Spare reset;"),
+        plan.phases[1].summary.starts_with("Spare reset;"),
         "{:#?}",
         plan.phases
     );
@@ -493,10 +494,15 @@ fn a_blocked_first_step_never_carries_the_from_time_of_the_burn_after_it() {
     )]);
     let plan = &spend_plan(&view)[0];
     assert_eq!(plan.start, StartState::From, "{plan:#?}");
+    assert_eq!(
+        plan.phases[0].summary, "Wait for reset, then burn weekly (~24h)",
+        "{:#?}",
+        plan.phases
+    );
     assert!(
-        plan.phases[0]
+        plan.phases.iter().any(|phase| phase
             .summary
-            .starts_with("Spare reset; Weekly stays capped"),
+            .starts_with("Spare reset; Weekly stays capped")),
         "{:#?}",
         plan.phases
     );
@@ -943,4 +949,124 @@ fn a_capped_pool_that_rolls_over_behind_a_part_used_overall_window_burns_only_wh
             .any(|phase| phase.summary.starts_with("Spare reset;")),
         "{plan:#?}"
     );
+}
+
+fn gemini_behind_a_weekly_that_resets_between(resets: &[i64]) -> UsageView {
+    s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            resets
+                .iter()
+                .enumerate()
+                .map(|(index, &at)| s_reset("gemini", sat(at * HOUR), index))
+                .collect(),
+            s_meter("Weekly", Role::Overall, 0.75, sat(100 * HOUR)),
+            gemini_pool(1.0, sat(208 * HOUR), 7),
+        )],
+    )])
+}
+
+#[test]
+fn headroom_is_measured_when_each_step_burns_and_a_reset_window_stops_limiting() {
+    let view = gemini_behind_a_weekly_that_resets_between(&[19]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    assert_eq!(
+        plan.phases[0].summary, "Claim, then burn gemini weekly (~6h)",
+        "{plan:#?}"
+    );
+    let rollover = plan
+        .phases
+        .iter()
+        .find(|phase| phase.summary == "Burn gemini weekly again after rollover")
+        .unwrap_or_else(|| panic!("{plan:#?}"));
+    assert_eq!(rollover.starts_at, sat(208 * HOUR), "{plan:#?}");
+    assert_eq!(plan.start_by, sat(19 * HOUR - 6 * HOUR), "{plan:#?}");
+    assert_eq!(row.start_by, plan.start_by, "{row:#?}");
+
+    let later = gemini_behind_a_weekly_that_resets_between(&[19, 150]);
+    let plan = &spend_plan(&later)[0];
+    let second = plan
+        .phases
+        .iter()
+        .find(|phase| phase.summary.starts_with("Claim by "))
+        .unwrap_or_else(|| panic!("{plan:#?}"));
+    assert!(second.summary.ends_with("(~24h)"), "{plan:#?}");
+    assert!(
+        plan.phases
+            .iter()
+            .all(|phase| !phase.summary.starts_with("Spare reset")),
+        "{plan:#?}"
+    );
+}
+
+fn varied_views() -> Vec<UsageView> {
+    let kimi = s_account(
+        1,
+        "kimi",
+        vec![
+            s_reset("weekly", sat(5 * DAY), 0),
+            s_balance("booster", "Booster", 10.0, USD, Some(sat(36 * HOUR))),
+        ],
+        vec![s_meter("Weekly", Role::Overall, 1.0, sat(DAY))],
+    );
+    let waiting = s_account(
+        2,
+        "waiting",
+        vec![s_reset("weekly", sat(10 * HOUR), 0)],
+        vec![
+            s_meter("Session", Role::Overall, 1.0, sat(5 * HOUR)),
+            s_meter("Weekly", Role::Overall, 1.0, sat(3 * DAY)),
+        ],
+    );
+    let spare_first = s_account(
+        3,
+        "spare",
+        vec![s_reset("session", sat(DAY), 0)],
+        vec![s_meter("Weekly", Role::Overall, 0.0, sat(5 * DAY))],
+    );
+    vec![
+        fleet_view(),
+        s_view(vec![
+            s_group(UsageProvider::Kimi, vec![kimi]),
+            s_group(UsageProvider::Claude, vec![waiting, spare_first]),
+        ]),
+        capped_gemini_behind(0.0),
+        capped_gemini_behind(0.9),
+        capped_gemini_behind(1.0),
+        gemini_behind_a_weekly_that_resets_between(&[19, 150]),
+        two_weekly_credits(DAY, DAY + 6 * HOUR),
+        s_view(vec![s_group(
+            UsageProvider::Claude,
+            vec![covered(
+                1,
+                vec![
+                    s_reset("gemini", sat(2 * DAY), 0),
+                    s_reset("weekly", sat(6 * DAY), 1),
+                ],
+                s_meter("Weekly", Role::Overall, 1.0, sat(4 * DAY)),
+                gemini_pool(0.0, sat(20 * DAY), 30),
+            )],
+        )]),
+    ]
+}
+
+#[test]
+fn the_table_first_line_is_the_step_the_plan_leads_with() {
+    for view in varied_views() {
+        let plans = spend_plan(&view);
+        let rows = spend_priority_rows(&view);
+        assert_eq!(plans.len(), rows.len());
+        for (plan, row) in plans.iter().zip(&rows) {
+            let first = text_after_number(&row.steps[0].recommendation);
+            assert_eq!(text_after_number(&row.recommendation), first);
+            assert_eq!(plan.phases[0].summary, first, "{plan:#?}");
+            assert!(
+                plan.current_action.ends_with(&format!(": {first}")),
+                "{}: {first}",
+                plan.current_action
+            );
+        }
+    }
 }
