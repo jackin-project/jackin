@@ -452,3 +452,51 @@ async fn verify_set_email_rejections_and_labels(
     assert_eq!(find_row(or_dup_id)?["label"], "");
     Ok(())
 }
+
+#[tokio::test]
+async fn ls_hints_keep_the_organization_they_were_printed_in() -> TestResult {
+    guard(async {
+        let world = World::builder().build()?;
+        let harness = Harness::new(&world);
+        seeded(&world, &harness)?;
+        let rows = harness.run(&["account", "usage", "ls", "--json"]).await?;
+        rows.ok()?;
+        let rows = rows.value()?;
+        let duplicated = rows
+            .as_array()
+            .ok_or("rows")?
+            .iter()
+            .find(|row| row["status"] == "failing")
+            .and_then(|row| row["email"].as_str())
+            .ok_or("failing email")?
+            .to_owned();
+        harness.run(&["org", "create", "alpha"]).await?.ok()?;
+        harness
+            .run(&["org", "assign", "alpha", &duplicated])
+            .await?
+            .ok()?;
+        let scoped = harness
+            .run(&["account", "usage", "ls", "--org", "alpha"])
+            .await?;
+        scoped.ok()?;
+        let flat = scoped
+            .stdout
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let hints = flat.matches("jackin account usage ls --wide").count();
+        assert!(hints > 0, "{}", scoped.stdout);
+        assert_eq!(
+            flat.matches("jackin account usage ls --wide --org alpha")
+                .count(),
+            hints,
+            "{}",
+            scoped.stdout
+        );
+        let everyone = harness.run(&["account", "usage", "ls"]).await?;
+        everyone.ok()?;
+        assert!(!everyone.stdout.contains("--org"), "{}", everyone.stdout);
+        Ok(())
+    })
+    .await
+}

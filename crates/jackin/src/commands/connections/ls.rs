@@ -270,6 +270,7 @@ fn summary(view: &UsageView, ctx: Ctx) -> Vec<Line> {
 }
 
 fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
+    let ls_wide = text::scoped_command(LS_WIDE, view.organization.as_deref());
     let mut lines = Vec::new();
     let mut duplicated = false;
     for entry in &view.attention {
@@ -331,10 +332,10 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
     } else if !signing_in.is_empty() {
         lines.extend(flagged(
             &format!(
-                "! {} to sign in again: {RECONNECT_HINT} (IDs: {LS_WIDE})",
+                "! {} to sign in again: {RECONNECT_HINT} (IDs: {ls_wide})",
                 text::plural(signing_in.len(), "account")
             ),
-            &[RECONNECT_HINT.to_owned(), LS_WIDE.to_owned()],
+            &[RECONNECT_HINT.to_owned(), ls_wide.clone()],
             Tone::Warn,
             ctx,
         ));
@@ -357,10 +358,10 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
     } else if !recapturing.is_empty() {
         lines.extend(flagged(
             &format!(
-                "! {} to re-capture: {CAPTURE_HINT} (IDs: {LS_WIDE})",
+                "! {} to re-capture: {CAPTURE_HINT} (IDs: {ls_wide})",
                 text::plural(recapturing.len(), "account")
             ),
-            &[CAPTURE_HINT.to_owned(), LS_WIDE.to_owned()],
+            &[CAPTURE_HINT.to_owned(), ls_wide.clone()],
             Tone::Warn,
             ctx,
         ));
@@ -397,17 +398,23 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
     }
     if duplicated && !wide {
         lines.extend(indented(
-            &format!("IDs: {LS_WIDE} · remove one: {RM_HINT}"),
-            &[LS_WIDE.to_owned(), RM_HINT.to_owned()],
+            &format!("IDs: {ls_wide} · remove one: {RM_HINT}"),
+            &[ls_wide.clone(), RM_HINT.to_owned()],
             Tone::Plain,
             ctx,
         ));
     }
-    missing_email_footnotes(view, wide, ctx, &mut lines);
+    missing_email_footnotes(view, wide, &ls_wide, ctx, &mut lines);
     lines
 }
 
-fn missing_email_footnotes(view: &UsageView, wide: bool, ctx: Ctx, lines: &mut Vec<Line>) {
+fn missing_email_footnotes(
+    view: &UsageView,
+    wide: bool,
+    ls_wide: &str,
+    ctx: Ctx,
+    lines: &mut Vec<Line>,
+) {
     let missing_email: Vec<(&ProviderGroup, &AccountQuota)> = view
         .accounts()
         .filter(|(_, quota)| quota.has_missing_email())
@@ -431,10 +438,10 @@ fn missing_email_footnotes(view: &UsageView, wide: bool, ctx: Ctx, lines: &mut V
             format!("{} accounts have no email", missing_email.len())
         };
         lines.extend(flagged(
-            &format!("! {subject}: {hint} (IDs: {LS_WIDE})"),
+            &format!("! {subject}: {hint} (IDs: {ls_wide})"),
             &[
                 "jackin account usage set-email".to_owned(),
-                LS_WIDE.to_owned(),
+                ls_wide.to_owned(),
             ],
             Tone::Warn,
             ctx,
