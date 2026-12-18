@@ -19,7 +19,7 @@ use super::model::{
 use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
 use super::resets::reset_credits;
 use super::text::{self, Part};
-use super::timing::{self, StartState, Timing, Work};
+use super::timing::{self, Claims, Job, StartState, Timeline, Timing, Work};
 
 const ORDER_NOTE: &str =
     "Ordered by latest safe start: deadline minus burn time, if a full weekly window takes 24h.";
@@ -183,13 +183,17 @@ pub(super) struct Step {
     plan_tone: Tone,
     pub(super) reset_credits: Vec<(usize, u128)>,
     pace: Option<Pace>,
-    work: Vec<Work>,
+    work: Option<Work>,
     pub(super) available_at: Option<Timestamp>,
+    free: bool,
+    refill: bool,
+    after_refill: Option<Timestamp>,
+    shadow: Option<Job>,
 }
 
 impl Step {
     pub(super) fn carries_work(&self) -> bool {
-        !self.work.is_empty()
+        self.work.is_some()
     }
 
     fn is_obligation(&self) -> bool {
@@ -197,7 +201,28 @@ impl Step {
     }
 
     fn waits(&self) -> bool {
-        self.kind == SpendKind::QuotaWindow && self.work.is_empty()
+        self.kind == SpendKind::QuotaWindow && self.work.is_none()
+    }
+
+    fn job(&self, now: Timestamp) -> Option<Job> {
+        let release = self.available_at.unwrap_or(now).max(now);
+        let (secs, due, chained) = match self.work {
+            Some(work) => (work.secs, work.due, !self.free),
+            None if self.waits() => (0, self.deadline_at, true),
+            None => return None,
+        };
+        Some(Job {
+            secs,
+            release,
+            due,
+            chained,
+            claims: (self.kind == SpendKind::ResetCredit).then(|| Claims {
+                count: self.work.map_or(1, |work| work.claims),
+                span: self.work.map_or(0, |work| work.span),
+            }),
+            refill: self.refill,
+            gate: self.after_refill,
+        })
     }
 
     pub(super) fn required_rate(&self) -> Option<f64> {
@@ -205,15 +230,35 @@ impl Step {
     }
 
     pub(super) fn window(&self, now: Timestamp) -> (Timestamp, Timestamp) {
-        let due = self.work.iter().map(|work| work.due).max();
         (
             self.available_at.unwrap_or(now).max(now),
-            due.unwrap_or(self.deadline_at),
+            self.work.map_or(self.deadline_at, |work| work.due),
         )
     }
 
     fn working(mut self, work: Work) -> Self {
-        self.work.push(work);
+        self.work = Some(work);
+        self
+    }
+
+    fn free(mut self) -> Self {
+        self.free = true;
+        self
+    }
+
+    fn refilling(mut self) -> Self {
+        self.free = true;
+        self.refill = true;
+        self
+    }
+
+    fn after_refill(mut self, at: Timestamp) -> Self {
+        self.after_refill = Some(at);
+        self
+    }
+
+    fn shadowing(mut self, job: Job) -> Self {
+        self.shadow = Some(job);
         self
     }
 
@@ -344,6 +389,19 @@ impl Quota<'_> {
         )
     }
 
+    fn refill_job(&self) -> Job {
+        let fresh = self.budget.clone().take(self.resets_at, 1.0);
+        Job {
+            secs: Work::fraction(fresh, self.full(), self.resets_at).secs,
+            release: self.resets_at,
+            due: self.next_reset(),
+            chained: false,
+            claims: None,
+            refill: true,
+            gate: None,
+        }
+    }
+
     fn budget_after_burn(&self) -> Budget {
         let mut budget = self.budget.clone();
         budget.take(self.resets_at, self.left);
@@ -377,7 +435,8 @@ impl Quota<'_> {
                 spare.push(reset);
             }
             claims.push(Claim {
-                work: Work::fraction(windows, full, kept.expires_at),
+                work: Work::fraction(windows, full, kept.expires_at)
+                    .spanning(i64::try_from(usable).unwrap_or(i64::MAX), full),
                 reset: kept,
                 last,
             });
@@ -724,22 +783,42 @@ fn claim_pool_resets<'b>(
     (order, per_pool, unmatched)
 }
 
-fn lead_first(steps: &mut [Step], start: Timestamp) {
-    let lead = steps
+fn jobs_of(now: Timestamp, steps: &[Step]) -> (Vec<usize>, Vec<Job>) {
+    let (mut indices, mut jobs): (Vec<usize>, Vec<Job>) = steps
         .iter()
         .enumerate()
-        .filter(|(_, step)| step.carries_work() && step.available_at.is_none_or(|at| at <= start))
-        .min_by_key(|(_, step)| step.work.iter().map(|work| work.due).min())
-        .map(|(index, _)| index);
-    if let Some(lead) = lead {
-        let group = steps[..lead]
-            .iter()
-            .rev()
-            .take_while(|step| step.waits())
-            .count()
-            + 1;
-        steps[..=lead].rotate_right(group);
+        .filter_map(|(index, step)| step.job(now).map(|job| (index, job)))
+        .unzip();
+    if !jobs.iter().any(|job| job.refill) {
+        for shadow in steps.iter().filter_map(|step| step.shadow) {
+            indices.push(steps.len());
+            jobs.push(shadow);
+        }
     }
+    (indices, jobs)
+}
+
+fn timeline_of(now: Timestamp, steps: &[Step]) -> Option<Timeline> {
+    timing::timeline(now, &jobs_of(now, steps).1)
+}
+
+fn arrange(now: Timestamp, steps: Vec<Step>) -> (Vec<Step>, Option<Timeline>) {
+    let (indices, jobs) = jobs_of(now, &steps);
+    let timeline = timing::timeline(now, &jobs);
+    let mut slots: Vec<Option<Step>> = steps.into_iter().map(Some).collect();
+    let mut arranged = Vec::with_capacity(slots.len());
+    if let Some(timeline) = &timeline {
+        arranged.extend(
+            timeline
+                .order
+                .iter()
+                .filter_map(|&job| slots.get_mut(indices[job]).and_then(Option::take)),
+        );
+    }
+    let mut rest: Vec<Step> = slots.into_iter().flatten().collect();
+    rest.sort_by_key(|step| (step.deadline_at, step.kind));
+    arranged.extend(rest);
+    (arranged, timeline)
 }
 
 fn finalize_steps(steps: &mut [Step], failed: bool) {
@@ -760,23 +839,22 @@ fn build_candidate(
     group: &ProviderGroup,
     account: &AccountQuota,
     route: SpendRoute,
-    mut steps: Vec<Step>,
+    steps: Vec<Step>,
 ) -> Option<Candidate> {
     let available_at = steps
         .iter()
         .filter(|step| step.carries_work())
-        .map(|step| step.available_at.unwrap_or(view.now))
+        .map(|step| step.available_at.unwrap_or(view.now).max(view.now))
         .min()
         .unwrap_or(view.now);
-    let chain: Vec<Work> = steps
-        .iter()
-        .flat_map(|step| step.work.iter().copied())
-        .collect();
-    let timing = Timing::new(view.now, available_at, &chain).unwrap_or(Timing {
-        available_at: view.now,
-        start_by: steps.iter().map(|step| step.deadline_at).min()?,
-    });
-    lead_first(&mut steps, timing.key(view.now));
+    let (mut steps, timeline) = arrange(view.now, steps);
+    let timing = Timing {
+        available_at,
+        start_by: match timeline {
+            Some(timeline) => timeline.start_by,
+            None => steps.iter().map(|step| step.deadline_at).min()?,
+        },
+    };
     finalize_steps(
         &mut steps,
         matches!(account.outcome, LastOutcome::Failed { .. }),
@@ -1327,7 +1405,7 @@ fn standalone_steps(
     balances: &[Balance<'_>],
     resets: &[ReadyReset<'_>],
 ) -> Vec<Step> {
-    let mut steps: Vec<_> = balances
+    balances
         .iter()
         .map(|balance| balance_step(view, balance))
         .chain(
@@ -1335,34 +1413,19 @@ fn standalone_steps(
                 .iter()
                 .map(|reset| unmatched_reset_step(view, account, reset)),
         )
-        .collect();
-    steps.sort_by_key(|step| (step.deadline_at, step.kind));
-    steps
-}
-
-fn early_quota_steps(
-    view: &UsageView,
-    account: &AccountQuota,
-    balances: &[Balance<'_>],
-    early_unmatched: Vec<&ReadyReset<'_>>,
-) -> Vec<Step> {
-    let mut steps: Vec<_> = balances
-        .iter()
-        .map(|balance| balance_step(view, balance))
-        .chain(
-            early_unmatched
-                .into_iter()
-                .map(|reset| unmatched_reset_step(view, account, reset)),
-        )
-        .collect();
-    steps.sort_by_key(|step| (step.deadline_at, step.kind));
-    steps
+        .collect()
 }
 
 enum ResetUse {
-    Work { full: i64 },
+    Work {
+        full: i64,
+    },
     Spare,
-    Blocked { name: String, at: Option<Timestamp> },
+    Blocked {
+        name: String,
+        at: Option<Timestamp>,
+        full: i64,
+    },
 }
 
 fn reset_use(account: &AccountQuota, reset: &ReadyReset<'_>, now: Timestamp) -> ResetUse {
@@ -1421,28 +1484,41 @@ fn reset_use(account: &AccountQuota, reset: &ReadyReset<'_>, now: Timestamp) -> 
             } else {
                 None
             };
-            Some((at, last.name.clone()))
+            Some((
+                at,
+                last.name.clone(),
+                timing::full_burn_secs(target.window_secs),
+            ))
         })
-        .min_by_key(|(at, _)| at.unwrap_or(Timestamp(i64::MAX)))
-        .map_or(ResetUse::Spare, |(at, name)| ResetUse::Blocked { name, at })
+        .min_by_key(|(at, _, _)| at.unwrap_or(Timestamp(i64::MAX)))
+        .map_or(ResetUse::Spare, |(at, name, full)| ResetUse::Blocked {
+            name,
+            at,
+            full,
+        })
 }
 
 fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyReset<'_>) -> Step {
     match reset_use(account, reset, view.now) {
         ResetUse::Spare => buffer_reset_step(view, reset),
-        ResetUse::Blocked { name, at } => {
-            let plan = match at.filter(|&at| at < reset.expires_at) {
-                Some(at) => format!(
+        ResetUse::Blocked { name, at, full } => {
+            if let Some(at) = at.filter(|&at| at < reset.expires_at) {
+                let plan = format!(
                     "Claim after {name} resets {}, by {}",
                     clock_at(view, at),
                     clock_at(view, reset.expires_at)
-                ),
-                None => format!(
+                );
+                reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+                    .working(Work::windows(reset.count(), full, reset.expires_at))
+                    .available_from(at)
+                    .free()
+            } else {
+                let plan = format!(
                     "Spare reset; {name} stays capped until after it expires, {}",
                     deadline_date(view, reset.expires_at)
-                ),
-            };
-            reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+                );
+                reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+            }
         }
         ResetUse::Work { full } => {
             let work = Work::windows(reset.count(), full, reset.expires_at);
@@ -1458,6 +1534,7 @@ fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyR
                 None,
             )
             .working(work)
+            .free()
         }
     }
 }
@@ -1560,14 +1637,17 @@ fn active_colliding_units(
         burn_plan(view, quota, &scope)
     };
     let pace = quota_pace(view, quota, collisions, None);
-    let mut primary_steps =
-        vec![quota_step(view, quota, name, plan, pace).working(quota.work(effective))];
+    let mut primary_steps = vec![
+        quota_step(view, quota, name, plan, pace)
+            .working(quota.work(effective))
+            .shadowing(quota.refill_job()),
+    ];
     let (first_collisions, later_collisions) =
         collisions.split_at(collisions.partition_point(|claim| claim.reset.expires_at == cutoff));
     primary_steps.extend(
         first_collisions
             .iter()
-            .map(|claim| claim_again_step(view, claim, None)),
+            .map(|claim| claim_again_step(view, claim, None).after_refill(quota.resets_at)),
     );
     let mut extras: Vec<_> = later_collisions
         .iter()
@@ -1575,7 +1655,7 @@ fn active_colliding_units(
             sort_at: claim.reset.expires_at,
             kind: UnitKind::Reset,
             order_pos,
-            steps: vec![claim_again_step(view, claim, None)],
+            steps: vec![claim_again_step(view, claim, None).after_refill(quota.resets_at)],
         })
         .chain(buffers.iter().map(|reset| StepUnit {
             sort_at: reset.expires_at,
@@ -1605,12 +1685,15 @@ fn blocker_cleared_units(
     order_pos: usize,
 ) -> (Vec<StepUnit>, StepUnit, Vec<StepUnit>) {
     let scope = name.to_ascii_lowercase();
-    let clear_reset = &pool_resets[clear_idx];
+    let mut remainder = pool_resets[clear_idx].clone();
+    let cleared = remainder.take(1);
+    let clear_reset = &cleared;
     let (near, far): (Vec<_>, Vec<_>) = pool_resets
         .iter()
         .enumerate()
         .filter(|&(idx, _)| idx != clear_idx)
         .map(|(_, reset)| reset.clone())
+        .chain((remainder.count() > 0).then_some(remainder))
         .partition(|reset| reset.expires_at.0 <= quota.resets_at.0.saturating_add(DAY));
     let (claims, spare) = quota.claims(&mut quota.budget_after_burn(), near);
     let mut paced = vec![Claim {
@@ -1649,12 +1732,18 @@ fn blocker_cleared_units(
                 ),
                 pace,
             )
-            .working(quota.work(quota.resets_at)),
+            .working(quota.work(quota.resets_at))
+            .shadowing(quota.refill_job()),
         ],
     };
     let mut extras: Vec<_> = paced[1..]
         .iter()
-        .map(|claim| (claim.reset.expires_at, claim_again_step(view, claim, None)))
+        .map(|claim| {
+            (
+                claim.reset.expires_at,
+                claim_again_step(view, claim, None).after_refill(quota.resets_at),
+            )
+        })
         .chain(
             spare
                 .iter()
@@ -1672,57 +1761,41 @@ fn blocker_cleared_units(
     (claim, burn, extras)
 }
 
-fn capped_pool_units(
+fn capped_pool_steps(
     view: &UsageView,
     account: &AccountQuota,
     quota: &Quota<'_>,
     name: &str,
     pool_resets: &[ReadyReset<'_>],
-    earliest_idx: usize,
-    order_pos: usize,
-) -> (Vec<StepUnit>, StepUnit, Vec<StepUnit>) {
-    let (leading, burn, mut extras) = if claims_wait_for_rollover(quota, pool_resets) {
-        capped_rollover_units(view, quota, name, pool_resets, order_pos)
-    } else {
-        capped_claim_units(
-            view,
-            account,
-            quota,
-            name,
-            pool_resets,
-            earliest_idx,
-            order_pos,
-        )
+    balances: &[Balance<'_>],
+    unmatched_resets: &[&ReadyReset<'_>],
+) -> Vec<Step> {
+    let Some((earliest_idx, earliest)) = pool_resets
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, reset)| reset.expires_at)
+    else {
+        return standalone_steps(view, account, balances, &[]);
     };
-    extras.sort_by_key(|unit| (unit.sort_at, unit.kind, unit.order_pos));
-    (leading, burn, extras)
-}
-
-fn claims_wait_for_rollover(quota: &Quota<'_>, pool_resets: &[ReadyReset<'_>]) -> bool {
-    let full = quota.full();
-    let fresh = quota.budget.clone().take(quota.resets_at, 1.0);
-    let mut cap_at = quota
-        .resets_at
-        .0
-        .saturating_add(Work::fraction(fresh, full, quota.resets_at).secs);
-    let mut ordered: Vec<_> = pool_resets.iter().collect();
-    ordered.sort_by_key(|reset| reset.expires_at);
-    let horizon = quota.next_reset();
-    for reset in ordered {
-        if reset.expires_at > horizon {
-            break;
-        }
-        if quota.resets_at >= reset.expires_at {
-            return false;
-        }
-        let windows = i64::try_from(reset.count()).unwrap_or(i64::MAX);
-        let last_claim_at = cap_at.saturating_add(full.saturating_mul(windows.saturating_sub(1)));
-        if last_claim_at > reset.expires_at.0 {
-            return false;
-        }
-        cap_at = cap_at.saturating_add(full.saturating_mul(windows));
+    let claim_now = || {
+        let units = capped_claim_units(view, account, quota, name, pool_resets, earliest_idx, 0);
+        paired_pool_steps(view, account, balances, unmatched_resets, units)
+    };
+    if quota.resets_at >= earliest.expires_at {
+        return claim_now();
     }
-    true
+    let waiting = paired_pool_steps(
+        view,
+        account,
+        balances,
+        unmatched_resets,
+        capped_rollover_units(view, quota, name, pool_resets, 0),
+    );
+    if timeline_of(view.now, &waiting).is_some_and(|timeline| timeline.feasible) {
+        waiting
+    } else {
+        claim_now()
+    }
 }
 
 fn capped_rollover_units(
@@ -1823,12 +1896,6 @@ fn capped_claim_units(
     let mut budget = quota.budget.clone();
     let (claims, spare) = quota.claims(&mut budget, near);
     let after_rollover = budget.take(quota.resets_at, 1.0);
-    let refill_due = claims
-        .iter()
-        .map(|claim| claim.reset.expires_at)
-        .filter(|&at| at > quota.resets_at)
-        .max()
-        .map_or(quota.next_reset(), |at| at.min(quota.next_reset()));
     let pace = Pace::new(
         burn_start,
         claims.first().map_or(0.0, |claim| claim.last),
@@ -1874,7 +1941,9 @@ fn capped_claim_units(
             kind: UnitKind::Branch2Claim,
             order_pos,
             steps: vec![
-                claim_step(view, &first.reset, claim_plan, first.work).available_from(burn_start),
+                claim_step(view, &first.reset, claim_plan, first.work)
+                    .available_from(burn_start)
+                    .after_refill(quota.resets_at),
             ],
         });
     }
@@ -1884,7 +1953,7 @@ fn capped_claim_units(
         .map(|claim| {
             (
                 claim.reset.expires_at,
-                claim_again_step(view, claim, Some(burn_start)),
+                claim_again_step(view, claim, Some(burn_start)).after_refill(quota.resets_at),
             )
         })
         .chain(
@@ -1918,8 +1987,9 @@ fn capped_claim_units(
                         ),
                         pace,
                     )
-                    .working(Work::fraction(after_rollover, full, refill_due))
-                    .available_from(quota.resets_at),
+                    .working(Work::fraction(after_rollover, full, quota.next_reset()))
+                    .available_from(quota.resets_at)
+                    .refilling(),
                 ]
             } else {
                 Vec::new()
@@ -1936,59 +2006,18 @@ fn paired_pool_steps(
     unmatched_resets: &[&ReadyReset<'_>],
     (leading, burn, extras): (Vec<StepUnit>, StepUnit, Vec<StepUnit>),
 ) -> Vec<Step> {
-    let early_cutoff = leading.first().map_or(burn.sort_at, |unit| {
-        if unit.kind == UnitKind::Branch2Claim {
-            unit.sort_at
-        } else {
-            unit.sort_at.min(burn.sort_at)
-        }
-    });
-    let balance_split = balances.partition_point(|balance| balance.expires_at < early_cutoff);
-    let (early_unmatched, late_unmatched): (Vec<_>, Vec<_>) = unmatched_resets
-        .iter()
-        .copied()
-        .partition(|reset| reset.expires_at < early_cutoff);
-    let mut steps = early_quota_steps(view, account, &balances[..balance_split], early_unmatched);
-    steps.extend(leading.into_iter().flat_map(|unit| unit.steps));
-    let rollover = burn.steps.first().and_then(|step| step.available_at);
-    let mut following: Vec<_> = extras
+    leading
         .into_iter()
+        .chain(std::iter::once(burn))
+        .chain(extras)
         .flat_map(|unit| unit.steps)
+        .chain(balances.iter().map(|balance| balance_step(view, balance)))
         .chain(
-            balances[balance_split..]
+            unmatched_resets
                 .iter()
-                .map(|balance| balance_step(view, balance)),
-        )
-        .chain(
-            late_unmatched
-                .into_iter()
                 .map(|reset| unmatched_reset_step(view, account, reset)),
         )
-        .collect();
-    following.sort_by_key(|step| (step.deadline_at, step.kind));
-    let burn_ends = rollover.map(|at| {
-        burn.steps
-            .iter()
-            .flat_map(|step| &step.work)
-            .fold(at.0, |end, work| end.saturating_add(work.secs))
-    });
-    let burn_due = burn
-        .steps
-        .iter()
-        .flat_map(|step| &step.work)
-        .map(|work| work.due)
-        .max();
-    let (mut following, after_rollover): (Vec<_>, Vec<_>) =
-        following.into_iter().partition(|step| {
-            rollover.is_some_and(|at| step.deadline_at <= at)
-                || (step.kind == SpendKind::ExpiringBalance
-                    && burn_due.is_some_and(|due| step.deadline_at < due))
-                || burn_ends.is_some_and(|end| step.deadline_at.0 < end)
-        });
-    steps.append(&mut following);
-    steps.extend(burn.steps);
-    steps.extend(after_rollover);
-    steps
+        .collect()
 }
 
 fn quota_steps(
@@ -2023,17 +2052,19 @@ fn pool_steps(
 ) -> Vec<Step> {
     let name = quota_name(account, quota.meter);
     if quota.used >= 1.0 - EPSILON {
-        if let Some((earliest_idx, _)) = pool_resets
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, reset)| reset.expires_at)
-        {
-            let units =
-                capped_pool_units(view, account, quota, name, &pool_resets, earliest_idx, 0);
-            return paired_pool_steps(view, account, balances, unmatched_resets, units);
+        if pool_resets.is_empty() {
+            let owned_resets: Vec<_> = unmatched_resets.iter().copied().cloned().collect();
+            return standalone_steps(view, account, balances, &owned_resets);
         }
-        let owned_resets: Vec<_> = unmatched_resets.iter().copied().cloned().collect();
-        return standalone_steps(view, account, balances, &owned_resets);
+        return capped_pool_steps(
+            view,
+            account,
+            quota,
+            name,
+            &pool_resets,
+            balances,
+            unmatched_resets,
+        );
     }
     if let Some((clear_idx, _)) = blocker_clearing_reset(account, quota, view.now, &pool_resets) {
         let units = blocker_cleared_units(view, quota, name, &pool_resets, clear_idx, 0);
@@ -2049,31 +2080,21 @@ fn pool_steps(
         .partition(|reset| reset.expires_at.0 <= quota.resets_at.0.saturating_add(DAY));
     let (collisions, spare) = quota.claims(&mut quota.budget_after_burn(), near);
     buffers.extend(spare);
-    let (mut early_unmatched, late_unmatched): (Vec<_>, Vec<_>) =
-        unmatched_resets.iter().copied().partition(|reset| {
-            reset.expires_at < quota.resets_at
-                && collisions
-                    .first()
-                    .is_none_or(|first| reset.expires_at < first.reset.expires_at)
-        });
-    early_unmatched.extend(pre_unlock_resets.iter());
-    early_unmatched.sort_by_key(|reset| reset.expires_at);
-    let cutoff = collisions.first().map(|claim| claim.reset.expires_at);
-    let balance_split = balances.partition_point(|balance| {
-        balance.expires_at < quota.resets_at && cutoff.is_none_or(|at| balance.expires_at <= at)
-    });
-    let mut steps = early_quota_steps(view, account, &balances[..balance_split], early_unmatched);
-    let mut following: Vec<_> = balances[balance_split..]
+    let mut steps: Vec<Step> = balances
         .iter()
         .map(|balance| balance_step(view, balance))
         .chain(
-            late_unmatched
-                .into_iter()
+            unmatched_resets
+                .iter()
+                .copied()
+                .chain(pre_unlock_resets.iter())
                 .map(|reset| unmatched_reset_step(view, account, reset)),
         )
         .collect();
     if let Some(unlock) = &quota.unlock {
-        let due = cutoff.map_or(quota.resets_at, |at| at.min(quota.resets_at));
+        let due = collisions.first().map_or(quota.resets_at, |claim| {
+            claim.reset.expires_at.min(quota.resets_at)
+        });
         let tone = if quota.resets_at.0.saturating_sub(unlock.at.0) <= DAY {
             Tone::Warn
         } else {
@@ -2094,17 +2115,16 @@ fn pool_steps(
                     ),
                     tone,
                 ),
-                pace.clone(),
+                pace,
             )
             .working(quota.work(due))
-            .available_from(unlock.at),
+            .available_from(unlock.at)
+            .shadowing(quota.refill_job()),
         );
-        following.extend(
-            collisions
-                .iter()
-                .map(|claim| claim_again_step(view, claim, Some(unlock.at))),
-        );
-        following.extend(buffers.iter().map(|reset| buffer_reset_step(view, reset)));
+        steps.extend(collisions.iter().map(|claim| {
+            claim_again_step(view, claim, Some(unlock.at)).after_refill(quota.resets_at)
+        }));
+        steps.extend(buffers.iter().map(|reset| buffer_reset_step(view, reset)));
     } else if collisions.is_empty() {
         steps.push(
             quota_step(
@@ -2116,25 +2136,12 @@ fn pool_steps(
             )
             .working(quota.work(quota.resets_at)),
         );
-        following.extend(buffers.iter().map(|reset| buffer_reset_step(view, reset)));
+        steps.extend(buffers.iter().map(|reset| buffer_reset_step(view, reset)));
     } else {
         let (primary, extras) = active_colliding_units(view, quota, name, &collisions, &buffers, 0);
         steps.extend(primary.steps);
-        following.extend(extras.into_iter().flat_map(|unit| unit.steps));
+        steps.extend(extras.into_iter().flat_map(|unit| unit.steps));
     }
-    following.sort_by_key(|step| (step.deadline_at, step.kind));
-    let first_claim = steps
-        .iter()
-        .position(|step| step.kind == SpendKind::ResetCredit && step.carries_work());
-    if let Some(at) = first_claim {
-        let claim_due = steps[at].deadline_at;
-        let (earlier, later): (Vec<_>, Vec<_>) = following.into_iter().partition(|step| {
-            step.kind == SpendKind::ExpiringBalance && step.deadline_at < claim_due
-        });
-        steps.splice(at..at, earlier);
-        following = later;
-    }
-    steps.extend(following);
     steps
 }
 
@@ -2186,8 +2193,12 @@ fn quota_step(
         plan_tone,
         reset_credits: Vec::new(),
         pace: Some(pace),
-        work: Vec::new(),
+        work: None,
         available_at: None,
+        free: false,
+        refill: false,
+        after_refill: None,
+        shadow: None,
     }
 }
 
@@ -2223,11 +2234,17 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
         plan_tone: tone,
         reset_credits: Vec::new(),
         pace: None,
-        work: vec![Work {
+        work: Some(Work {
             secs: DAY,
             due: balance.expires_at,
-        }],
+            span: 0,
+            claims: 1,
+        }),
         available_at: None,
+        free: true,
+        refill: false,
+        after_refill: None,
+        shadow: None,
     }
 }
 
@@ -2258,8 +2275,12 @@ fn reset_step(
         plan_tone,
         reset_credits,
         pace: None,
-        work: Vec::new(),
+        work: None,
         available_at: None,
+        free: false,
+        refill: false,
+        after_refill: None,
+        shadow: None,
     }
 }
 

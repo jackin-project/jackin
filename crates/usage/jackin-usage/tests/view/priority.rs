@@ -1683,10 +1683,10 @@ fn spend_priority_filters_every_pool_to_the_open_closed_fourteen_day_horizon() {
     assert_eq!(
         rows.iter().map(account_name).collect::<Vec<_>>(),
         [
-            "reset inside",
             "balance inside",
             "balance outside",
             "quota inside",
+            "reset inside",
         ]
     );
     assert!(
@@ -2299,30 +2299,31 @@ fn spend_priority_orders_by_latest_safe_start_across_scenarios() {
     assert_eq!(
         ordered,
         [
-            ("other_api", 1, 3),
-            ("urgent_colliding", 1, 3),
-            ("urgent_req", 1, 3),
-            ("urgent_36h", 2, 1),
-            ("low_over_80", 3, 1),
-            ("active_reset", 4, 1),
-            ("active_colliding", 5, 1),
-            ("urgent_pace", 6, 1),
-            ("active_beyond_4d", 7, 1),
+            ("other_api", 1, 2),
+            ("urgent_req", 1, 2),
+            ("urgent_colliding", 2, 1),
+            ("urgent_36h", 3, 1),
+            ("low_over_80", 4, 1),
+            ("urgent_pace", 5, 1),
+            ("active_reset", 6, 2),
+            ("active_beyond_4d", 6, 2),
+            ("active_colliding", 7, 1),
             ("active_bal", 8, 1),
             ("low_same_day_as_active", 9, 1),
-            ("low_reset", 10, 2),
-            ("low_balance", 10, 2),
+            ("low_balance", 10, 1),
             ("low_quota", 11, 1),
+            ("low_reset", 12, 1),
         ]
     );
-    assert_eq!(by_name("other_api").run, "parallel (3)");
-    assert_eq!(by_name("urgent_36h").run, "next");
-    for name in ["other_api", "urgent_colliding", "urgent_req"] {
+    assert_eq!(by_name("other_api").run, "parallel (2)");
+    assert_eq!(by_name("urgent_colliding").run, "next");
+    for name in ["other_api", "urgent_req"] {
         assert_eq!(by_name(name).start, StartState::Now, "{name}");
         assert_eq!(by_name(name).available_at, NOW, "{name}");
         assert!(by_name(name).start_by <= NOW, "{name}");
     }
     for (name, hours) in [
+        ("urgent_colliding", 15.2),
         ("urgent_36h", 33.6),
         ("urgent_pace", 68.24),
         ("active_bal", 120.0),
@@ -3159,6 +3160,8 @@ fn spend_priority_checks_capped_credit_burn_deadline_against_exhausted_blockers(
         row.steps[0].recommendation,
         "1. Wait until Wed 03:37, then claim and burn"
     );
+    assert_eq!(row.deadline_at, at(5 * HOUR));
+    assert!(!row.spare);
     assert_eq!(row.steps[1].kind, SpendKind::ResetCredit);
     assert_eq!(row.steps[1].deadline_at, at(10 * HOUR));
     assert_eq!(

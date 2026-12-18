@@ -279,7 +279,7 @@ fn a_row_that_waits_for_its_window_says_from_and_keeps_the_latest_start() {
     let plan = &spend_plan(&view)[0];
     assert_eq!(plan.start, StartState::From);
     assert_eq!(plan.available_at, sat(3 * DAY));
-    assert!(plan.start_by < plan.available_at);
+    assert!(plan.start_by >= plan.available_at);
     assert!(
         plan.current_action.starts_with("From "),
         "{}",
@@ -466,7 +466,7 @@ fn a_spare_first_step_never_carries_the_start_time_of_the_burn_after_it() {
     assert!(shown.contains(&plan.current_action), "{shown}");
 }
 
-fn covered(id: u128, notes: Vec<Note>, overall: Meter, pool: Meter) -> AccountQuota {
+pub(super) fn covered(id: u128, notes: Vec<Note>, overall: Meter, pool: Meter) -> AccountQuota {
     let mut covered = s_account(id, "covered", notes, Vec::new());
     covered.meter_trees = vec![
         jackin_usage::view::MeterTree {
@@ -481,7 +481,7 @@ fn covered(id: u128, notes: Vec<Note>, overall: Meter, pool: Meter) -> AccountQu
     covered
 }
 
-fn gemini_pool(used: f64, resets_at: Timestamp, window_days: u32) -> Meter {
+pub(super) fn gemini_pool(used: f64, resets_at: Timestamp, window_days: u32) -> Meter {
     Meter {
         key: "gemini-weekly".to_owned(),
         window_secs: Some(window_days * 86_400),
@@ -602,7 +602,7 @@ fn a_reset_with_the_largest_count_exports_a_bounded_start_and_a_bounded_span() {
     }
 }
 
-fn monthly_overall(used: f64, resets_at: Timestamp) -> Meter {
+pub(super) fn monthly_overall(used: f64, resets_at: Timestamp) -> Meter {
     Meter {
         window_secs: Some(30 * 86_400),
         ..s_meter("Monthly", Role::Overall, used, resets_at)
@@ -770,8 +770,8 @@ fn a_reset_behind_a_part_used_overall_window_adds_only_the_burn_it_can_use() {
     )]);
     let plan = &spend_plan(&view)[0];
     let row = &spend_priority_rows(&view)[0];
-    assert_eq!(plan.start_by, sat(2 * DAY), "{plan:#?}");
-    assert_eq!(row.start_by, sat(2 * DAY), "{row:#?}");
+    assert_eq!(plan.start_by, sat(2 * DAY + 12 * HOUR), "{plan:#?}");
+    assert_eq!(row.start_by, sat(2 * DAY + 12 * HOUR), "{row:#?}");
     assert!(
         plan.phases
             .iter()
@@ -896,7 +896,7 @@ fn a_capped_pool_behind_a_part_used_overall_window_claims_only_the_burn_it_can_u
     let view = capped_gemini_behind(0.9);
     let plan = &spend_plan(&view)[0];
     let row = &spend_priority_rows(&view)[0];
-    let start_by = sat(3 * DAY - DAY / 10);
+    let start_by = sat(3 * DAY);
     assert_eq!(plan.start_by, start_by, "{plan:#?}");
     assert_eq!(row.start_by, start_by, "{row:#?}");
     assert_eq!(
@@ -929,7 +929,7 @@ fn a_capped_pool_behind_an_untouched_overall_window_keeps_its_full_claim() {
         plan.phases[0].summary, "Claim, then burn gemini weekly (~24h)",
         "{plan:#?}"
     );
-    assert_eq!(plan.start_by, sat(2 * DAY), "{plan:#?}");
+    assert_eq!(plan.start_by, sat(3 * DAY), "{plan:#?}");
 }
 
 #[test]
@@ -993,7 +993,7 @@ fn headroom_is_measured_when_each_step_burns_and_a_reset_window_stops_limiting()
         .find(|phase| phase.summary == "Burn gemini weekly again after rollover")
         .unwrap_or_else(|| panic!("{plan:#?}"));
     assert_eq!(rollover.starts_at, sat(208 * HOUR), "{plan:#?}");
-    assert_eq!(plan.start_by, sat(19 * HOUR - 6 * HOUR), "{plan:#?}");
+    assert_eq!(plan.start_by, sat(19 * HOUR), "{plan:#?}");
     assert_eq!(row.start_by, plan.start_by, "{row:#?}");
 
     let later = gemini_behind_a_weekly_that_resets_between(&[19, 150]);
@@ -1159,7 +1159,7 @@ fn claims_before_the_rollover_come_before_the_burn_after_it() {
     )]);
     let plan = &spend_plan(&view)[0];
     let row = &spend_priority_rows(&view)[0];
-    assert_eq!(plan.start_by, sat(12 * HOUR), "{plan:#?}");
+    assert_eq!(plan.start_by, sat(36 * HOUR), "{plan:#?}");
     assert_eq!(
         plan.phases
             .iter()
@@ -1408,5 +1408,132 @@ fn a_claim_chain_that_crosses_the_rollover_makes_room_for_the_refilled_window() 
         )],
     )]);
     let plan = &spend_plan(&view)[0];
-    assert!(plan.start_by <= sat(60 * HOUR - 72 * HOUR), "{plan:#?}");
+    assert_eq!(plan.start_by, sat(22 * HOUR - 1), "{plan:#?}");
+}
+
+fn exhausted_overall_with(resets: Vec<Note>) -> UsageView {
+    s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            resets,
+            monthly_overall(1.0, sat(20 * DAY)),
+            gemini_pool(0.0, sat(5 * DAY), 7),
+        )],
+    )])
+}
+
+fn phase_summaries(plan: &jackin_usage::view::AccountSpendPlan) -> Vec<&str> {
+    plan.phases
+        .iter()
+        .map(|phase| phase.summary.as_str())
+        .collect()
+}
+
+#[test]
+fn a_scoped_claim_waits_for_the_claim_that_lifts_the_overall_cap() {
+    let view = exhausted_overall_with(vec![
+        s_reset("gemini", sat(2 * DAY), 0),
+        s_reset("full", sat(3 * DAY), 1),
+    ]);
+    let plan = &spend_plan(&view)[0];
+    let table = &spend_priority_rows(&view)[0];
+    let phases = phase_summaries(plan);
+    assert!(
+        phases[0].starts_with("Claim by") && phases[0].ends_with("to lift the cap"),
+        "{phases:#?}"
+    );
+    assert!(phases[1].starts_with("Then burn"), "{phases:#?}");
+    assert!(phases[2].starts_with("Claim by"), "{phases:#?}");
+    assert_eq!(
+        plan.phases[0].reset_credits,
+        [PhaseCredit {
+            number: 2,
+            count: 1
+        }]
+    );
+    assert_eq!(
+        plan.phases[2].reset_credits,
+        [PhaseCredit {
+            number: 1,
+            count: 1
+        }]
+    );
+    assert!(
+        plan.current_action.ends_with(phases[0]),
+        "{}",
+        plan.current_action
+    );
+    assert_eq!(table.steps.len(), 3, "{table:#?}");
+}
+
+#[test]
+fn several_clearing_credits_count_the_burn_between_them() {
+    let view = exhausted_overall_with(vec![Note::Resets(vec![s_credit(
+        "full",
+        ResetStatus::Ready,
+        2,
+        sat(3 * DAY),
+        0,
+    )])]);
+    let plan = &spend_plan(&view)[0];
+    let phases = phase_summaries(plan);
+    assert!(phases[0].ends_with("to lift the cap"), "{phases:#?}");
+    assert_eq!(
+        plan.phases[0].reset_credits,
+        [PhaseCredit {
+            number: 1,
+            count: 1
+        }]
+    );
+    assert_eq!(
+        plan.phases[2].reset_credits,
+        [PhaseCredit {
+            number: 1,
+            count: 1
+        }]
+    );
+    assert_eq!(plan.start_by, sat(2 * DAY), "{plan:#?}");
+}
+
+fn blocked_by_a_weekly_that_resets_in(hours: i64) -> UsageView {
+    s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            vec![s_reset("gemini", sat(3 * DAY), 0)],
+            s_meter("Weekly", Role::Overall, 1.0, sat(hours * HOUR)),
+            gemini_pool(0.0, sat(20 * DAY), 30),
+        )],
+    )])
+}
+
+#[test]
+fn a_claim_that_waits_for_its_blocker_is_mandatory_and_sets_the_deadline() {
+    let view = blocked_by_a_weekly_that_resets_in(24);
+    let row = &spend_priority_rows(&view)[0];
+    assert!(
+        row.steps[0]
+            .recommendation
+            .starts_with("Claim after Weekly resets")
+    );
+    assert!(!row.spare, "{row:#?}");
+    assert_eq!(row.deadline_at, sat(3 * DAY), "{row:#?}");
+    assert_eq!(row.available_at, sat(DAY), "{row:#?}");
+    assert_eq!(row.start, StartState::From, "{row:#?}");
+    let json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
+    assert!(json.get("spare").is_none(), "{json}");
+}
+
+#[test]
+fn a_claim_that_stays_blocked_until_after_it_expires_is_spare() {
+    let view = blocked_by_a_weekly_that_resets_in(4 * 24);
+    let row = &spend_priority_rows(&view)[0];
+    assert!(
+        row.steps[0].recommendation.starts_with("Spare reset;"),
+        "{row:#?}"
+    );
+    assert!(row.spare, "{row:#?}");
+    let json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
+    assert_eq!(json["spare"], true);
 }

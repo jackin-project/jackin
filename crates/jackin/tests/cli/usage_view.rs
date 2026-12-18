@@ -393,7 +393,7 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "account": "no email · budget",
             "route": "api_key",
             "start": "now",
-            "start_by": USAGE_VIEW_NOW - 23 * HOUR,
+            "start_by": USAGE_VIEW_NOW,
             "available_at": USAGE_VIEW_NOW,
             "current_action": "Now: Spend before Today 23:37",
             "phases": [{
@@ -410,7 +410,7 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "account": "no email · budget",
             "route": "running_client",
             "start": "now",
-            "start_by": USAGE_VIEW_NOW + 6 * HOUR - 48 * HOUR,
+            "start_by": USAGE_VIEW_NOW,
             "available_at": USAGE_VIEW_NOW,
             "current_action": "Now: Claim by Wed 04:37, then burn (~2d 0h)",
             "phases": [{
@@ -457,7 +457,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             {
                 "rank": 1, "parallel_count": 3, "account_id": budget,
                 "route": "api_key", "start": "now",
-                "start_by": USAGE_VIEW_NOW - 23 * HOUR, "available_at": USAGE_VIEW_NOW,
+                "start_by": USAGE_VIEW_NOW, "available_at": USAGE_VIEW_NOW,
                 "kind": "expiring_balance", "provider": "OpenAI API", "account": "no email · budget",
                 "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
                 "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (3)",
@@ -466,7 +466,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             {
                 "rank": 1, "parallel_count": 3, "account_id": budget,
                 "route": "running_client", "start": "now",
-                "start_by": USAGE_VIEW_NOW + 6 * HOUR - 48 * HOUR, "available_at": USAGE_VIEW_NOW,
+                "start_by": USAGE_VIEW_NOW, "available_at": USAGE_VIEW_NOW,
                 "kind": "reset_credit", "provider": "OpenAI API", "account": "no email · budget",
                 "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
                 "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "parallel (3)",

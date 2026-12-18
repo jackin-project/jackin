@@ -1349,6 +1349,14 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertEqual(SpendStart.from(later).label(now: now), "from \(Formatters.compactClock(later, now: now))")
     }
 
+    func testTheSpareFlagSurvivesConcealment() {
+        var row = SpendFirstFixture.rows[0]
+        row.spare = true
+        let concealed = SpendFirst([row]).concealing(AccountScrubber(concealment: .emails, labels: []))
+        XCTAssertEqual(concealed.rows.first?.spare, true)
+        XCTAssertEqual(concealed.imminent(within: .infinity, now: .distantPast).count, 0)
+    }
+
     func testTheSpendStartDoesNotChangeTheRowIdAndSurvivesConcealment() throws {
         let base = SpendFirstFixture.rows[0]
         var moved = base

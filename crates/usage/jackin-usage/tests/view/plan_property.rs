@@ -9,7 +9,8 @@ use jackin_usage::view::{
 };
 
 use super::schedule::{
-    DAY, HOUR, SCHEDULE_NOW, USD, s_account, s_balance, s_group, s_meter, s_view, sat,
+    DAY, HOUR, SCHEDULE_NOW, USD, covered, gemini_pool, monthly_overall, s_account, s_balance,
+    s_group, s_meter, s_view, sat,
 };
 
 const SCENARIOS: u64 = 5000;
@@ -67,6 +68,7 @@ struct Credit {
 #[derive(Clone, Debug)]
 struct Scenario {
     seed: u64,
+    exhausted_overall: bool,
     used: f64,
     rollover: i64,
     credits: Vec<Credit>,
@@ -75,23 +77,46 @@ struct Scenario {
 
 fn scenario(seed: u64) -> Scenario {
     let mut rng = Rng(seed);
-    let used = rng.pick(&USES).unwrap_or(0.0);
-    let rollover = rng.hours(1, 7 * 24);
+    let exhausted_overall = rng.below(3) == 0;
+    let used = if exhausted_overall {
+        rng.pick(&USES[..3]).unwrap_or(0.0)
+    } else {
+        rng.pick(&USES).unwrap_or(0.0)
+    };
+    let rollover = if exhausted_overall {
+        rng.hours(4, 7 * 24 - 3)
+    } else {
+        rng.hours(1, 7 * 24)
+    };
+    let kinds: &[&'static str] = if exhausted_overall {
+        &["full", "gemini"]
+    } else {
+        &["weekly"]
+    };
     let mut credits = Vec::new();
-    for index in 0..rng.below(4) {
+    if exhausted_overall {
+        let latest = usize::try_from(rollover / HOUR).unwrap_or(4) - 2;
+        credits.push(Credit {
+            kind: "full",
+            expires: rng.hours(2, latest),
+            remaining: 1 + u64::try_from(rng.below(3)).unwrap_or(0),
+            index: 0,
+        });
+    }
+    for index in credits.len()..rng.below(6).max(credits.len()) {
         let expires = if rng.below(3) == 0 {
             rng.hours(3, 298)
         } else {
             rng.pick(&EXPIRIES).unwrap_or(3 * HOUR)
         };
         credits.push(Credit {
-            kind: "weekly",
+            kind: rng.pick(kinds).unwrap_or("weekly"),
             expires,
-            remaining: 1 + u64::try_from(rng.below(2)).unwrap_or(0),
+            remaining: 1 + u64::try_from(rng.below(3)).unwrap_or(0),
             index,
         });
     }
-    if rng.below(4) == 0 {
+    if !exhausted_overall && rng.below(4) == 0 {
         credits.push(Credit {
             kind: "session",
             expires: rng.pick(&EXPIRIES).unwrap_or(3 * HOUR),
@@ -99,11 +124,12 @@ fn scenario(seed: u64) -> Scenario {
             index: credits.len(),
         });
     }
-    let mut balances: Vec<i64> = (0..rng.below(3)).map(|_| rng.hours(36, 684)).collect();
+    let mut balances: Vec<i64> = (0..rng.below(5)).map(|_| rng.hours(36, 684)).collect();
     balances.sort_unstable();
     balances.dedup();
     Scenario {
         seed,
+        exhausted_overall,
         used,
         rollover,
         credits,
@@ -136,9 +162,15 @@ fn plan_for(case: &Scenario) -> Option<AccountSpendPlan> {
             Some(sat(*expires)),
         ));
     }
-    let view = s_view(vec![s_group(
-        UsageProvider::ChatGpt,
-        vec![s_account(
+    let account = if case.exhausted_overall {
+        covered(
+            1,
+            notes,
+            monthly_overall(1.0, sat(20 * DAY)),
+            gemini_pool(case.used, sat(case.rollover), 7),
+        )
+    } else {
+        s_account(
             1,
             "property",
             notes,
@@ -148,8 +180,9 @@ fn plan_for(case: &Scenario) -> Option<AccountSpendPlan> {
                 case.used,
                 sat(case.rollover),
             )],
-        )],
-    )]);
+        )
+    };
+    let view = s_view(vec![s_group(UsageProvider::ChatGpt, vec![account])]);
     spend_plan(&view).into_iter().next()
 }
 
@@ -157,6 +190,7 @@ struct Sim<'a> {
     case: &'a Scenario,
     t: i64,
     left_secs: i64,
+    blocked: bool,
     rollover: i64,
     pending: VecDeque<(usize, i64)>,
     claimed: BTreeMap<usize, u64>,
@@ -186,14 +220,42 @@ impl Sim<'_> {
                 self.t
             ));
         }
-        self.left_secs = DAY;
+        self.restore(number);
         *self.claimed.entry(number).or_default() += 1;
         true
+    }
+
+    fn restore(&mut self, number: usize) {
+        match self.kind_of(number) {
+            Some("full") if self.blocked => self.blocked = false,
+            Some("gemini") if self.blocked => self.errors.push(format!(
+                "reset {number} is claimed while the overall window is exhausted"
+            )),
+            _ => self.left_secs = DAY,
+        }
+    }
+
+    fn kind_of(&self, number: usize) -> Option<&'static str> {
+        self.case
+            .credits
+            .iter()
+            .find(|credit| credit.index + 1 == number)
+            .map(|credit| credit.kind)
     }
 
     fn burn(&mut self) {
         loop {
             self.roll();
+            if self.blocked {
+                if self.left_secs > 0 && self.pending.is_empty() {
+                    self.errors
+                        .push("the plan burns while the overall window is exhausted".to_owned());
+                }
+                if !self.claim_next() {
+                    return;
+                }
+                continue;
+            }
             let end = self.t + self.left_secs;
             if end > self.rollover {
                 self.t = self.rollover;
@@ -238,6 +300,7 @@ fn follow(case: &Scenario, plan: &AccountSpendPlan) -> Vec<String> {
         case,
         t: plan.start_by.0 - SCHEDULE_NOW.0,
         left_secs: DAY - used_secs,
+        blocked: case.exhausted_overall,
         rollover: case.rollover,
         pending: VecDeque::new(),
         claimed: BTreeMap::new(),
@@ -349,9 +412,14 @@ fn describe(case: &Scenario, plan: &AccountSpendPlan, errors: &[String]) -> Stri
 
 #[test]
 fn following_the_plan_from_its_start_meets_every_deadline() {
+    let seeds = std::env::var("PLAN_PROPERTY_SEEDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(SCENARIOS);
     let mut failures = Vec::new();
     let mut checked = 0_u64;
-    for seed in 0..SCENARIOS {
+    let mut exhausted = 0_u64;
+    for seed in 0..seeds {
         let case = scenario(seed);
         let Some(plan) = plan_for(&case) else {
             continue;
@@ -360,14 +428,15 @@ fn following_the_plan_from_its_start_meets_every_deadline() {
             continue;
         }
         checked += 1;
+        exhausted += u64::from(case.exhausted_overall);
         let errors = follow(&case, &plan);
         if !errors.is_empty() {
             failures.push(describe(&case, &plan, &errors));
         }
     }
     assert!(
-        checked >= SCENARIOS / 4,
-        "only {checked} scenarios had a start_by"
+        checked >= seeds / 4 && exhausted >= seeds / 16,
+        "only {checked} scenarios ({exhausted} behind an exhausted overall window) had a start_by"
     );
     assert!(
         failures.is_empty(),
@@ -380,4 +449,86 @@ fn following_the_plan_from_its_start_meets_every_deadline() {
             .collect::<Vec<_>>()
             .join("\n---\n")
     );
+}
+
+fn credit(kind: &'static str, expires: i64, remaining: u64, index: usize) -> Credit {
+    Credit {
+        kind,
+        expires,
+        remaining,
+        index,
+    }
+}
+
+fn assert_follows(case: &Scenario) {
+    let plan = plan_for(case);
+    assert!(plan.is_some(), "seed {} has no plan", case.seed);
+    let Some(plan) = plan else { return };
+    assert!(
+        plan.start_by > SCHEDULE_NOW,
+        "{}",
+        describe(case, &plan, &[])
+    );
+    let errors = follow(case, &plan);
+    assert!(errors.is_empty(), "{}", describe(case, &plan, &errors));
+}
+
+fn pinned(exhausted_overall: bool, used: f64, rollover: i64) -> Scenario {
+    Scenario {
+        seed: 0,
+        exhausted_overall,
+        used,
+        rollover,
+        credits: Vec::new(),
+        balances: Vec::new(),
+    }
+}
+
+#[test]
+fn a_balance_after_the_idle_gap_before_the_rollover_is_met() {
+    assert_follows(&Scenario {
+        credits: vec![credit("weekly", 50 * HOUR, 1, 0)],
+        balances: vec![95 * HOUR],
+        ..pinned(false, 1.0, 48 * HOUR)
+    });
+}
+
+#[test]
+fn two_balances_around_a_claim_chain_that_waits_for_the_rollover_are_met() {
+    assert_follows(&Scenario {
+        credits: vec![credit("weekly", 928_800, 2, 0)],
+        balances: vec![828_000, 939_600],
+        ..pinned(false, 1.0, 604_800)
+    });
+}
+
+#[test]
+fn a_scoped_claim_after_the_claim_that_lifts_the_cap_is_met() {
+    assert_follows(&Scenario {
+        credits: vec![
+            credit("gemini", 2 * DAY, 1, 0),
+            credit("full", 3 * DAY, 1, 1),
+        ],
+        ..pinned(true, 0.0, 5 * DAY)
+    });
+}
+
+#[test]
+fn two_clearing_credits_with_a_burn_between_them_are_met() {
+    assert_follows(&Scenario {
+        credits: vec![credit("full", 3 * DAY, 2, 0)],
+        ..pinned(true, 0.0, 5 * DAY)
+    });
+}
+
+#[test]
+fn balances_around_a_claim_now_and_a_burn_after_the_rollover_are_met() {
+    assert_follows(&Scenario {
+        credits: vec![
+            credit("weekly", 1_015_200, 1, 0),
+            credit("weekly", 662_400, 2, 1),
+        ],
+        balances: vec![399_600, 561_600],
+        ..pinned(false, 1.0, 500_400)
+    });
 }

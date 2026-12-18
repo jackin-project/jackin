@@ -298,7 +298,7 @@ fn start_by_is_the_deadline_minus_the_burn_time() {
 }
 
 #[test]
-fn a_colliding_reset_moves_the_start_earlier_and_a_buffer_does_not() {
+fn a_colliding_reset_that_needs_a_second_window_moves_the_start_earlier_and_a_buffer_does_not() {
     let alone = account(1, "alone", Vec::new(), vec![weekly(0.0, 5 * DAY)]);
     let colliding = account(
         2,
@@ -326,14 +326,8 @@ fn a_colliding_reset_moves_the_start_earlier_and_a_buffer_does_not() {
     );
     let rows = spend_priority_rows(&view(vec![alone, colliding, two, buffer, edge]));
     close(start_by_of(&rows, "alone"), 4 * DAY);
-    close(
-        start_by_of(&rows, "colliding"),
-        5 * DAY + 12 * HOUR - 2 * WEEK_BURN,
-    );
-    close(
-        start_by_of(&rows, "two"),
-        5 * DAY + 12 * HOUR - 3 * WEEK_BURN,
-    );
+    close(start_by_of(&rows, "colliding"), 4 * DAY);
+    close(start_by_of(&rows, "two"), 3 * DAY);
     close(start_by_of(&rows, "buffer"), 4 * DAY);
     close(start_by_of(&rows, "edge"), 4 * DAY);
     let step = |name: &str| {
@@ -375,7 +369,7 @@ fn a_capped_pool_treats_a_reset_as_work_only_within_a_window_of_the_rollover() {
             .expect("row present")
     };
     let within = row("within");
-    close(offset(within).0, rollover + 7 * DAY - 2 * WEEK_BURN);
+    close(offset(within).0, rollover + 7 * DAY - WEEK_BURN);
     close(offset(within).1, rollover);
     assert_eq!(within.start, StartState::From);
     assert!(
@@ -403,7 +397,7 @@ fn a_capped_pool_with_a_reset_before_the_rollover_claims_it_now() {
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     assert_eq!(row.available_at, NOW);
-    close(row.start_by.0 - NOW.0, 2 * DAY - WEEK_BURN);
+    close(row.start_by.0 - NOW.0, 2 * DAY);
     assert_eq!(row.start, StartState::By);
     assert_eq!(row.recommendation, "1. Claim, then burn weekly (~24h)");
 }
@@ -613,26 +607,26 @@ fn the_seventeenth_of_december_fleet_orders_by_latest_safe_start() {
     let rows = spend_priority_rows(&view(dec17_accounts()));
     let h = |hours: f64| (hours * HOUR as f64).round() as i64;
     let expected: [(&str, usize, usize, StartState, f64, f64); 20] = [
-        ("a3", 1, 2, StartState::Now, -3.42, 0.0),
-        ("a1", 1, 2, StartState::Now, -1.42, 0.0),
-        ("mm", 2, 1, StartState::By, 41.0, 0.0),
-        ("a2", 3, 1, StartState::By, 54.0, 0.0),
-        ("zai", 4, 2, StartState::By, 57.24, 0.0),
-        ("oc", 4, 2, StartState::By, 59.0, 0.0),
-        ("muse", 5, 1, StartState::By, 66.2, 0.0),
-        ("google", 6, 1, StartState::By, 73.52, 0.0),
-        ("zh", 7, 2, StartState::By, 86.0, 0.0),
-        ("oa2", 7, 2, StartState::By, 86.6, 0.0),
-        ("oa1", 8, 1, StartState::By, 89.72, 0.0),
-        ("grok", 9, 1, StartState::By, 97.24, 0.0),
-        ("tech", 10, 1, StartState::By, 99.64, 0.0),
-        ("ai", 11, 1, StartState::By, 114.0, 0.0),
-        ("a4", 12, 1, StartState::By, 120.0, 0.0),
-        ("sb", 13, 1, StartState::From, 162.0, 128.0),
-        ("c1", 14, 2, StartState::By, 411.0, 0.0),
-        ("c2", 14, 2, StartState::By, 412.0, 0.0),
-        ("c3", 15, 1, StartState::By, 436.0, 0.0),
-        ("c4", 16, 1, StartState::By, 497.0, 0.0),
+        ("a3", 1, 2, StartState::Now, 0.0, 0.0),
+        ("a1", 1, 2, StartState::Now, 0.0, 0.0),
+        ("a2", 2, 1, StartState::By, 54.0, 0.0),
+        ("zai", 3, 2, StartState::By, 57.24, 0.0),
+        ("oc", 3, 2, StartState::By, 59.0, 0.0),
+        ("mm", 4, 2, StartState::By, 65.0, 0.0),
+        ("muse", 4, 2, StartState::By, 66.2, 0.0),
+        ("google", 5, 1, StartState::By, 73.52, 0.0),
+        ("zh", 6, 2, StartState::By, 86.0, 0.0),
+        ("oa2", 6, 2, StartState::By, 86.6, 0.0),
+        ("oa1", 7, 1, StartState::By, 89.72, 0.0),
+        ("grok", 8, 1, StartState::By, 97.24, 0.0),
+        ("tech", 9, 1, StartState::By, 99.64, 0.0),
+        ("ai", 10, 1, StartState::By, 114.0, 0.0),
+        ("a4", 11, 1, StartState::By, 120.0, 0.0),
+        ("sb", 12, 1, StartState::From, 186.0, 128.0),
+        ("c1", 13, 2, StartState::By, 411.0, 0.0),
+        ("c2", 13, 2, StartState::By, 412.0, 0.0),
+        ("c3", 14, 1, StartState::By, 436.0, 0.0),
+        ("c4", 15, 1, StartState::By, 497.0, 0.0),
     ];
     assert_eq!(rows.len(), expected.len(), "{rows:#?}");
     for (row, (name, rank, count, state, start_by, available)) in rows.iter().zip(expected) {
@@ -981,7 +975,7 @@ fn a_row_that_waits_for_its_window_ranks_by_when_it_can_start_not_when_it_must()
             ("late", 3, StartState::By),
         ]
     );
-    close(offset(&rows[1]).0, 76 * HOUR);
+    close(offset(&rows[1]).0, 100 * HOUR);
     close(offset(&rows[1]).1, 100 * HOUR);
 }
 
