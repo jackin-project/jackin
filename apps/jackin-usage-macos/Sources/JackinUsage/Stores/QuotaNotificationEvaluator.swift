@@ -88,7 +88,7 @@ final class QuotaNotificationEvaluator {
                     NotificationText(
                         title: PaceMilestone.useItOrLoseIt.notificationTitle,
                         subtitle: [row.providerName, row.accountLabel].filter { !$0.isEmpty }.joined(separator: " "),
-                        body: "\(row.spendable) · \(row.spendDeadline)"
+                        body: "\(row.spendable) · \(row.deadline)"
                     )
                 }
             }

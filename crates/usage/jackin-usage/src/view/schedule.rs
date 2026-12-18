@@ -21,13 +21,19 @@ pub enum ScheduleActionKind {
     SpendBalance,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhaseCredit {
+    pub number: usize,
+    pub count: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchedulePhase {
     pub kind: ScheduleActionKind,
     pub starts_at: Timestamp,
     pub ends_at: Option<Timestamp>,
     pub target_pct_per_hour: Option<f64>,
-    pub reset_number: Option<usize>,
+    pub reset_credits: Vec<PhaseCredit>,
     pub summary: String,
 }
 
@@ -99,13 +105,10 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
 }
 
 fn phase(view: &UsageView, route: SpendRoute, step: &Step) -> SchedulePhase {
-    let (kind, reset_number) = match step.kind {
-        SpendKind::QuotaWindow => (ScheduleActionKind::Burn, None),
-        SpendKind::ResetCredit => (
-            ScheduleActionKind::RedeemReset,
-            step.reset_credits.first().map(|&(number, _)| number),
-        ),
-        SpendKind::ExpiringBalance => (ScheduleActionKind::SpendBalance, None),
+    let kind = match step.kind {
+        SpendKind::QuotaWindow => ScheduleActionKind::Burn,
+        SpendKind::ResetCredit => ScheduleActionKind::RedeemReset,
+        SpendKind::ExpiringBalance => ScheduleActionKind::SpendBalance,
     };
     let summary = match step.plan.split_once(". ") {
         Some((number, rest)) if number.chars().all(|c| c.is_ascii_digit()) => rest,
@@ -123,7 +126,14 @@ fn phase(view: &UsageView, route: SpendRoute, step: &Step) -> SchedulePhase {
         } else {
             None
         },
-        reset_number,
+        reset_credits: step
+            .reset_credits
+            .iter()
+            .map(|&(number, count)| PhaseCredit {
+                number,
+                count: u64::try_from(count).unwrap_or(u64::MAX),
+            })
+            .collect(),
         summary: summary.to_owned(),
     }
 }

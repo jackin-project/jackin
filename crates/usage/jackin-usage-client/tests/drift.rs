@@ -340,6 +340,7 @@ fn priority_row(
         recommendation: "go".into(),
         recommendation_tone: Tone::Plain,
         required_pct_per_hour,
+        spare: false,
         steps: vec![
             SpendPriorityStep {
                 kind: ExportSpendKind::ResetCredit,

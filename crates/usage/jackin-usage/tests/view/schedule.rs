@@ -5,32 +5,37 @@ use jackin_core::Timestamp;
 use jackin_usage::accounts::{FailureKind, UsageProvider};
 use jackin_usage::export::{SpendPlanExport, SpendPriorityExport};
 use jackin_usage::view::{
-    AccountQuota, Ctx, Currency, Meter, Note, ProviderGroup, ResetCredit, ResetStatus, Role,
-    ScheduleActionKind, SpendRoute, StartState, Unit, UsageView, UsedFraction, render, spend_plan,
-    spend_plan_lines, spend_priority_rows,
+    AccountQuota, Ctx, Currency, Meter, Note, PhaseCredit, ProviderGroup, ResetCredit, ResetStatus,
+    Role, ScheduleActionKind, SpendKind, SpendRoute, StartState, Unit, UsageView, UsedFraction,
+    render, spend_plan, spend_plan_lines, spend_priority_rows,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 
 use super::OFFSET;
 use super::priority::{account, meter};
 
-const SCHEDULE_NOW: Timestamp = Timestamp(1_796_866_200);
-const HOUR: i64 = 3_600;
-const DAY: i64 = 24 * HOUR;
-const USD: Unit = Unit::Money(Currency::USD);
+pub(super) const SCHEDULE_NOW: Timestamp = Timestamp(1_796_866_200);
+pub(super) const HOUR: i64 = 3_600;
+pub(super) const DAY: i64 = 24 * HOUR;
+pub(super) const USD: Unit = Unit::Money(Currency::USD);
 
-fn sat(seconds: i64) -> Timestamp {
+pub(super) fn sat(seconds: i64) -> Timestamp {
     Timestamp(SCHEDULE_NOW.0 + seconds)
 }
 
-fn s_meter(name: &str, role: Role, used: f64, resets_at: Timestamp) -> Meter {
+pub(super) fn s_meter(name: &str, role: Role, used: f64, resets_at: Timestamp) -> Meter {
     Meter {
         window_secs: Some(7 * 86_400),
         ..meter(name, role, used, Some(resets_at))
     }
 }
 
-fn s_account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter>) -> AccountQuota {
+pub(super) fn s_account(
+    id: u128,
+    label: &str,
+    notes: Vec<Note>,
+    meters: Vec<Meter>,
+) -> AccountQuota {
     let mut base = account(id, label, notes, meters);
     base.freshness = FreshnessState::Fresh {
         fetched_at: SCHEDULE_NOW.0 - 60,
@@ -48,7 +53,7 @@ fn s_reset(kind: &str, expires_at: Timestamp, index: usize) -> Note {
     }])
 }
 
-fn s_credit(
+pub(super) fn s_credit(
     kind: &str,
     status: ResetStatus,
     remaining: u64,
@@ -64,7 +69,7 @@ fn s_credit(
     }
 }
 
-fn s_balance(
+pub(super) fn s_balance(
     key: &str,
     label: &str,
     amount: f64,
@@ -81,7 +86,7 @@ fn s_balance(
     }
 }
 
-fn s_group(provider: UsageProvider, accounts: Vec<AccountQuota>) -> ProviderGroup {
+pub(super) fn s_group(provider: UsageProvider, accounts: Vec<AccountQuota>) -> ProviderGroup {
     ProviderGroup {
         provider,
         name: provider.display_name(),
@@ -89,7 +94,7 @@ fn s_group(provider: UsageProvider, accounts: Vec<AccountQuota>) -> ProviderGrou
     }
 }
 
-fn s_view(groups: Vec<ProviderGroup>) -> UsageView {
+pub(super) fn s_view(groups: Vec<ProviderGroup>) -> UsageView {
     UsageView {
         now: SCHEDULE_NOW,
         utc_offset_secs: OFFSET,
@@ -267,7 +272,7 @@ fn a_row_that_waits_for_its_window_says_from_and_keeps_the_latest_start() {
         vec![s_account(
             1,
             "waiting",
-            vec![s_reset("weekly", sat(3 * DAY + 2 * HOUR), 0)],
+            vec![s_reset("weekly", sat(4 * DAY + 2 * HOUR), 0)],
             vec![s_meter("Weekly", Role::Overall, 1.0, sat(3 * DAY))],
         )],
     )]);
@@ -337,7 +342,13 @@ fn a_ready_reset_keeps_its_number() {
         .iter()
         .find(|phase| phase.kind == ScheduleActionKind::RedeemReset)
         .expect("reset phase");
-    assert_eq!(reset.reset_number, Some(3));
+    assert_eq!(
+        reset.reset_credits,
+        [PhaseCredit {
+            number: 3,
+            count: 1
+        }]
+    );
     assert_eq!(reset.ends_at, Some(sat(2 * DAY)));
 }
 
@@ -1130,4 +1141,272 @@ fn a_balance_due_before_the_work_is_released_still_leads() {
         ScheduleActionKind::SpendBalance,
         "{plan:#?}"
     );
+}
+
+#[test]
+fn claims_before_the_rollover_come_before_the_burn_after_it() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "capped",
+            vec![
+                s_reset("weekly", sat(2 * DAY), 0),
+                s_reset("weekly", sat(2 * DAY + 12 * HOUR), 1),
+            ],
+            vec![s_meter("Weekly", Role::Overall, 1.0, sat(3 * DAY))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    assert_eq!(plan.start_by, sat(12 * HOUR), "{plan:#?}");
+    assert_eq!(
+        plan.phases
+            .iter()
+            .map(|phase| phase.kind)
+            .collect::<Vec<_>>(),
+        [
+            ScheduleActionKind::RedeemReset,
+            ScheduleActionKind::RedeemReset,
+            ScheduleActionKind::Burn
+        ],
+        "{plan:#?}"
+    );
+    assert_eq!(
+        row.steps.iter().map(|step| step.kind).collect::<Vec<_>>(),
+        [
+            SpendKind::ResetCredit,
+            SpendKind::ResetCredit,
+            SpendKind::QuotaWindow
+        ],
+        "{row:#?}"
+    );
+}
+
+#[test]
+fn a_balance_due_before_the_rollover_comes_before_the_burn_after_it() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Kimi,
+        vec![s_account(
+            1,
+            "kimi",
+            vec![
+                s_reset("weekly", sat(DAY), 0),
+                s_balance("booster", "Booster", 10.0, USD, Some(sat(2 * DAY))),
+            ],
+            vec![s_meter("Weekly", Role::Overall, 1.0, sat(3 * DAY))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let burn = plan
+        .phases
+        .iter()
+        .position(|phase| phase.kind == ScheduleActionKind::Burn)
+        .expect("burn");
+    let balance = plan
+        .phases
+        .iter()
+        .position(|phase| phase.kind == ScheduleActionKind::SpendBalance)
+        .expect("balance");
+    assert!(balance < burn, "{plan:#?}");
+}
+
+#[test]
+fn credits_that_expire_together_keep_every_number_and_count() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "pair",
+            vec![
+                s_reset("weekly", sat(2 * DAY), 4),
+                s_reset("weekly", sat(2 * DAY), 7),
+                Note::Resets(vec![s_credit(
+                    "weekly",
+                    ResetStatus::Ready,
+                    2,
+                    sat(2 * DAY),
+                    9,
+                )]),
+            ],
+            vec![s_meter("Weekly", Role::Overall, 0.0, sat(5 * DAY))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    let claim = plan
+        .phases
+        .iter()
+        .find(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .expect("claim");
+    assert_eq!(
+        claim.reset_credits,
+        [
+            PhaseCredit {
+                number: 5,
+                count: 1
+            },
+            PhaseCredit {
+                number: 8,
+                count: 1
+            },
+            PhaseCredit {
+                number: 10,
+                count: 2
+            }
+        ],
+        "{plan:#?}"
+    );
+    let json = serde_json::to_value(SpendPlanExport::from(plan.clone())).expect("json");
+    assert_eq!(
+        json["phases"][1]["reset_credits"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert!(
+        row.steps[1].spendable.starts_with("4 ready weekly resets"),
+        "{row:#?}"
+    );
+    assert_eq!(
+        text_after_number(&row.steps[1].recommendation),
+        claim.summary
+    );
+}
+
+fn weekly_with_session_reset_due_in(hours: i64) -> UsageView {
+    s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "spare",
+            vec![s_reset("session", sat(hours * HOUR), 0)],
+            vec![s_meter("Weekly", Role::Overall, 0.2, sat(5 * DAY))],
+        )],
+    )])
+}
+
+#[test]
+fn a_spare_reset_does_not_set_the_deadline_of_the_row() {
+    let view = weekly_with_session_reset_due_in(2);
+    let row = &spend_priority_rows(&view)[0];
+    assert_eq!(row.deadline_at, sat(5 * DAY), "{row:#?}");
+    assert_eq!(row.kind, SpendKind::QuotaWindow);
+    assert!(!row.spare, "{row:#?}");
+    let json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
+    assert!(json.get("spare").is_none(), "{json}");
+}
+
+#[test]
+fn a_claim_that_gates_work_sets_the_deadline_of_the_row() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "claim",
+            vec![s_reset("weekly", sat(2 * DAY), 0)],
+            vec![s_meter("Weekly", Role::Overall, 0.2, sat(5 * DAY))],
+        )],
+    )]);
+    let row = &spend_priority_rows(&view)[0];
+    assert_eq!(row.deadline_at, sat(2 * DAY), "{row:#?}");
+    assert!(!row.spare, "{row:#?}");
+}
+
+#[test]
+fn a_row_of_spare_resets_only_says_so_in_the_export() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "spare-only",
+            vec![s_reset("session", sat(2 * HOUR), 0)],
+            Vec::new(),
+        )],
+    )]);
+    let row = &spend_priority_rows(&view)[0];
+    assert!(row.spare, "{row:#?}");
+    let json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
+    assert_eq!(json["spare"], true);
+}
+
+fn plan_kinds(plan: &jackin_usage::view::AccountSpendPlan) -> Vec<ScheduleActionKind> {
+    plan.phases.iter().map(|phase| phase.kind).collect()
+}
+
+#[test]
+fn a_balance_due_before_a_claim_is_spent_before_the_claim_burns() {
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![s_account(
+            1,
+            "ordered",
+            vec![
+                Note::Resets(vec![s_credit(
+                    "weekly",
+                    ResetStatus::Ready,
+                    2,
+                    sat(100 * HOUR),
+                    0,
+                )]),
+                s_balance("pack/booster", "Booster", 50.0, USD, Some(sat(96 * HOUR))),
+            ],
+            vec![s_meter("Weekly", Role::Overall, 0.5, sat(78 * HOUR))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    assert_eq!(
+        plan_kinds(plan),
+        [
+            ScheduleActionKind::Burn,
+            ScheduleActionKind::SpendBalance,
+            ScheduleActionKind::RedeemReset
+        ],
+        "{plan:#?}"
+    );
+}
+
+#[test]
+fn a_balance_due_before_the_next_rollover_is_spent_before_the_burn_after_this_one() {
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![s_account(
+            1,
+            "capped",
+            vec![
+                s_reset("weekly", sat(30 * HOUR), 0),
+                s_balance("pack/booster", "Booster", 50.0, USD, Some(sat(89 * HOUR))),
+            ],
+            vec![s_meter("Weekly", Role::Overall, 1.0, sat(53 * HOUR))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    assert_eq!(
+        plan_kinds(plan),
+        [
+            ScheduleActionKind::RedeemReset,
+            ScheduleActionKind::SpendBalance,
+            ScheduleActionKind::Burn
+        ],
+        "{plan:#?}"
+    );
+}
+
+#[test]
+fn a_claim_chain_that_crosses_the_rollover_makes_room_for_the_refilled_window() {
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![s_account(
+            1,
+            "straddle",
+            vec![Note::Resets(vec![s_credit(
+                "weekly",
+                ResetStatus::Ready,
+                2,
+                sat(60 * HOUR),
+                0,
+            )])],
+            vec![s_meter("Weekly", Role::Overall, 1.0, sat(22 * HOUR))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    assert!(plan.start_by <= sat(60 * HOUR - 72 * HOUR), "{plan:#?}");
 }

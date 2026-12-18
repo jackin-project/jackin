@@ -986,7 +986,7 @@ fn a_row_that_waits_for_its_window_ranks_by_when_it_can_start_not_when_it_must()
 }
 
 #[test]
-fn a_reset_expiring_exactly_at_the_rollover_is_claimed_now() {
+fn a_reset_that_cannot_wait_for_the_pool_to_cap_after_the_rollover_is_claimed_now() {
     let capped = |id: u128, label: &str, expiry: i64| {
         account(
             id,
@@ -997,7 +997,8 @@ fn a_reset_expiring_exactly_at_the_rollover_is_claimed_now() {
     };
     let rows = spend_priority_rows(&view(vec![
         capped(1, "exact", 3 * DAY),
-        capped(2, "later", 3 * DAY + 1),
+        capped(2, "soon", 3 * DAY + 1),
+        capped(3, "later", 4 * DAY),
     ]));
     let row = |name: &str| {
         rows.iter()
@@ -1009,6 +1010,11 @@ fn a_reset_expiring_exactly_at_the_rollover_is_claimed_now() {
         "1. Claim, then burn weekly (~24h)"
     );
     assert_eq!(row("exact").available_at, NOW);
+    assert_eq!(
+        row("soon").recommendation,
+        "1. Claim, then burn weekly (~24h)"
+    );
+    assert_eq!(row("soon").available_at, NOW);
     assert_eq!(
         row("later").recommendation,
         "1. Wait for reset, then burn weekly (~24h)"

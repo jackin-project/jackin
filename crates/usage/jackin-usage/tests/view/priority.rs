@@ -861,7 +861,7 @@ fn spend_priority_excludes_short_windows_and_matches_resets_before_allowing_near
         account(
             5,
             "at cap",
-            vec![reset("weekly", at(6 * HOUR), 1)],
+            vec![reset("weekly", at(30 * HOUR), 1)],
             vec![general(1.0)],
         ),
         account(6, "at cap no reset", Vec::new(), vec![general(1.0)]),
@@ -901,7 +901,7 @@ fn spend_priority_excludes_short_windows_and_matches_resets_before_allowing_near
     assert_eq!(row("at cap").steps[1].spendable, "1 ready weekly reset");
     assert_eq!(
         row("at cap").steps[1].recommendation,
-        "2. Claim at cap before Wed 04:37, then burn again (~24h)"
+        "2. Claim at cap before Thu 04:37, then burn again (~24h)"
     );
     assert_eq!(row("separate weekly").spendable, "General weekly 20% used");
 }
@@ -1287,7 +1287,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
         vec![unrelated_reset_before_collision],
     ));
     assert_eq!(session_reset_rows.len(), 1);
-    assert_eq!(session_reset_rows[0].deadline_at, at(HOUR));
+    assert_eq!(session_reset_rows[0].deadline_at, at(2 * HOUR));
     assert_eq!(
         session_reset_rows[0].recommendation,
         "1. Spend before Wed 00:37"
@@ -3026,7 +3026,7 @@ fn spend_priority_ignores_passive_buffer_resets_and_preserves_quota_pace() {
     assert_close(booster.required_pct_per_hour, 80.0 / 120.0);
 
     let capped = by_name("cg_capped_two_resets");
-    assert_close(capped.required_pct_per_hour, 200.0 / 4.0);
+    assert_close(capped.required_pct_per_hour, 100.0 / 20.0);
 }
 
 #[test]

@@ -290,6 +290,8 @@ pub(crate) struct Spend {
     pub(crate) recommendation: String,
     pub(crate) required_pct_per_hour: Option<f64>,
     #[serde(default)]
+    pub(crate) spare: bool,
+    #[serde(default)]
     pub(crate) steps: Vec<Step>,
 }
 

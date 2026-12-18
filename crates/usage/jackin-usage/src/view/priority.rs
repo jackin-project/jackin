@@ -100,6 +100,7 @@ pub struct SpendPriorityRow {
     pub recommendation: String,
     pub recommendation_tone: Tone,
     pub required_pct_per_hour: Option<f64>,
+    pub spare: bool,
     pub steps: Vec<SpendPriorityStep>,
 }
 
@@ -189,6 +190,10 @@ pub(super) struct Step {
 impl Step {
     pub(super) fn carries_work(&self) -> bool {
         !self.work.is_empty()
+    }
+
+    fn is_obligation(&self) -> bool {
+        self.carries_work() || self.waits()
     }
 
     fn waits(&self) -> bool {
@@ -796,8 +801,10 @@ fn build_candidate(
         })
         .collect();
     let first = steps.first()?;
+    let spare = !steps.iter().any(Step::is_obligation);
     let earliest = steps
         .iter()
+        .filter(|step| spare || step.is_obligation())
         .min_by_key(|step| (step.deadline_at, step.kind))?;
     let required_pct_per_hour = (route == SpendRoute::RunningClient)
         .then(|| {
@@ -845,6 +852,7 @@ fn build_candidate(
             recommendation: first.plan.clone(),
             recommendation_tone: first.plan_tone,
             required_pct_per_hour,
+            spare,
             steps: exported_steps,
         },
         account_spans,
@@ -1673,7 +1681,7 @@ fn capped_pool_units(
     earliest_idx: usize,
     order_pos: usize,
 ) -> (Vec<StepUnit>, StepUnit, Vec<StepUnit>) {
-    let (leading, burn, mut extras) = if quota.resets_at < pool_resets[earliest_idx].expires_at {
+    let (leading, burn, mut extras) = if claims_wait_for_rollover(quota, pool_resets) {
         capped_rollover_units(view, quota, name, pool_resets, order_pos)
     } else {
         capped_claim_units(
@@ -1688,6 +1696,33 @@ fn capped_pool_units(
     };
     extras.sort_by_key(|unit| (unit.sort_at, unit.kind, unit.order_pos));
     (leading, burn, extras)
+}
+
+fn claims_wait_for_rollover(quota: &Quota<'_>, pool_resets: &[ReadyReset<'_>]) -> bool {
+    let full = quota.full();
+    let fresh = quota.budget.clone().take(quota.resets_at, 1.0);
+    let mut cap_at = quota
+        .resets_at
+        .0
+        .saturating_add(Work::fraction(fresh, full, quota.resets_at).secs);
+    let mut ordered: Vec<_> = pool_resets.iter().collect();
+    ordered.sort_by_key(|reset| reset.expires_at);
+    let horizon = quota.next_reset();
+    for reset in ordered {
+        if reset.expires_at > horizon {
+            break;
+        }
+        if quota.resets_at >= reset.expires_at {
+            return false;
+        }
+        let windows = i64::try_from(reset.count()).unwrap_or(i64::MAX);
+        let last_claim_at = cap_at.saturating_add(full.saturating_mul(windows.saturating_sub(1)));
+        if last_claim_at > reset.expires_at.0 {
+            return false;
+        }
+        cap_at = cap_at.saturating_add(full.saturating_mul(windows));
+    }
+    true
 }
 
 fn capped_rollover_units(
@@ -1788,6 +1823,12 @@ fn capped_claim_units(
     let mut budget = quota.budget.clone();
     let (claims, spare) = quota.claims(&mut budget, near);
     let after_rollover = budget.take(quota.resets_at, 1.0);
+    let refill_due = claims
+        .iter()
+        .map(|claim| claim.reset.expires_at)
+        .filter(|&at| at > quota.resets_at)
+        .max()
+        .map_or(quota.next_reset(), |at| at.min(quota.next_reset()));
     let pace = Pace::new(
         burn_start,
         claims.first().map_or(0.0, |claim| claim.last),
@@ -1877,7 +1918,7 @@ fn capped_claim_units(
                         ),
                         pace,
                     )
-                    .working(Work::fraction(after_rollover, full, quota.next_reset()))
+                    .working(Work::fraction(after_rollover, full, refill_due))
                     .available_from(quota.resets_at),
                 ]
             } else {
@@ -1895,9 +1936,13 @@ fn paired_pool_steps(
     unmatched_resets: &[&ReadyReset<'_>],
     (leading, burn, extras): (Vec<StepUnit>, StepUnit, Vec<StepUnit>),
 ) -> Vec<Step> {
-    let early_cutoff = leading
-        .first()
-        .map_or(burn.sort_at, |unit| unit.sort_at.min(burn.sort_at));
+    let early_cutoff = leading.first().map_or(burn.sort_at, |unit| {
+        if unit.kind == UnitKind::Branch2Claim {
+            unit.sort_at
+        } else {
+            unit.sort_at.min(burn.sort_at)
+        }
+    });
     let balance_split = balances.partition_point(|balance| balance.expires_at < early_cutoff);
     let (early_unmatched, late_unmatched): (Vec<_>, Vec<_>) = unmatched_resets
         .iter()
@@ -1905,7 +1950,7 @@ fn paired_pool_steps(
         .partition(|reset| reset.expires_at < early_cutoff);
     let mut steps = early_quota_steps(view, account, &balances[..balance_split], early_unmatched);
     steps.extend(leading.into_iter().flat_map(|unit| unit.steps));
-    steps.extend(burn.steps);
+    let rollover = burn.steps.first().and_then(|step| step.available_at);
     let mut following: Vec<_> = extras
         .into_iter()
         .flat_map(|unit| unit.steps)
@@ -1921,7 +1966,28 @@ fn paired_pool_steps(
         )
         .collect();
     following.sort_by_key(|step| (step.deadline_at, step.kind));
-    steps.extend(following);
+    let burn_ends = rollover.map(|at| {
+        burn.steps
+            .iter()
+            .flat_map(|step| &step.work)
+            .fold(at.0, |end, work| end.saturating_add(work.secs))
+    });
+    let burn_due = burn
+        .steps
+        .iter()
+        .flat_map(|step| &step.work)
+        .map(|work| work.due)
+        .max();
+    let (mut following, after_rollover): (Vec<_>, Vec<_>) =
+        following.into_iter().partition(|step| {
+            rollover.is_some_and(|at| step.deadline_at <= at)
+                || (step.kind == SpendKind::ExpiringBalance
+                    && burn_due.is_some_and(|due| step.deadline_at < due))
+                || burn_ends.is_some_and(|end| step.deadline_at.0 < end)
+        });
+    steps.append(&mut following);
+    steps.extend(burn.steps);
+    steps.extend(after_rollover);
     steps
 }
 
@@ -2057,6 +2123,17 @@ fn pool_steps(
         following.extend(extras.into_iter().flat_map(|unit| unit.steps));
     }
     following.sort_by_key(|step| (step.deadline_at, step.kind));
+    let first_claim = steps
+        .iter()
+        .position(|step| step.kind == SpendKind::ResetCredit && step.carries_work());
+    if let Some(at) = first_claim {
+        let claim_due = steps[at].deadline_at;
+        let (earlier, later): (Vec<_>, Vec<_>) = following.into_iter().partition(|step| {
+            step.kind == SpendKind::ExpiringBalance && step.deadline_at < claim_due
+        });
+        steps.splice(at..at, earlier);
+        following = later;
+    }
     steps.extend(following);
     steps
 }

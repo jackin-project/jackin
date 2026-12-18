@@ -75,6 +75,8 @@ pub struct SpendPriorityExport {
     pub recommendation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_pct_per_hour: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spare: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<SpendPriorityStepExport>,
 }
@@ -106,9 +108,16 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             run: row.run,
             recommendation: row.recommendation,
             required_pct_per_hour: row.required_pct_per_hour.map(round2),
+            spare: row.spare,
             steps,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PhaseCreditExport {
+    pub number: usize,
+    pub count: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -119,8 +128,8 @@ pub struct SchedulePhaseExport {
     pub ends_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_pct_per_hour: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reset_number: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reset_credits: Vec<PhaseCreditExport>,
     pub summary: String,
 }
 
@@ -131,7 +140,14 @@ impl From<SchedulePhase> for SchedulePhaseExport {
             starts_at: phase.starts_at.0,
             ends_at: phase.ends_at.map(|ts| ts.0),
             target_pct_per_hour: phase.target_pct_per_hour.map(round2),
-            reset_number: phase.reset_number,
+            reset_credits: phase
+                .reset_credits
+                .into_iter()
+                .map(|credit| PhaseCreditExport {
+                    number: credit.number,
+                    count: credit.count,
+                })
+                .collect(),
             summary: phase.summary,
         }
     }

@@ -339,6 +339,7 @@ const EXTRA_FIELDS: Extras = {
   period_start: "timestamp",
   project: "text",
   region: "text",
+  spare: "bool",
   window: "text",
 };
 

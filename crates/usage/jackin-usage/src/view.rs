@@ -32,6 +32,6 @@ pub use priority::{
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;
 pub use schedule::{
-    AccountSpendPlan, ScheduleActionKind, SchedulePhase, spend_plan, spend_plan_lines,
+    AccountSpendPlan, PhaseCredit, ScheduleActionKind, SchedulePhase, spend_plan, spend_plan_lines,
 };
 pub use timing::StartState;

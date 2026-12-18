@@ -536,7 +536,7 @@ fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result
             "kind": "reset_credit",
             "provider": "P", "account": "A", "spendable": "S", "deadline": "D",
             "deadline_at": 8, "run": "R", "recommendation": "C",
-            "required_pct_per_hour": 4.5,
+            "required_pct_per_hour": 4.5, "spare": true,
             "steps": [{
                 "kind": "quota_window", "spendable": "s", "deadline": "d",
                 "deadline_at": 9, "recommendation": "c",
@@ -573,6 +573,7 @@ fn summary_and_outcome_numbers_are_mapped_from_their_own_wire_fields() -> Result
     assert_eq!(row.start, StartState::By);
     assert_eq!((row.start_by, row.available_at), (at(7), at(3)));
     assert_eq!(row.required_pct_per_hour, Some(4.5));
+    assert!(row.spare);
     assert_eq!(row.steps[0].deadline_at, at(9));
     assert_eq!(snapshot.providers[0].account_count, 3);
     Ok(())

@@ -39,11 +39,9 @@ struct SpendFirstRow: Identifiable, Equatable, Sendable {
     let recommendation: String
     var steps: [Step] = []
     var start: SpendStart = .now
+    var spare = false
 
-    var spendDeadlineAt: Date { steps.first?.deadlineAt ?? deadlineAt }
-    var spendDeadline: String { steps.first?.deadline ?? deadline }
-
-    var window: SpendWindow { SpendWindow(account: account, deadlineAt: spendDeadlineAt) }
+    var window: SpendWindow { SpendWindow(account: account, deadlineAt: deadlineAt) }
     var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))#\(stablePoolKey)" }
 
     private var stablePoolKey: String {
@@ -97,8 +95,8 @@ struct SpendFirst: Equatable, Sendable {
 
     func imminent(within lead: TimeInterval, now: Date) -> [SpendFirstRow] {
         rows.filter {
-            let remaining = $0.spendDeadlineAt.timeIntervalSince(now)
-            return remaining > 0 && remaining <= lead
+            let remaining = $0.deadlineAt.timeIntervalSince(now)
+            return !$0.spare && remaining > 0 && remaining <= lead
         }
     }
 
@@ -122,7 +120,7 @@ extension SpendFirstRow {
                     recommendation: scrubber.scrub($0.recommendation)
                 )
             },
-            start: start
+            start: start, spare: spare
         )
     }
 }

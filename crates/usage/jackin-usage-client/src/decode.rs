@@ -290,6 +290,7 @@ fn spend(wire: wire::Spend) -> Decoded<SpendPriority> {
         run: wire.run,
         recommendation: wire.recommendation,
         required_pct_per_hour: wire.required_pct_per_hour,
+        spare: wire.spare,
         steps: wire
             .steps
             .into_iter()

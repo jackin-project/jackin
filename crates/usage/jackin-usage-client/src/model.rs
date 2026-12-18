@@ -326,6 +326,7 @@ pub struct SpendPriority {
     pub run: String,
     pub recommendation: String,
     pub required_pct_per_hour: Option<f64>,
+    pub spare: bool,
     pub steps: Vec<SpendStep>,
 }
 

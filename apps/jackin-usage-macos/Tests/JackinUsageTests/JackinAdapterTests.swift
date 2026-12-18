@@ -1281,7 +1281,7 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertEqual(mappedDetails.lines, ["Updated 2026-12-12T10:01:40Z", "Plan · Team"])
     }
 
-    private func mappedStart(_ fields: String) throws -> SpendStart {
+    private func mappedRow(_ fields: String) throws -> SpendFirstRow {
         let json = """
         {
           "schema": 4,
@@ -1307,7 +1307,17 @@ final class JackinAdapterTests: XCTestCase {
         }
         """
         let overview = try JSONDecoder().decode(JackinWireOverview.self, from: Data(json.utf8))
-        return try XCTUnwrap(JackinMapper.mapOverview(overview).spendFirst.rows.first).start
+        return try XCTUnwrap(JackinMapper.mapOverview(overview).spendFirst.rows.first)
+    }
+
+    private func mappedStart(_ fields: String) throws -> SpendStart {
+        try mappedRow(fields).start
+    }
+
+    func testMapsTheSpareFlagAndDefaultsItToFalse() throws {
+        let times = #""start": "now", "start_by": 1797040000, "available_at": 1797041087"#
+        XCTAssertTrue(try mappedRow(#"\#(times), "spare": true"#).spare)
+        XCTAssertFalse(try mappedRow(times).spare)
     }
 
     func testMapsEachSpendStartCase() throws {

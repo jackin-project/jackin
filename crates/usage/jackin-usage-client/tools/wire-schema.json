@@ -848,6 +848,10 @@
         "run": {
           "type": "string"
         },
+        "spare": {
+          "default": false,
+          "type": "boolean"
+        },
         "spendable": {
           "type": "string"
         },

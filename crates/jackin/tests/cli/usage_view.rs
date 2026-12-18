@@ -417,7 +417,7 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
                 "kind": "redeem_reset",
                 "starts_at": USAGE_VIEW_NOW,
                 "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
-                "reset_number": 1,
+                "reset_credits": [{"number": 1, "count": 2}],
                 "summary": "Claim by Wed 04:37, then burn (~2d 0h)"
             }]
         },

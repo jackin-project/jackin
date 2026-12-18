@@ -450,6 +450,7 @@ struct WireSpendPriority: Decodable, Sendable {
     let startBy: Double
     let availableAt: Double
     let recommendation: String
+    let spare: Bool?
     let steps: [Step]?
 
     enum CodingKeys: String, CodingKey {
@@ -467,6 +468,7 @@ struct WireSpendPriority: Decodable, Sendable {
         case startBy = "start_by"
         case availableAt = "available_at"
         case recommendation
+        case spare
         case steps
     }
 }
