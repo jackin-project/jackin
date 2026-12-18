@@ -13,13 +13,12 @@ use jackin_usage::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason,
 };
 use jackin_usage::view::{
-    SpendKind as ExportSpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, Tone,
-    UrgencyTier,
+    SpendKind as ExportSpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState, Tone,
 };
 use jackin_usage_client::{
     AccountDetails, Acquisition, ClientError, FailureKind, Freshness, KeyType, Outcome, ProviderId,
     Recovery, SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot, SpendKind,
-    SpendRoute as ClientSpendRoute, UrgencyTier as ClientUrgencyTier, decode_details,
+    SpendRoute as ClientSpendRoute, StartState as ClientStartState, decode_details,
     decode_snapshot,
 };
 use uuid::Uuid;
@@ -320,16 +319,17 @@ fn timestamp_by_inference<T: serde::de::DeserializeOwned>(secs: i64) -> Result<T
 
 fn priority_row(
     route: SpendRoute,
-    urgency: UrgencyTier,
+    start: StartState,
     required_pct_per_hour: Option<f64>,
-    pace_ratio: Option<f64>,
 ) -> Result<SpendPriorityExport, ClientError> {
     Ok(SpendPriorityRow {
         rank: 3,
         parallel_count: 2,
         account_id: Uuid::from_u128(7),
         route,
-        urgency,
+        start,
+        start_by: timestamp_by_inference(4_000)?,
+        available_at: timestamp_by_inference(3_000)?,
         kind: ExportSpendKind::ResetCredit,
         provider: "Claude".into(),
         account: "drift".into(),
@@ -340,7 +340,7 @@ fn priority_row(
         recommendation: "go".into(),
         recommendation_tone: Tone::Plain,
         required_pct_per_hour,
-        pace_ratio,
+        spare: false,
         steps: vec![
             SpendPriorityStep {
                 kind: ExportSpendKind::ResetCredit,
@@ -362,36 +362,32 @@ fn priority_row(
 }
 
 #[test]
-fn spend_priority_routes_and_urgencies_decode_to_known_variants() -> Result<(), ClientError> {
+fn spend_priority_routes_and_starts_decode_to_known_variants() -> Result<(), ClientError> {
     let routes = [
         (SpendRoute::RunningClient, ClientSpendRoute::RunningClient),
         (SpendRoute::ApiKey, ClientSpendRoute::ApiKey),
         (SpendRoute::Browser, ClientSpendRoute::Browser),
     ];
-    let urgencies = [
-        (UrgencyTier::UrgentNow, ClientUrgencyTier::UrgentNow),
-        (UrgencyTier::ActiveSoon, ClientUrgencyTier::ActiveSoon),
-        (UrgencyTier::Low, ClientUrgencyTier::Low),
-        (UrgencyTier::OtherClient, ClientUrgencyTier::OtherClient),
+    let starts = [
+        (StartState::Now, ClientStartState::Now),
+        (StartState::From, ClientStartState::From),
+        (StartState::By, ClientStartState::By),
     ];
     for (route, expected_route) in &routes {
-        for (urgency, expected_urgency) in &urgencies {
+        for (start, expected_start) in &starts {
             let mut source = report(vec![plain(UsageProvider::Claude)]);
-            source.spend_priority = vec![priority_row(*route, *urgency, None, None)?];
+            source.spend_priority = vec![priority_row(*route, *start, None)?];
             let row = decode(&source)?.spend_priority.remove(0);
             assert_eq!(&row.route, expected_route);
-            assert_eq!(&row.urgency, expected_urgency);
-            assert_eq!((row.required_pct_per_hour, row.pace_ratio), (None, None));
+            assert_eq!(&row.start, expected_start);
+            assert_eq!(row.required_pct_per_hour, None);
         }
     }
     match SpendRoute::Browser {
         SpendRoute::RunningClient | SpendRoute::ApiKey | SpendRoute::Browser => {}
     }
-    match UrgencyTier::Low {
-        UrgencyTier::UrgentNow
-        | UrgencyTier::ActiveSoon
-        | UrgencyTier::Low
-        | UrgencyTier::OtherClient => {}
+    match StartState::By {
+        StartState::Now | StartState::From | StartState::By => {}
     }
     Ok(())
 }
@@ -402,9 +398,8 @@ fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<()
     let account_id = Uuid::from_u128(7);
     source.spend_priority = vec![priority_row(
         SpendRoute::RunningClient,
-        UrgencyTier::UrgentNow,
+        StartState::By,
         Some(3.333),
-        Some(5.678),
     )?];
     source.summary = Some(RefreshSummaryExport {
         total: 5,
@@ -420,9 +415,10 @@ fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<()
     assert_eq!(row.account.as_uuid(), account_id);
     assert_eq!(row.kind, SpendKind::ResetCredit);
     assert_eq!(row.route, ClientSpendRoute::RunningClient);
-    assert_eq!(row.urgency, ClientUrgencyTier::UrgentNow);
+    assert_eq!(row.start, ClientStartState::By);
+    assert_eq!(row.start_by.get(), 4_000);
+    assert_eq!(row.available_at.get(), 3_000);
     assert_eq!(row.required_pct_per_hour, Some(3.33));
-    assert_eq!(row.pace_ratio, Some(5.68));
     assert_eq!(row.provider_name, "Claude");
     assert_eq!(row.account_label, "drift");
     assert_eq!(row.deadline_at.get(), 5_000);

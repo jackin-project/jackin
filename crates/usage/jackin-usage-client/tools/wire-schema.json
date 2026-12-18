@@ -805,6 +805,10 @@
           "format": "uuid",
           "type": "string"
         },
+        "available_at": {
+          "format": "int64",
+          "type": "integer"
+        },
         "deadline": {
           "type": "string"
         },
@@ -814,13 +818,6 @@
         },
         "kind": {
           "$ref": "#/definitions/SpendKind"
-        },
-        "pace_ratio": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
         },
         "parallel_count": {
           "format": "uint32",
@@ -851,22 +848,31 @@
         "run": {
           "type": "string"
         },
+        "spare": {
+          "default": false,
+          "type": "boolean"
+        },
         "spendable": {
           "type": "string"
+        },
+        "start": {
+          "$ref": "#/definitions/StartState"
+        },
+        "start_by": {
+          "format": "int64",
+          "type": "integer"
         },
         "steps": {
           "items": {
             "$ref": "#/definitions/Step"
           },
           "type": "array"
-        },
-        "urgency": {
-          "$ref": "#/definitions/UrgencyTier"
         }
       },
       "required": [
         "account",
         "account_id",
+        "available_at",
         "deadline",
         "deadline_at",
         "kind",
@@ -877,7 +883,8 @@
         "route",
         "run",
         "spendable",
-        "urgency"
+        "start",
+        "start_by"
       ],
       "type": "object"
     },
@@ -894,6 +901,14 @@
         "running_client",
         "api_key",
         "browser"
+      ],
+      "type": "string"
+    },
+    "StartState": {
+      "enum": [
+        "now",
+        "from",
+        "by"
       ],
       "type": "string"
     },
@@ -971,15 +986,6 @@
         "total"
       ],
       "type": "object"
-    },
-    "UrgencyTier": {
-      "enum": [
-        "urgent_now",
-        "active_soon",
-        "low",
-        "other_client"
-      ],
-      "type": "string"
     },
     "Usage": {
       "properties": {
@@ -1061,5 +1067,5 @@
       "type": "object"
     }
   },
-  "title": "jackin usage wire documents, schema 3"
+  "title": "jackin usage wire documents, schema 4"
 }

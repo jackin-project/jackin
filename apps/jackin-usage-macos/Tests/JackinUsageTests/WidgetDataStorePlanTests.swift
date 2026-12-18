@@ -59,7 +59,7 @@ final class WidgetDataStorePlanTests: XCTestCase {
 
         let failureJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "accounts": [
             {
@@ -103,7 +103,7 @@ final class WidgetDataStorePlanTests: XCTestCase {
 
         let clearedJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041200,
           "accounts": [
             {

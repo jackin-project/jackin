@@ -360,7 +360,7 @@ async fn a_failed_refresh_exits_with_failure_and_says_the_quota_is_unavailable()
         let (_, failed) = lab.succeeded_then_failed().await?;
         assert_eq!(failed.exit, ExitClass::Failure, "{}", failed.stderr);
         let body = failed.value()?;
-        assert_eq!(body["schema"], 3);
+        assert_eq!(body["schema"], 4);
         let account = &body["accounts"][0];
         assert_eq!(account["outcome"]["state"], "failed");
         let message = account["outcome"]["message"]
@@ -511,7 +511,7 @@ async fn cli_refresh_of_a_statusline_snapshot_is_not_a_network_success() -> Test
         assert!(!ran.stderr.contains("last report"));
         assert!(!ran.stdout.contains("last report"));
         let body: Value = serde_json::from_str(&ran.stdout)?;
-        assert_eq!(body["schema"], 3);
+        assert_eq!(body["schema"], 4);
         let account = &body["accounts"][0];
         assert_eq!(account["fetched_at"], observed);
         assert_eq!(
@@ -2255,7 +2255,7 @@ async fn refresh_skips_browser_snapshot_without_egress_in_json_and_wrapped_text(
         let json_never = cli.run(&["usage", "refresh", "--json"]).await?;
         assert_eq!(json_never.exit, ExitClass::Ok, "{}", json_never.stderr);
         let body: Value = serde_json::from_str(&json_never.stdout)?;
-        assert_eq!(body["schema"], 3);
+        assert_eq!(body["schema"], 4);
         assert_eq!(body["summary"]["total"], 1);
         assert_eq!(body["summary"]["skipped"], 1);
         assert_eq!(body["summary"]["failed"], 0);
@@ -2353,7 +2353,7 @@ async fn refresh_json_emits_rate_limit_hold_as_skipped_not_failed() -> TestResul
         let ran = cli.run(&["usage", "refresh", "--json"]).await?;
         assert_eq!(ran.exit, ExitClass::Ok, "{}", ran.stderr);
         let body: Value = serde_json::from_str(&ran.stdout)?;
-        assert_eq!(body["schema"], 3);
+        assert_eq!(body["schema"], 4);
         assert_eq!(body["summary"]["skipped"], 1);
         assert_eq!(body["summary"]["failed"], 0);
         assert_eq!(body["accounts"][0]["outcome"]["state"], "skipped");

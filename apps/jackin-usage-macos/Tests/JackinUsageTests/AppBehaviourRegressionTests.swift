@@ -1127,7 +1127,7 @@ extension AppBehaviourRegressionTests {
             ]
         }
         let payload: [String: Any] = [
-            "schema": 3,
+            "schema": 4,
             "generated_at": generatedAt,
             "providers": [],
             "accounts": accountObjects,

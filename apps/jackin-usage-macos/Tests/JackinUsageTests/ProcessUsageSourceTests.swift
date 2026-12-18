@@ -24,7 +24,7 @@ final class ProcessUsageSourceTests: XCTestCase {
     func testDecodesExitCodeFourAndRejectsSchemaOrExitErrors() throws {
         let exitFourEmpty = JackinProcessResult(
             status: 4,
-            stdout: Data(#"{"schema":3,"generated_at":1797041087,"providers":[],"accounts":[],"spend_priority":[]}"#.utf8),
+            stdout: Data(#"{"schema":4,"generated_at":1797041087,"providers":[],"accounts":[],"spend_priority":[]}"#.utf8),
             stderr: Data()
         )
         let mappedEmpty = try ProcessUsageSource.decodeOverviewResult(exitFourEmpty).get()
@@ -42,6 +42,12 @@ final class ProcessUsageSourceTests: XCTestCase {
         }
         XCTAssertTrue(updateCLI.message.contains("Update jackin"))
 
+        let schemaThree = JackinProcessResult(status: 0, stdout: Data(#"{"schema":3}"#.utf8), stderr: Data())
+        guard case .failure(let updateForSpendStart) = ProcessUsageSource.decodeOverviewResult(schemaThree) else {
+            return XCTFail("Expected schema 3 rejection")
+        }
+        XCTAssertTrue(updateForSpendStart.message.contains("Update jackin"))
+
         let nonZero = JackinProcessResult(status: 2, stdout: Data(), stderr: Data("temporary database busy\n".utf8))
         guard case .failure(let cliFailure) = ProcessUsageSource.decodeOverviewResult(nonZero) else {
             return XCTFail("Expected non-zero exit rejection")
@@ -50,7 +56,7 @@ final class ProcessUsageSourceTests: XCTestCase {
 
         let exitOneWithSummary = JackinProcessResult(
             status: 1,
-            stdout: Data(#"{"schema":3,"generated_at":1797041090,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041090,"outcome":{"state":"failed","kind":"rate_limited","message":"rate limited","recovery":"retry_or_wait"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":25,"limit":100}}}}],"spend_priority":[],"summary":{"total":3,"refreshed":1,"skipped":1,"failed":1,"hubs_failed":2}}"#.utf8),
+            stdout: Data(#"{"schema":4,"generated_at":1797041090,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041090,"outcome":{"state":"failed","kind":"rate_limited","message":"rate limited","recovery":"retry_or_wait"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":25,"limit":100}}}}],"spend_priority":[],"summary":{"total":3,"refreshed":1,"skipped":1,"failed":1,"hubs_failed":2}}"#.utf8),
             stderr: Data()
         )
         let mappedExitOne = try ProcessUsageSource.decodeOverviewResult(
@@ -63,7 +69,7 @@ final class ProcessUsageSourceTests: XCTestCase {
 
         let neverReadExitFour = JackinProcessResult(
             status: 4,
-            stdout: Data(#"{"schema":3,"generated_at":1797041087,"providers":[{"id":"mystery-ai","name":"Mystery AI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"never_read","stale":true,"outcome":{"state":"ok"},"usage":null}],"spend_priority":[]}"#.utf8),
+            stdout: Data(#"{"schema":4,"generated_at":1797041087,"providers":[{"id":"mystery-ai","name":"Mystery AI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"never_read","stale":true,"outcome":{"state":"ok"},"usage":null}],"spend_priority":[]}"#.utf8),
             stderr: Data()
         )
         let mappedNeverRead = try ProcessUsageSource.decodeOverviewResult(neverReadExitFour).get()
@@ -418,8 +424,8 @@ final class ProcessUsageSourceTests: XCTestCase {
             JackinConnectionSettings(binaryPath: dummyBinary.path, configDirectory: configDir.path)
         ).get()
 
-        let readPayload = #"{"schema":3,"generated_at":1797041080,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"work@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":11,"limit":100}}}}],"spend_priority":[]}"#
-        let refreshPayload = #"{"schema":3,"generated_at":1797041087,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"work@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041087,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":44,"limit":100}}}}],"spend_priority":[],"summary":{"total":1,"refreshed":1,"skipped":0,"failed":0,"hubs_failed":0}}"#
+        let readPayload = #"{"schema":4,"generated_at":1797041080,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"work@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":11,"limit":100}}}}],"spend_priority":[]}"#
+        let refreshPayload = #"{"schema":4,"generated_at":1797041087,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"work@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041087,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"session":{"kind":"consumption","unit":"percent","used":44,"limit":100}}}}],"spend_priority":[],"summary":{"total":1,"refreshed":1,"skipped":0,"failed":0,"hubs_failed":0}}"#
 
         final class FlightState: @unchecked Sendable {
             private let lock = OSAllocatedUnfairLock(initialState: (
@@ -565,8 +571,8 @@ final class ProcessUsageSourceTests: XCTestCase {
             JackinConnectionSettings(binaryPath: dummyBinary.path, configDirectory: configDir.path)
         ).get()
 
-        let readJSON = #"{"schema":3,"generated_at":1797041080,"providers":[{"id":"mystery-ai","name":"Mystery AI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}}],"spend_priority":[]}"#
-        let refreshJSON = #"{"schema":3,"generated_at":1797041090,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041090,"outcome":{"state":"failed","kind":"rate_limited","message":"rate limited","recovery":"retry_or_wait"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":25,"limit":100}}}}],"spend_priority":[],"summary":{"total":3,"refreshed":1,"skipped":1,"failed":1,"hubs_failed":2}}"#
+        let readJSON = #"{"schema":4,"generated_at":1797041080,"providers":[{"id":"mystery-ai","name":"Mystery AI","status":"connected","account_count":1}],"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}}],"spend_priority":[]}"#
+        let refreshJSON = #"{"schema":4,"generated_at":1797041090,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"mystery-ai","label":"lab"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041090,"outcome":{"state":"failed","kind":"rate_limited","message":"rate limited","recovery":"retry_or_wait"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":25,"limit":100}}}}],"spend_priority":[],"summary":{"total":3,"refreshed":1,"skipped":1,"failed":1,"hubs_failed":2}}"#
 
         let runner = JackinProcessRunner { _, arguments, _, _ in
             if arguments == ["--version"] {
@@ -610,8 +616,8 @@ final class ProcessUsageSourceTests: XCTestCase {
             JackinConnectionSettings(binaryPath: dummyBinary.path, configDirectory: configDir.path)
         ).get()
 
-        let readInitialJSON = #"{"schema":3,"generated_at":1797041080,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"keep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"weekly":{"kind":"consumption","unit":"percent","used":33,"limit":100}}}}],"spend_priority":[]}"#
-        let readLaterJSON = #"{"schema":3,"generated_at":1797041095,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"keep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041095,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"weekly":{"kind":"consumption","unit":"percent","used":41,"limit":100}}}}],"spend_priority":[]}"#
+        let readInitialJSON = #"{"schema":4,"generated_at":1797041080,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"keep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041080,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"weekly":{"kind":"consumption","unit":"percent","used":33,"limit":100}}}}],"spend_priority":[]}"#
+        let readLaterJSON = #"{"schema":4,"generated_at":1797041095,"accounts":[{"account":{"id":"10000001-0000-4000-8000-000000000001","provider":"claude","label":"keep@example.invalid"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1797041095,"outcome":{"state":"ok"},"usage":{"plan":"Ultra","resources":{"weekly":{"kind":"consumption","unit":"percent","used":41,"limit":100}}}}],"spend_priority":[]}"#
 
         final class CancelState: @unchecked Sendable {
             private let lock = OSAllocatedUnfairLock(initialState: (
@@ -770,10 +776,10 @@ final class ProcessUsageSourceTests: XCTestCase {
                 self.codexID = codexID
                 self.spendJSON = [
                     """
-                    {"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex first"}
+                    {"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","start":"now","start_by":1800000000,"available_at":1800000000,"recommendation":"Use Codex first"}
                     """,
                     """
-                    {"rank":2,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"90%","deadline":"2h","deadline_at":1800007200,"run":"claude","recommendation":"Use Claude next"}
+                    {"rank":2,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"90%","deadline":"2h","deadline_at":1800007200,"run":"claude","start":"now","start_by":1800000000,"available_at":1800000000,"recommendation":"Use Claude next"}
                     """,
                 ]
             }
@@ -783,7 +789,7 @@ final class ProcessUsageSourceTests: XCTestCase {
                     #","summary":{"total":3,"refreshed":\#($0),"skipped":0,"failed":0,"hubs_failed":0}"#
                 } ?? ""
                 return """
-                {"schema":3,"generated_at":\(generatedAt),"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2},{"id":"codex","name":"Codex","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(claudeAUsed),"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(claudeBUsed),"limit":100}}}},{"account":{"id":"\(codexID.uuidString.lowercased())","provider":"codex","label":"Codex A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(codexUsed),"limit":100}}}}],"spend_priority":[\(spendJSON.joined(separator: ","))]\(summaryField)}
+                {"schema":4,"generated_at":\(generatedAt),"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2},{"id":"codex","name":"Codex","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(claudeAUsed),"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(claudeBUsed),"limit":100}}}},{"account":{"id":"\(codexID.uuidString.lowercased())","provider":"codex","label":"Codex A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":\(generatedAt),"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":\(codexUsed),"limit":100}}}}],"spend_priority":[\(spendJSON.joined(separator: ","))]\(summaryField)}
                 """
             }
         }
@@ -816,15 +822,15 @@ final class ProcessUsageSourceTests: XCTestCase {
                     s.claudeAUsed = 45
                     s.spendJSON = [
                         """
-                        {"rank":1,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"55%","deadline":"30m","deadline_at":1800001800,"run":"claude","recommendation":"Use Claude first"}
+                        {"rank":1,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"55%","deadline":"30m","deadline_at":1800001800,"run":"claude","start":"now","start_by":1800000000,"available_at":1800000000,"recommendation":"Use Claude first"}
                         """,
                         """
-                        {"rank":2,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex next"}
+                        {"rank":2,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","start":"now","start_by":1800000000,"available_at":1800000000,"recommendation":"Use Codex next"}
                         """,
                     ]
                 }
                 let scoped = """
-                {"schema":3,"generated_at":1800000100,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000100,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":45,"limit":100}}}}],"spend_priority":[{"rank":1,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"55%","deadline":"30m","deadline_at":1800001800,"run":"claude","recommendation":"Use Claude first"}]}
+                {"schema":4,"generated_at":1800000100,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000100,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":45,"limit":100}}}}],"spend_priority":[{"rank":1,"parallel_count":1,"account_id":"\(claudeID.uuidString.lowercased())","kind":"quota","provider":"claude","account":"Claude A","spendable":"55%","deadline":"30m","deadline_at":1800001800,"run":"claude","start":"now","start_by":1800000000,"available_at":1800000000,"recommendation":"Use Claude first"}]}
                 """
                 return JackinProcessResult(status: 0, stdout: Data(scoped.utf8), stderr: Data())
             }
@@ -834,12 +840,12 @@ final class ProcessUsageSourceTests: XCTestCase {
                     s.claudeBUsed = 65
                     s.spendJSON = [
                         """
-                        {"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex first"}
+                        {"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","start":"now","start_by":1800000000,"available_at":1800000000,"recommendation":"Use Codex first"}
                         """,
                     ]
                 }
                 let scoped = """
-                {"schema":3,"generated_at":1800000200,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":55,"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":65,"limit":100}}}}],"spend_priority":[]}
+                {"schema":4,"generated_at":1800000200,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":2}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":55,"limit":100}}}},{"account":{"id":"\(claudeSecondID.uuidString.lowercased())","provider":"claude","label":"Claude B"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000200,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":65,"limit":100}}}}],"spend_priority":[]}
                 """
                 return JackinProcessResult(status: 0, stdout: Data(scoped.utf8), stderr: Data())
             }
@@ -951,10 +957,10 @@ final class ProcessUsageSourceTests: XCTestCase {
         let codexID = UUID(uuidString: "20000001-0000-4000-8000-000000000001")!
 
         let fullOverviewJSON = """
-        {"schema":3,"generated_at":1800000000,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1},{"id":"codex","name":"Codex","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}},{"account":{"id":"\(codexID.uuidString.lowercased())","provider":"codex","label":"Codex A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":30,"limit":100}}}}],"spend_priority":[{"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","recommendation":"Use Codex first"}]}
+        {"schema":4,"generated_at":1800000000,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1},{"id":"codex","name":"Codex","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":10,"limit":100}}}},{"account":{"id":"\(codexID.uuidString.lowercased())","provider":"codex","label":"Codex A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000000,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":30,"limit":100}}}}],"spend_priority":[{"rank":1,"parallel_count":1,"account_id":"\(codexID.uuidString.lowercased())","kind":"quota","provider":"codex","account":"Codex A","spendable":"70%","deadline":"1h","deadline_at":1800003600,"run":"codex","start":"now","start_by":1800000000,"available_at":1800000000,"recommendation":"Use Codex first"}]}
         """
         let accountScopedJSON = """
-        {"schema":3,"generated_at":1800000100,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000100,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":45,"limit":100}}}}],"spend_priority":[]}
+        {"schema":4,"generated_at":1800000100,"providers":[{"id":"claude","name":"Claude","status":"connected","account_count":1}],"accounts":[{"account":{"id":"\(claudeID.uuidString.lowercased())","provider":"claude","label":"Claude A"},"acquisition":"polled_api","freshness":"fresh","stale":false,"fetched_at":1800000100,"outcome":{"state":"ok"},"usage":{"resources":{"session":{"kind":"consumption","unit":"percent","used":45,"limit":100}}}}],"spend_priority":[]}
         """
 
         let runner = JackinProcessRunner { _, arguments, _, _ in

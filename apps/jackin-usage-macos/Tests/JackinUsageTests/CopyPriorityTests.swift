@@ -6,8 +6,8 @@ import XCTest
 
 @MainActor
 final class CopyPriorityTests: XCTestCase {
-    func testTheCopiedTextIsTheRecommendationLinesInDeadlineOrder() {
-        let copied = SpendFirst(SpendFirstFixture.rows.reversed()).copyText
+    func testTheCopiedTextIsTheRecommendationLinesInTheOrderJackinPrinted() {
+        let copied = SpendFirst(SpendFirstFixture.rows).copyText
         XCTAssertEqual(copied, SpendFirstFixture.recommendations.joined(separator: "\n"))
         let lines = copied.split(separator: "\n", omittingEmptySubsequences: false)
         XCTAssertEqual(lines.count, 17)

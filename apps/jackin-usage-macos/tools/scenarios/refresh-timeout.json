@@ -4,7 +4,7 @@
   "delay_ms": 21000,
   "version": "jackin 0.1.0 (50a6115a)",
   "overview": {
-    "schema": 3,
+    "schema": 4,
     "generated_at": 1797041087,
     "providers": [
       {
@@ -123,7 +123,7 @@
     "spend_priority": []
   },
   "details": {
-    "schema": 3,
+    "schema": 4,
     "generated_at": 1797041087,
     "accounts": [
       {

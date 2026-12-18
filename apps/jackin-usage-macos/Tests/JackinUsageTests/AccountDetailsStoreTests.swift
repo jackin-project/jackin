@@ -229,7 +229,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             let detailsLines = (try? String(data: JSONSerialization.data(withJSONObject: lines), encoding: .utf8)) ?? "[]"
             let overviewJSON = """
             {
-              "schema": 3,
+              "schema": 4,
               "generated_at": 1797041087,
               "providers": [
                 { "id": "grok", "name": "Grok", "status": "connected", "account_count": 1 }
@@ -256,7 +256,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             """
             let detailsJSON = """
             {
-              "schema": 3,
+              "schema": 4,
               "generated_at": 1797041087,
               "accounts": [
                 {
@@ -388,7 +388,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
 
         let overviewJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "providers": [
             { "id": "grok", "name": "Grok", "status": "connected", "account_count": 1 },
@@ -454,7 +454,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
         """
         let detailsJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "accounts": [
             {
@@ -620,7 +620,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
 
         let overviewJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "accounts": [
             {
@@ -651,7 +651,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
 
         let detailsJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "accounts": [
             {
@@ -721,7 +721,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
 
         let overviewJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "accounts": [
             {
@@ -852,7 +852,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             let activityField = activityJSON.map { "\"activity\": \($0)," } ?? ""
             let overviewJSON = """
             {
-              "schema": 3,
+              "schema": 4,
               "generated_at": \(Int(nowTimestamp)),
               "providers": [{ "id": "openrouter", "name": "OpenRouter", "status": "connected", "account_count": 1 }],
               "spend_priority": [],
@@ -873,7 +873,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             """
             let detailsJSON = """
             {
-              "schema": 3,
+              "schema": 4,
               "generated_at": \(Int(nowTimestamp)),
               "accounts": [{
                 "account": { "id": "\(accountID)", "provider": "openrouter", "label": "OpenRouter Account" },
@@ -1024,7 +1024,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             let detailsJSON = String(decoding: try JSONSerialization.data(withJSONObject: details), as: UTF8.self)
             let overviewJSON = """
             {
-              "schema": 3,
+              "schema": 4,
               "generated_at": 1797041087,
               "providers": [{ "id": "openrouter", "name": "OpenRouter", "status": "connected", "account_count": 1 }],
               "spend_priority": [],
@@ -1045,7 +1045,7 @@ final class AccountDetailsStoreTests: QuietWindowTestCase {
             """
             let detailsDocumentJSON = """
             {
-              "schema": 3,
+              "schema": 4,
               "generated_at": 1797041087,
               "accounts": [{
                 "account": { "id": "\(accountID)", "provider": "openrouter", "label": "\(accountLabel)" },

@@ -9,7 +9,7 @@ const USAGE: &str = include_str!("fixtures/usage.json");
 const DETAILS: &str = include_str!("fixtures/details.json");
 
 fn with_schema(document: &str, schema: u32) -> String {
-    document.replacen("\"schema\": 3", &format!("\"schema\": {schema}"), 1)
+    document.replacen("\"schema\": 4", &format!("\"schema\": {schema}"), 1)
 }
 
 fn invalid(result: Result<impl std::fmt::Debug, ClientError>) -> bool {
@@ -17,14 +17,14 @@ fn invalid(result: Result<impl std::fmt::Debug, ClientError>) -> bool {
 }
 
 #[test]
-fn supported_schema_is_three() {
-    assert_eq!(SUPPORTED_SCHEMA, 3);
+fn supported_schema_is_four() {
+    assert_eq!(SUPPORTED_SCHEMA, 4);
 }
 
 #[test]
 fn other_schemas_are_rejected_by_both_decoders() {
-    for found in [2, 4] {
-        let expected = Some(ClientError::SchemaMismatch { found, expected: 3 });
+    for found in [2, 3, 5] {
+        let expected = Some(ClientError::SchemaMismatch { found, expected: 4 });
         assert_eq!(
             decode_snapshot(with_schema(USAGE, found).as_bytes()).err(),
             expected
@@ -38,19 +38,19 @@ fn other_schemas_are_rejected_by_both_decoders() {
 
 #[test]
 fn schema_gate_runs_before_the_rest_of_the_document_is_read() {
-    let future = br#"{"schema":4,"generated_at":"not a number","accounts":{"shape":"changed"}}"#;
+    let future = br#"{"schema":5,"generated_at":"not a number","accounts":{"shape":"changed"}}"#;
     assert_eq!(
         decode_snapshot(future).err(),
         Some(ClientError::SchemaMismatch {
-            found: 4,
-            expected: 3
+            found: 5,
+            expected: 4
         })
     );
     assert_eq!(
         decode_details(future).err(),
         Some(ClientError::SchemaMismatch {
-            found: 4,
-            expected: 3
+            found: 5,
+            expected: 4
         })
     );
 }
@@ -75,13 +75,13 @@ fn a_document_without_a_schema_is_invalid() {
     assert!(invalid(decode_snapshot(
         br#"{"generated_at":1,"accounts":[]}"#
     )));
-    assert!(invalid(decode_snapshot(br#"{"schema":"3","accounts":[]}"#)));
-    assert!(invalid(decode_snapshot(br#"{"schema":-3,"accounts":[]}"#)));
+    assert!(invalid(decode_snapshot(br#"{"schema":"4","accounts":[]}"#)));
+    assert!(invalid(decode_snapshot(br#"{"schema":-4,"accounts":[]}"#)));
 }
 
 fn one_account(account_id: &str, provider: &str, outcome: &str) -> String {
     format!(
-        r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{account_id}","provider":"{provider}","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{outcome},"usage":null}}]}}"#
+        r#"{{"schema":4,"generated_at":1,"accounts":[{{"account":{{"id":"{account_id}","provider":"{provider}","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{outcome},"usage":null}}]}}"#
     )
 }
 
@@ -139,7 +139,7 @@ fn provider_id_accepts_only_lowercase_alphanumerics_and_inner_dashes_up_to_forty
 
 fn with_reading(reading: &str) -> String {
     format!(
-        r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"claude","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{"r":{reading}}}}}}}]}}"#
+        r#"{{"schema":4,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"claude","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{"r":{reading}}}}}}}]}}"#
     )
 }
 
@@ -176,7 +176,7 @@ fn well_formed_readings_decode() {
 #[test]
 fn a_reset_without_an_expiry_decodes_with_no_expiry() -> Result<(), ClientError> {
     let document = format!(
-        r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"codex","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{}},"resets":[{{"kind":"full","remaining":1,"usable":true}}]}}}}]}}"#
+        r#"{{"schema":4,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"codex","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{}},"resets":[{{"kind":"full","remaining":1,"usable":true}}]}}}}]}}"#
     );
     let details = decode_details(document.as_bytes())?;
     let grants = &details
@@ -196,7 +196,7 @@ fn a_reset_without_an_expiry_decodes_with_no_expiry() -> Result<(), ClientError>
 #[test]
 fn a_reset_without_an_expiry_does_not_hide_the_other_resets() -> Result<(), ClientError> {
     let document = format!(
-        r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"claude","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{}},"resets":[{{"kind":"weekly","remaining":2,"usable":true}},{{"kind":"full","remaining":1,"usable":false,"expiresAt":99}}]}}}}]}}"#
+        r#"{{"schema":4,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"claude","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{{"resources":{{}},"resets":[{{"kind":"weekly","remaining":2,"usable":true}},{{"kind":"full","remaining":1,"usable":false,"expiresAt":99}}]}}}}]}}"#
     );
     let details = decode_details(document.as_bytes())?;
     let expiries: Vec<_> = details
@@ -378,7 +378,7 @@ fn a_repeated_key_error_does_not_echo_the_document() {
 
 fn with_details_usage(usage: &str) -> String {
     format!(
-        r#"{{"schema":3,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"openrouter","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{usage}}}]}}"#
+        r#"{{"schema":4,"generated_at":1,"accounts":[{{"account":{{"id":"{ID}","provider":"openrouter","label":"x"}},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{OK},"usage":{usage}}}]}}"#
     )
 }
 

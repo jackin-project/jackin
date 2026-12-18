@@ -16,7 +16,7 @@ use super::{
 };
 use crate::model::{
     Acquisition, CatalogStatus, EmailSource, FailureKind, Freshness, KeyType, Recovery, SkipReason,
-    SpendKind, SpendRoute, Status, UrgencyTier,
+    SpendKind, SpendRoute, StartState, Status,
 };
 
 fn any_of(alternatives: Vec<Schema>) -> Schema {
@@ -89,7 +89,7 @@ fn generated() -> String {
     ];
     let root = json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "title": "jackin usage wire documents, schema 3",
+        "title": "jackin usage wire documents, schema 4",
         "allOf": documents,
         "definitions": generator.take_definitions(),
     });
@@ -336,7 +336,7 @@ fn schema_names_are_unique_and_cover_every_definition() {
         SpendKind::schema_name(),
         SpendRoute::schema_name(),
         Status::schema_name(),
-        UrgencyTier::schema_name(),
+        StartState::schema_name(),
         Account::schema_name(),
         AccountRef::schema_name(),
         Activity::schema_name(),

@@ -48,7 +48,7 @@ async fn the_client_locates_the_built_binary_and_reads_an_empty_overview() {
     assert!(!install.version().is_empty());
     let snapshot = read_overview(&install, &config, &CancellationToken::new())
         .await
-        .expect("usage --json exits 4 with a schema 3 document");
+        .expect("usage --json exits 4 with a schema 4 document");
     assert!(!snapshot.has_usage);
     assert!(snapshot.accounts.is_empty());
     assert!(!snapshot.providers.is_empty());
@@ -111,7 +111,7 @@ async fn an_unscoped_refresh_of_an_empty_host_decodes_the_summary_document() {
         &CancellationToken::new(),
     )
     .await
-    .expect("usage refresh --json exits 4 with a schema 3 document");
+    .expect("usage refresh --json exits 4 with a schema 4 document");
     assert!(!snapshot.has_usage);
     assert!(snapshot.summary.is_some());
 }
@@ -140,7 +140,7 @@ async fn details_are_accepted_with_and_without_an_account() {
     let cancel = CancellationToken::new();
     let details = read_details(&install, &config, None, &cancel)
         .await
-        .expect("usage details --json exits 4 with a schema 3 document");
+        .expect("usage details --json exits 4 with a schema 4 document");
     assert!(details.is_empty());
     let error = read_details(&install, &config, Some(AccountId::new(ACCOUNT)), &cancel)
         .await

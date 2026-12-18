@@ -3,6 +3,22 @@
 
 import Foundation
 
+enum SpendStart: Equatable, Sendable {
+    case now
+    case by(Date)
+    case from(Date)
+    case unknown
+
+    func label(now: Date) -> String? {
+        switch self {
+        case .now: String(localized: "now")
+        case .by(let date): String(localized: "by \(Formatters.compactClock(date, now: now))")
+        case .from(let date): String(localized: "from \(Formatters.compactClock(date, now: now))")
+        case .unknown: nil
+        }
+    }
+}
+
 struct SpendFirstRow: Identifiable, Equatable, Sendable {
     struct Step: Equatable, Sendable {
         let spendable: String
@@ -22,6 +38,8 @@ struct SpendFirstRow: Identifiable, Equatable, Sendable {
     let run: String
     let recommendation: String
     var steps: [Step] = []
+    var start: SpendStart = .now
+    var spare = false
 
     var window: SpendWindow { SpendWindow(account: account, deadlineAt: deadlineAt) }
     var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))#\(stablePoolKey)" }
@@ -66,9 +84,9 @@ struct SpendFirst: Equatable, Sendable {
     let rows: [SpendFirstRow]
 
     init(_ rows: [SpendFirstRow]) {
-        self.rows = rows.sorted {
-            ($0.rank, $0.deadlineAt, $0.account.uuidString, $0.spendable) < ($1.rank, $1.deadlineAt, $1.account.uuidString, $1.spendable)
-        }
+        self.rows = rows.enumerated()
+            .sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }
+            .map(\.element)
     }
 
     var isEmpty: Bool { rows.isEmpty }
@@ -78,7 +96,7 @@ struct SpendFirst: Equatable, Sendable {
     func imminent(within lead: TimeInterval, now: Date) -> [SpendFirstRow] {
         rows.filter {
             let remaining = $0.deadlineAt.timeIntervalSince(now)
-            return $0.rank == 1 && remaining > 0 && remaining <= lead
+            return !$0.spare && remaining > 0 && remaining <= lead
         }
     }
 
@@ -101,7 +119,8 @@ extension SpendFirstRow {
                     spendable: scrubber.scrub($0.spendable), deadline: scrubber.scrub($0.deadline), deadlineAt: $0.deadlineAt,
                     recommendation: scrubber.scrub($0.recommendation)
                 )
-            }
+            },
+            start: start, spare: spare
         )
     }
 }

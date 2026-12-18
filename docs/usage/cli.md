@@ -120,6 +120,30 @@ Claude                                                                2 accounts
 
 `usage details` adds the window length and exact amounts. Per-day history is in its `--json` output. Add `--json` to any of these commands for the machine-readable form, which is the only JSON path. `jackin usage snapshot` and `jackin usage refresh` print text by default. A stale reading is labeled on its own card. Snapshot and share commands read persisted data using read-only SQLite WAL connections. Manual refresh contacts providers that support polling and batches browser-capture accounts through the Jackin browser extension bridge. Jackin skips browser capture when the extension is disconnected, the provider requires sign-in, or a refresh runs on a schedule. These skips leave the last refresh status intact. Accounts fed by the Antigravity status-line hook (`push_status_line`) also skip provider reads. Only a real refresh failure exits non-zero. A rejected refresh preserves the last successful reading and reports that reading's age with the error. Snapshots become stale ten minutes after polling and 24 hours after browser capture. The console updates polling accounts while it runs. For existing execution-account sources, request an explicit host read with `jackin usage host`.
 
+## Spend first
+
+`jackin usage`, `jackin usage details` and `jackin usage snapshot` show a **Spend first** table when something expires within the horizon: weekly windows that reset within 14 days, expiring credit balances and reset cards. It orders the work by the latest safe start. For each row, jackin subtracts the time needed to burn the remaining quota from its deadline. Rows with the earliest start come first.
+
+The burn time rests on one assumption: a full weekly window takes 24 hours to burn, so one seventh of the window. A 30-day window scales the same way, and a window with no stated length counts as a week. A balance counts as 24 hours of work due at its expiry. Work for one account forms a chain. A reset that expires soon after the window resets, or a second balance, adds to the work due by its expiry, so jackin starts early enough to burn, claim and burn again. A spare reset that expires well after the window resets adds no work and shows as "claim only at cap". A reset is sized by the window it restores, so a session reset adds no work, and a reset that restores nothing usable yet, such as a model reset while the overall weekly window is exhausted, adds none either. Its plan says when claiming becomes useful. A capped window with a reset that expires before the fresh window can burn to the cap is claimed now, because a claim after the rollover would come too late. A balance that expires before the burn after the rollover is due is spent before that burn. A chain of claims that crosses the rollover includes the refilled window in its work.
+
+A window can also be limited by another one. A scoped pool, such as a model-specific weekly window, is capped by the account's overall weekly window. A short window, such as a five-hour session, that is exhausted delays the start until it unlocks. A row stays only when at least 10% of a window is usable.
+
+| Column | Meaning |
+| --- | --- |
+| `#` | Rank. Rows with the same number start within two hours of the first row of their group and can run in parallel. Higher numbers come next. |
+| `Start` | `now`, `by Sat 12:00` (available now; start no later than this) or `from Wed 03:29` (cannot start before this; `jackin usage plan` also shows the latest start). Only the first row of an account shows it. |
+| `Provider`, `Account`, `Spendable` | The account and what can be spent. A reset or balance under a quota is indented below it. |
+| `In`, `Date` | Time left to the deadline, as a relative and a local time. |
+| `Plan` | What to do and what follows, for example `Burn weekly; needs ~24h`, `1. Burn weekly to the cap (~24h)` then `2. Claim by Mon 12:23, then burn again (~24h)`, or `[API key] Spend before 5 Jan 2027`. |
+
+jackin shrinks Account and Spendable first and then wraps Plan, so the plan stays whole and `Start`, `In` and `Date` are never cut. When Plan cannot keep a floor of 34 columns, the terminal is too narrow for the table, and each row prints as a short block with the start next to the deadline. `jackin usage plan` lists the same accounts in the same order as one list, with the start in each header and the same wording as the table.
+
+In JSON, each `spend_priority` and `spend_plan` entry carries `start` (`"now"`, `"by"` or `"from"`), `start_by` and `available_at` as Unix seconds. `start_by` is the latest safe start. `available_at` is the earliest start: now, the unlock time of a capped short window, or the rollover of a capped window. `start` is `from` whenever `available_at` is later than now, `by` when the work is available now but must start by `start_by`, and `now` when it should start at once. The rank still follows the later of `available_at` and `start_by`. Entries keep `rank`, `parallel_count`, `run` and `required_pct_per_hour`. Schema 4 removes `urgency` and `pace_ratio`.
+
+A `spend_priority` row sets `deadline_at` from its earliest step that carries work or gates work, so a spare reset that expires sooner never sets the deadline. A claim that waits for a weekly window to reset and can still be made before the credit expires is mandatory: it sets the deadline and raises the alert. Only a reset that cannot be claimed before it expires, such as a claim that stays blocked until after the expiry, or a reset that no quota needs, is spare. A row whose steps are all spare resets sets `spare` to `true` (the field is absent otherwise), takes its deadline from its earliest step and raises no spend alert in the app.
+
+One schedule produces `start_by`, the order of the steps and the lead step. A claim is due when it is made, so the burn after a claim does not have to finish before the credit expires, and `start_by` counts every wait before a rollover and every burn between claims. When no start meets every deadline, `start_by` equals now and the plan says to start at once. A phase of `spend_plan` that claims resets lists them in `reset_credits`, one `{number, count}` entry per reset number, so resets that share a kind and an expiry keep every number and how many were claimed. `reset_credits` replaces `reset_number`.
+
 ## Organizations
 
 An organization groups usage accounts. Jackin keeps organizations in the jackin config under `[organizations.<name>]`, so `jackin usage` works without a config file.
@@ -185,13 +209,13 @@ Run `jackin usage proxy` and enter an HTTP, HTTPS or SOCKS5 proxy URL. Include p
 
 See the [terminal walkthrough](terminal-walkthrough.md) for the keyboard controls and the [dashboard guide](dashboard.md) for display settings.
 
-## Snapshot JSON schema 3
+## Snapshot JSON schema 4
 
-`jackin usage --json`, `jackin usage snapshot --json`, `jackin usage refresh --json`, and `jackin usage details --json` emit the same `schema: 3` JSON contract. Read-write registry opens enable SQLite `WAL` mode, while read-only commands (`usage`, `snapshot`, `details`, `share`) open the local SQLite database strictly read-only (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NOFOLLOW`) without mutating journal mode or opening the credential store. Times are Unix seconds in UTC.
+`jackin usage --json`, `jackin usage snapshot --json`, `jackin usage refresh --json`, and `jackin usage details --json` emit the same `schema: 4` JSON contract. Read-write registry opens enable SQLite `WAL` mode, while read-only commands (`usage`, `snapshot`, `details`, `share`) open the local SQLite database strictly read-only (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NOFOLLOW`) without mutating journal mode or opening the credential store. Times are Unix seconds in UTC.
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | Integer schema version, currently 3. |
+| `schema` | Integer schema version, currently 4. |
 | `generated_at` | Time jackin read the database. |
 | `organization` | Present only with `--org`: the organization name. |
 | `accounts` | Array of matching accounts in saved order. |

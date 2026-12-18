@@ -266,7 +266,7 @@ final class ConnectionBannerCardTests: QuietWindowTestCase {
         useAccessibilityTree()
         let overviewJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "providers": [
             { "id": "claude", "name": "Claude", "status": "connected", "account_count": 1 }

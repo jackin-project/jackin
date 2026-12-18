@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 
 enum JackinWire {
-    static let supportedSchema: UInt32 = 3
+    static let supportedSchema: UInt32 = 4
 
     static func deterministicID(provider: String, id: String) -> UUID {
         var bytes = Array(SHA256.hash(data: Data("\(provider):\(id)".utf8)).prefix(16))
@@ -446,7 +446,11 @@ struct WireSpendPriority: Decodable, Sendable {
     let deadline: String
     let deadlineAt: Double
     let run: String
+    let start: String
+    let startBy: Double
+    let availableAt: Double
     let recommendation: String
+    let spare: Bool?
     let steps: [Step]?
 
     enum CodingKeys: String, CodingKey {
@@ -460,7 +464,11 @@ struct WireSpendPriority: Decodable, Sendable {
         case deadline
         case deadlineAt = "deadline_at"
         case run
+        case start
+        case startBy = "start_by"
+        case availableAt = "available_at"
         case recommendation
+        case spare
         case steps
     }
 }

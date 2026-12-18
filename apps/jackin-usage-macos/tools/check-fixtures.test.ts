@@ -32,7 +32,7 @@ const EXPECTED_SCENARIO_EXIT_CODES: Readonly<Record<string, number>> = {
   "refresh-timeout": 0,
   "rolled-over": 0,
   "schema-2": 0,
-  "schema-4": 0,
+  "schema-5": 0,
   "unknown-provider-kind": 0,
 };
 
@@ -305,11 +305,11 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
       const doc = parseJsonObjectOrThrow(res.stdout);
       if (scenario === "schema-2") {
         expect(doc.schema).toBe(2);
-      } else if (scenario === "schema-4") {
-        expect(doc.schema).toBe(4);
-        expect(requireObject(doc.accounts, "schema-4 accounts").breaking).toBe(true);
+      } else if (scenario === "schema-5") {
+        expect(doc.schema).toBe(5);
+        expect(requireObject(doc.accounts, "schema-5 accounts").breaking).toBe(true);
       } else {
-        expect(doc.schema, scenario).toBe(3);
+        expect(doc.schema, scenario).toBe(4);
       }
     }
   });
@@ -418,11 +418,11 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
     expect(missingAcct.stdout).toBe("");
     expect(missingAcct.stderr).toBe("error: no matching usage account\n");
 
-    const schema4 = runFake(["usage", "details", "--json", "--account", targetId], {
-      FAKE_JACKIN_SCENARIO: "schema-4",
+    const schema5 = runFake(["usage", "details", "--json", "--account", targetId], {
+      FAKE_JACKIN_SCENARIO: "schema-5",
     });
-    expect(schema4.exitCode).toBe(0);
-    expect(parseJsonObjectOrThrow(schema4.stdout).schema).toBe(4);
+    expect(schema5.exitCode).toBe(0);
+    expect(parseJsonObjectOrThrow(schema5.stdout).schema).toBe(5);
 
     const schema2 = runFake(["usage", "details", "--json"], { FAKE_JACKIN_SCENARIO: "schema-2" });
     expect(schema2.exitCode).toBe(0);
@@ -599,7 +599,7 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
     const stdout = await new Response(child.stdout).text();
     expect(exitCode).toBe(0);
     expect(elapsedMs).toBeGreaterThan(150);
-    expect(parseJsonObjectOrThrow(stdout).schema).toBe(3);
+    expect(parseJsonObjectOrThrow(stdout).schema).toBe(4);
 
     const invalidDelay = runFake(["usage", "--json"], {
       FAKE_JACKIN_SCENARIO: "refresh-timeout",

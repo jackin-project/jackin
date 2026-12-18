@@ -201,12 +201,12 @@ function parseDetails(rawDetails: JsonValue | undefined): ParseResult<ScenarioDe
   if (typeof schema !== "number" || !Number.isInteger(schema)) {
     return { ok: false, message: "error: scenario.details.schema must be an integer" };
   }
-  if (schema !== 3) {
+  if (schema !== 4) {
     return { ok: true, value: { kind: "other_schema", schema, raw: rawDetails } };
   }
   const rawAccounts = rawDetails.accounts;
   if (!Array.isArray(rawAccounts)) {
-    return { ok: false, message: "error: scenario.details.accounts must be an array for schema 3" };
+    return { ok: false, message: "error: scenario.details.accounts must be an array for schema 4" };
   }
   const accounts: ScenarioAccountEntry[] = [];
   for (const entry of rawAccounts) {

@@ -11,7 +11,7 @@ use crate::model::{
     CatalogEntry, CatalogStatus, Consumption, EmailSource, ExtraUsageCap, FailureKind, Freshness,
     History, KeyType, Number, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading, Recovery,
     RefreshSummary, ResetGrant, Resource, SkipReason, Snapshot, SpendKind, SpendPriority,
-    SpendRoute, SpendStep, Status, Totals, UnixSeconds, UrgencyTier, UsageRange,
+    SpendRoute, SpendStep, StartState, Status, Totals, UnixSeconds, UsageRange,
 };
 use crate::{ClientError, SUPPORTED_SCHEMA, wire};
 
@@ -278,7 +278,9 @@ fn spend(wire: wire::Spend) -> Decoded<SpendPriority> {
         parallel_count: wire.parallel_count,
         account: AccountId::new(wire.account_id),
         route: SpendRoute::from_wire(&wire.route),
-        urgency: UrgencyTier::from_wire(&wire.urgency),
+        start: StartState::from_wire(&wire.start),
+        start_by: seconds(wire.start_by),
+        available_at: seconds(wire.available_at),
         kind: SpendKind::from_wire(&wire.kind),
         provider_name: wire.provider,
         account_label: display_label(&wire.account),
@@ -288,7 +290,7 @@ fn spend(wire: wire::Spend) -> Decoded<SpendPriority> {
         run: wire.run,
         recommendation: wire.recommendation,
         required_pct_per_hour: wire.required_pct_per_hour,
-        pace_ratio: wire.pace_ratio,
+        spare: wire.spare,
         steps: wire
             .steps
             .into_iter()
