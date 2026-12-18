@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use jackin_usage::accounts::AccountRegistry;
 use jackin_usage::local::{LocalInventory, LocalTool, scan_local_profiles};
+use jackin_usage::view::ViewFilter;
 use jackin_usage::view::local::{LocalReportFilter, local_report};
+use uuid::Uuid;
 
 use super::overview::context;
 use super::{database, failure, providers};
@@ -17,8 +20,9 @@ pub(super) async fn scan(
     app: &App,
     db: Option<&AccountRegistry>,
     conceal_names: bool,
+    filter: &ViewFilter,
 ) -> LocalInventory {
-    scan_local_profiles(
+    let mut inventory = scan_local_profiles(
         app.deps.host.fs.as_ref(),
         &app.env,
         &app.deps.host.home,
@@ -27,7 +31,23 @@ pub(super) async fn scan(
         db,
         conceal_names,
     )
-    .await
+    .await;
+    if filter.organization.is_some() {
+        let admitted: BTreeSet<Uuid> = db
+            .and_then(|registry| registry.list().ok())
+            .into_iter()
+            .flatten()
+            .filter(|account| filter.admits(account))
+            .map(|account| account.id)
+            .collect();
+        inventory.profiles.retain(|profile| {
+            profile
+                .linked
+                .as_ref()
+                .is_some_and(|linked| admitted.contains(&linked.account_id))
+        });
+    }
+    inventory
 }
 
 pub(super) async fn run(app: &mut App, args: &UsageLocalArgs) -> Result<(), CommandError> {
@@ -55,7 +75,7 @@ pub(super) async fn run(app: &mut App, args: &UsageLocalArgs) -> Result<(), Comm
         .and_then(|reg| reg.dashboard_settings().ok())
         .is_some_and(|s| s.conceal_names);
 
-    let mut inventory = scan(app, db.as_ref(), conceal_names).await;
+    let mut inventory = scan(app, db.as_ref(), conceal_names, &ViewFilter::default()).await;
     if tool.is_some() || provider.is_some() {
         inventory.profiles.retain(|p| {
             tool.is_none_or(|t| p.tool == t)

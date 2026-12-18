@@ -4,14 +4,14 @@
 use jackin_usage::accounts::AccountRegistry;
 use jackin_usage::view::text;
 use jackin_usage::view::{
-    AccountQuota, Attention, Ctx, Line, ProviderGroup, Span, Tone, UsageView, ViewFilter, build,
+    AccountQuota, Attention, Ctx, Line, ProviderGroup, Span, Tone, UsageView, build,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::overview::context;
-use super::{database, failure};
+use super::{database, failure, organization_filter};
 use crate::app::App;
 use crate::cli::UsageLsArgs;
 use crate::error::CommandError;
@@ -24,7 +24,8 @@ const FLAG_INDENT: usize = 2;
 const NOTE_LEAD: &str = "  ";
 const NOTE_INDENT: usize = 4;
 
-pub(super) fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), CommandError> {
+pub(super) async fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), CommandError> {
+    let filter = organization_filter(app, args.org.as_ref()).await?;
     let now = app.deps.host.clock.now();
     let offset = app.deps.host.clock.utc_offset_secs();
     let registry = AccountRegistry::open_read_only_with_vault(
@@ -33,17 +34,24 @@ pub(super) fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), CommandError
     )
     .map_err(failure)?;
     let Some(db) = registry else {
+        if filter.narrows() {
+            return Err(CommandError::Argument("no matching usage account".into()));
+        }
         return if args.json {
             app.io.json(&Vec::<Value>::new())
         } else {
             app.io.lines(&none_connected())
         };
     };
-    let view = build(&db, &ViewFilter::default(), now, offset).map_err(failure)?;
+    let view = build(&db, &filter, now, offset).map_err(failure)?;
+    if filter.narrows() && view.account_count() == 0 {
+        return Err(CommandError::Argument("no matching usage account".into()));
+    }
     if args.json {
         let rows = db.list().map_err(failure)?;
         let rows: Vec<Value> = rows
             .iter()
+            .filter(|row| filter.admits(row))
             .map(|row| {
                 let mut value = serde_json::to_value(row).map_err(failure)?;
                 if let (Some(object), Some((group, quota))) =
@@ -262,6 +270,7 @@ fn summary(view: &UsageView, ctx: Ctx) -> Vec<Line> {
 }
 
 fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
+    let ls_wide = text::scoped_command(LS_WIDE, view.organization.as_deref());
     let mut lines = Vec::new();
     let mut duplicated = false;
     for entry in &view.attention {
@@ -323,10 +332,10 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
     } else if !signing_in.is_empty() {
         lines.extend(flagged(
             &format!(
-                "! {} to sign in again: {RECONNECT_HINT} (IDs: {LS_WIDE})",
+                "! {} to sign in again: {RECONNECT_HINT} (IDs: {ls_wide})",
                 text::plural(signing_in.len(), "account")
             ),
-            &[RECONNECT_HINT.to_owned(), LS_WIDE.to_owned()],
+            &[RECONNECT_HINT.to_owned(), ls_wide.clone()],
             Tone::Warn,
             ctx,
         ));
@@ -349,10 +358,10 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
     } else if !recapturing.is_empty() {
         lines.extend(flagged(
             &format!(
-                "! {} to re-capture: {CAPTURE_HINT} (IDs: {LS_WIDE})",
+                "! {} to re-capture: {CAPTURE_HINT} (IDs: {ls_wide})",
                 text::plural(recapturing.len(), "account")
             ),
-            &[CAPTURE_HINT.to_owned(), LS_WIDE.to_owned()],
+            &[CAPTURE_HINT.to_owned(), ls_wide.clone()],
             Tone::Warn,
             ctx,
         ));
@@ -389,17 +398,23 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
     }
     if duplicated && !wide {
         lines.extend(indented(
-            &format!("IDs: {LS_WIDE} · remove one: {RM_HINT}"),
-            &[LS_WIDE.to_owned(), RM_HINT.to_owned()],
+            &format!("IDs: {ls_wide} · remove one: {RM_HINT}"),
+            &[ls_wide.clone(), RM_HINT.to_owned()],
             Tone::Plain,
             ctx,
         ));
     }
-    missing_email_footnotes(view, wide, ctx, &mut lines);
+    missing_email_footnotes(view, wide, &ls_wide, ctx, &mut lines);
     lines
 }
 
-fn missing_email_footnotes(view: &UsageView, wide: bool, ctx: Ctx, lines: &mut Vec<Line>) {
+fn missing_email_footnotes(
+    view: &UsageView,
+    wide: bool,
+    ls_wide: &str,
+    ctx: Ctx,
+    lines: &mut Vec<Line>,
+) {
     let missing_email: Vec<(&ProviderGroup, &AccountQuota)> = view
         .accounts()
         .filter(|(_, quota)| quota.has_missing_email())
@@ -423,10 +438,10 @@ fn missing_email_footnotes(view: &UsageView, wide: bool, ctx: Ctx, lines: &mut V
             format!("{} accounts have no email", missing_email.len())
         };
         lines.extend(flagged(
-            &format!("! {subject}: {hint} (IDs: {LS_WIDE})"),
+            &format!("! {subject}: {hint} (IDs: {ls_wide})"),
             &[
                 "jackin account usage set-email".to_owned(),
-                LS_WIDE.to_owned(),
+                ls_wide.to_owned(),
             ],
             Tone::Warn,
             ctx,

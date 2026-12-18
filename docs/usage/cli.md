@@ -40,6 +40,7 @@ The listing gives the stable ID used by subsequent commands. Rename changes the 
 jackin account usage ls
 jackin account usage ls --wide
 jackin account usage ls --json
+jackin account usage ls --org chainargos
 jackin account usage rename "$account_id" "Work account"
 jackin account usage reconnect "$account_id"
 jackin account usage replace-key "$account_id"
@@ -79,6 +80,7 @@ jackin usage refresh
 jackin usage refresh --account "$account_id"
 jackin usage refresh --json
 jackin usage share
+jackin usage --org chainargos
 ```
 
 Use `jackin usage providers` to list products even before connecting your first account. Select **Antigravity (Google AI)** to track the Gemini and Claude quotas on a personal Google AI subscription. The output is a table with each product's ID, its account count and a note, such as a duplicate connection. An **Info** line explains that the Gemini app (web) has no usage source, because Jackin does not track chat limits and does not connect Gemini Code Assist.
@@ -142,6 +144,24 @@ A `spend_priority` row sets `deadline_at` from its earliest step that carries wo
 
 One schedule produces `start_by`, the order of the steps and the lead step. A claim is due when it is made, so the burn after a claim does not have to finish before the credit expires, and `start_by` counts every wait before a rollover and every burn between claims. When no start meets every deadline, `start_by` equals now and the plan says to start at once. A phase of `spend_plan` that claims resets lists them in `reset_credits`, one `{number, count}` entry per reset number, so resets that share a kind and an expiry keep every number and how many were claimed. `reset_credits` replaces `reset_number`.
 
+## Organizations
+
+An organization groups usage accounts. Jackin keeps organizations in the jackin config under `[organizations.<name>]`, so `jackin usage` works without a config file.
+
+```sh
+jackin org create chainargos
+jackin org assign chainargos alexey@example.com "$account_id"
+jackin org unassign chainargos alexey@example.com
+jackin org rename chainargos acme
+jackin org rm acme
+jackin org ls
+jackin org ls --json
+```
+
+An account is an email or a stable usage account ID. An email covers every provider connected with that email, now and later. Emails compare without regard to case and match the email that `jackin usage` shows. An ID covers one connection and wins over an email assignment. An account belongs to at most one organization: assigning one that another organization holds moves it and says so on stderr. `org rm` leaves the accounts alone. `org ls` shows each organization, its members, how many connections each matches, and the connected accounts in no organization.
+
+Add `--org <name>` to `jackin usage`, `snapshot`, `plan`, `details`, `refresh`, `providers` and `share`. It combines with `--provider` and `--account`. With `--org`, no output, count, error or refresh request involves an account of another organization, and a refresh skips hub sync. The text header names the organization, and the JSON report carries a top-level `organization` field. An unknown organization and an organization with no matching account exit 2.
+
 ## Capture browser usage
 
 Build the Jackin Manifest V3 extension for Chromium browsers from the repository root.
@@ -197,6 +217,7 @@ See the [terminal walkthrough](terminal-walkthrough.md) for the keyboard control
 | --- | --- |
 | `schema` | Integer schema version, currently 4. |
 | `generated_at` | Time jackin read the database. |
+| `organization` | Present only with `--org`: the organization name. |
 | `accounts` | Array of matching accounts in saved order. |
 | `providers` | In `jackin usage --json`, the same product inventory as `jackin usage providers --json`. |
 | `account.id`, `account.provider`, `account.label` | Stable UUID, provider ID and user-visible name within each array entry. The snapshot export includes account labels. Use `usage share` for a redacted report. |

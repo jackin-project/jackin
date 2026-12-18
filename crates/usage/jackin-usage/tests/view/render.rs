@@ -113,6 +113,7 @@ fn a_single_stale_account_report_says_the_reading_and_has_no_attention_block() -
         &ViewFilter {
             provider: None,
             account: Some(grok),
+            ..ViewFilter::default()
         },
         NOW,
     )?;

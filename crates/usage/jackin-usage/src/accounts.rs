@@ -28,6 +28,8 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::view::ViewFilter;
+
 pub use crate::dashboard::DashboardSettings;
 pub use crate::state::AcquisitionMode;
 pub use types::{
@@ -182,6 +184,19 @@ pub struct SnapshotBundle {
     pub settings: DashboardSettings,
     pub identities: BTreeMap<Uuid, String>,
     pub entries: Vec<(StoredSnapshot, Option<RefreshFailure>)>,
+}
+
+impl SnapshotBundle {
+    pub fn selected<'a>(
+        &'a self,
+        filter: &'a ViewFilter,
+    ) -> impl Iterator<Item = (usize, &'a (StoredSnapshot, Option<RefreshFailure>))> + 'a {
+        self.entries
+            .iter()
+            .filter(|((account, _, _), _)| filter.admits_organization(account))
+            .enumerate()
+            .filter(|(_, ((account, _, _), _))| filter.admits(account))
+    }
 }
 
 impl AccountRegistry {

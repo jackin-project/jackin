@@ -1,86 +1,62 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::Timestamp;
-use jackin_usage::accounts::{AccountRegistry, FailureKind, SnapshotBundle, UsageProvider};
+use jackin_core::{OrganizationName, Timestamp};
+use jackin_usage::accounts::{AccountRegistry, FailureKind, SnapshotBundle};
 use jackin_usage::export::{
     EXPORT_SCHEMA, RefreshSummaryExport, SpendPlanExport, SpendPriorityExport, UsageExportReport,
     UsagePlanExport, export_account,
 };
 use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
 use jackin_usage::{LastOutcome, SkipReason};
+use serde::Serialize;
 use std::sync::Arc;
 
-use super::{RefreshOutcome, database, failure, local, providers, selected};
+use super::{RefreshOutcome, database, failure, local, organization_filter, providers};
 use crate::app::App;
-use crate::cli::UsageFilter;
 use crate::error::CommandError;
 
-pub(in crate::commands) async fn overview(app: &mut App, json: bool) -> Result<(), CommandError> {
-    let db = AccountRegistry::open_read_only_with_vault(
-        &database(app)?,
-        Arc::clone(&app.deps.usage_vault),
-    )
-    .map_err(failure)?;
+pub(in crate::commands) async fn overview(
+    app: &mut App,
+    json: bool,
+    org: Option<OrganizationName>,
+) -> Result<(), CommandError> {
+    let filter = organization_filter(app, org.as_ref()).await?;
     if json {
-        let bundle = db
-            .as_ref()
-            .map(AccountRegistry::snapshot_bundle)
-            .transpose()
-            .map_err(failure)?;
-        let now = app.deps.host.clock.now();
-        let catalog = bundle.as_ref().map_or_else(
-            || providers::catalog(std::iter::empty()),
-            |bundle| providers::catalog(bundle.entries.iter().map(|((a, _, _), _)| a.provider)),
-        );
-        let mut accounts = Vec::new();
-        if let Some(bundle) = bundle.as_ref() {
-            let conceal = bundle.settings.conceal_names;
-            accounts.reserve(bundle.entries.len());
-            for (index, ((account, at, payload), fault)) in bundle.entries.iter().enumerate() {
-                let outcome = LastOutcome::from_failure(
-                    fault.as_ref(),
-                    conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
-                );
-                accounts.push(exported_account(
-                    account,
-                    index,
-                    conceal,
-                    *at,
-                    payload.as_ref(),
-                    outcome,
-                    now.0,
-                ));
-            }
-        }
-        let (spend_priority, spend_plan) =
-            export_spend(app, bundle.as_ref(), &ViewFilter::default(), now, None);
-        let report = UsageExportReport {
-            schema: EXPORT_SCHEMA,
-            generated_at: now.0,
-            providers: Some(serde_json::to_value(catalog).map_err(failure)?),
-            summary: None,
-            accounts,
-            spend_priority,
-            spend_plan,
-        };
-        let has_usage = report.accounts.iter().any(|a| a.usage.is_some());
-        app.io.json(&report)?;
-        return if has_usage {
-            Ok(())
-        } else {
-            Err(CommandError::NoUsageSnapshot)
-        };
+        let db = AccountRegistry::open_read_only_with_vault(
+            &database(app)?,
+            Arc::clone(&app.deps.usage_vault),
+        )
+        .map_err(failure)?;
+        return emit(app, db.as_ref(), &filter, Catalog::Include, None);
     }
-    show(
-        app,
-        &UsageFilter {
-            provider: None,
-            account: None,
-        },
-        Report::Usage,
-    )
-    .await
+    show(app, &filter, Report::Usage).await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Catalog {
+    Include,
+    Omit,
+}
+
+#[derive(Serialize)]
+pub(super) struct Envelope<'a, T: Serialize> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    organization: Option<&'a str>,
+    #[serde(flatten)]
+    report: T,
+}
+
+impl<'a, T: Serialize> Envelope<'a, T> {
+    pub(super) fn new(filter: &'a ViewFilter, report: T) -> Self {
+        Envelope {
+            organization: filter
+                .organization
+                .as_ref()
+                .map(|scope| scope.name().as_str()),
+            report,
+        }
+    }
 }
 
 fn exported_account(
@@ -146,18 +122,13 @@ fn introduce(app: &mut App) -> Result<(), CommandError> {
     Err(CommandError::NoUsageSnapshot)
 }
 
-async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), CommandError> {
-    let provider = filter
-        .provider
-        .as_deref()
-        .map(providers::connector)
-        .transpose()?;
+async fn show(app: &mut App, filter: &ViewFilter, kind: Report) -> Result<(), CommandError> {
     let db = AccountRegistry::open_read_only_with_vault(
         &database(app)?,
         Arc::clone(&app.deps.usage_vault),
     )
     .map_err(failure)?;
-    let filtered = provider.is_some() || filter.account.is_some();
+    let filtered = filter.narrows();
     let Some(db) = db else {
         return if filtered {
             Err(CommandError::Argument("no matching usage account".into()))
@@ -167,10 +138,7 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
     };
     let mut view = view::build(
         &db,
-        &ViewFilter {
-            provider,
-            account: filter.account,
-        },
+        filter,
         app.deps.host.clock.now(),
         app.deps.host.clock.utc_offset_secs(),
     )
@@ -183,7 +151,7 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
         };
     }
     let inventory = if kind == Report::Usage {
-        let scanned = scan_local_for_report(app, &db).await;
+        let scanned = scan_local_for_report(app, &db, filter).await;
         view.attach_local_profiles(&scanned.profiles);
         Some(scanned)
     } else {
@@ -200,7 +168,7 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
         .snapshots()
         .map_err(failure)?
         .iter()
-        .any(|(account, _, payload)| payload.is_some() && selected(account, filter, provider));
+        .any(|(account, _, payload)| payload.is_some() && filter.admits(account));
     if read {
         Ok(())
     } else {
@@ -210,30 +178,25 @@ async fn show(app: &mut App, filter: &UsageFilter, kind: Report) -> Result<(), C
 
 pub(super) async fn snapshot(
     app: &mut App,
-    filter: &UsageFilter,
+    filter: &ViewFilter,
     json: bool,
 ) -> Result<(), CommandError> {
     if !json {
         return show(app, filter, Report::Snapshot).await;
     }
-    let provider = filter
-        .provider
-        .as_deref()
-        .map(providers::connector)
-        .transpose()?;
     let db = AccountRegistry::open_read_only_with_vault(
         &database(app)?,
         Arc::clone(&app.deps.usage_vault),
     )
     .map_err(failure)?;
-    emit(app, db.as_ref(), filter, provider, None)
+    emit(app, db.as_ref(), filter, Catalog::Omit, None)
 }
 
 pub(super) fn emit(
     app: &mut App,
     db: Option<&AccountRegistry>,
-    filter: &UsageFilter,
-    provider: Option<UsageProvider>,
+    filter: &ViewFilter,
+    catalog: Catalog,
     refresh: Option<&RefreshOutcome>,
 ) -> Result<(), CommandError> {
     let now = app.deps.host.clock.now();
@@ -242,38 +205,44 @@ pub(super) fn emit(
         .transpose()
         .map_err(failure)?;
     let mut rows = Vec::new();
+    let mut providers_seen = Vec::new();
     if let Some(bundle) = bundle.as_ref() {
         let conceal = bundle.settings.conceal_names;
-        for (index, ((account, fetched_at, payload), fault)) in bundle.entries.iter().enumerate() {
-            if selected(account, filter, provider) {
-                let outcome =
-                    if let Some(reason) = refresh.and_then(|r| r.skipped_reason(account.id)) {
-                        LastOutcome::RefreshSkipped { reason }
-                    } else if let Some(fault) = fault.as_ref() {
-                        LastOutcome::from_failure(
-                            Some(fault),
-                            conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
-                        )
-                    } else if let Some(message) = refresh.and_then(|r| r.message(account.id)) {
-                        concealed_failed_outcome(conceal, message, now.0)
-                    } else {
-                        LastOutcome::Ok
-                    };
-                rows.push(exported_account(
-                    account,
-                    index,
-                    conceal,
-                    *fetched_at,
-                    payload.as_ref(),
-                    outcome,
-                    now.0,
-                ));
-            }
+        for (index, ((account, fetched_at, payload), fault)) in bundle.selected(filter) {
+            providers_seen.push(account.provider);
+            let outcome = if let Some(reason) = refresh.and_then(|r| r.skipped_reason(account.id)) {
+                LastOutcome::RefreshSkipped { reason }
+            } else if let Some(fault) = fault.as_ref() {
+                LastOutcome::from_failure(
+                    Some(fault),
+                    conceal.then_some(jackin_usage::dashboard::CONCEALED_FAILURE),
+                )
+            } else if let Some(message) = refresh.and_then(|r| r.message(account.id)) {
+                concealed_failed_outcome(conceal, message, now.0)
+            } else {
+                LastOutcome::Ok
+            };
+            rows.push(exported_account(
+                account,
+                index,
+                conceal,
+                *fetched_at,
+                payload.as_ref(),
+                outcome,
+                now.0,
+            ));
         }
     }
-    if rows.is_empty() && (provider.is_some() || filter.account.is_some()) {
+    if rows.is_empty() && filter.narrows() {
         return Err(CommandError::Argument("no matching usage account".into()));
     }
+    let providers = match catalog {
+        Catalog::Include => Some(
+            serde_json::to_value(providers::catalog(providers_seen.into_iter()))
+                .map_err(failure)?,
+        ),
+        Catalog::Omit => None,
+    };
     let summary = refresh.map(|r| {
         let failed = r.messages.len();
         let skipped = r.skipped.len();
@@ -285,32 +254,24 @@ pub(super) fn emit(
             hubs_failed: r.hubs_failed,
         }
     });
-    let (spend_priority, spend_plan) = export_spend(
-        app,
-        bundle.as_ref(),
-        &ViewFilter {
-            provider,
-            account: filter.account,
-        },
-        now,
-        refresh,
-    );
+    let (spend_priority, spend_plan) = export_spend(app, bundle.as_ref(), filter, now, refresh);
     let report = UsageExportReport {
         schema: EXPORT_SCHEMA,
         generated_at: now.0,
         accounts: rows,
         spend_priority,
         spend_plan,
-        providers: None,
+        providers,
         summary,
     };
     let has_usage = report.accounts.iter().any(|a| a.usage.is_some());
-    app.io.json(&report)?;
+    let empty = report.accounts.is_empty();
+    app.io.json(&Envelope::new(filter, report))?;
     if let Some(error) = refresh.and_then(|r| r.first_error.as_ref()) {
         return Err(failure(error.to_string()));
     }
     if refresh.is_some() {
-        return if report.accounts.is_empty() {
+        return if empty {
             Err(CommandError::NoUsageSnapshot)
         } else {
             Ok(())
@@ -322,24 +283,19 @@ pub(super) fn emit(
     Ok(())
 }
 
-pub(super) fn plan(app: &mut App, filter: &UsageFilter, json: bool) -> Result<(), CommandError> {
-    let provider = filter
-        .provider
-        .as_deref()
-        .map(providers::connector)
-        .transpose()?;
+pub(super) fn plan(app: &mut App, filter: &ViewFilter, json: bool) -> Result<(), CommandError> {
     let db = AccountRegistry::open_read_only_with_vault(
         &database(app)?,
         Arc::clone(&app.deps.usage_vault),
     )
     .map_err(failure)?;
-    let filtered = provider.is_some() || filter.account.is_some();
+    let filtered = filter.narrows();
     let now = app.deps.host.clock.now();
     let Some(db) = db else {
         return if filtered {
             Err(CommandError::Argument("no matching usage account".into()))
         } else if json {
-            empty_plan_json(app, now)
+            empty_plan_json(app, filter, now)
         } else {
             introduce(app)
         };
@@ -347,48 +303,41 @@ pub(super) fn plan(app: &mut App, filter: &UsageFilter, json: bool) -> Result<()
     let bundle = db.snapshot_bundle().map_err(failure)?;
     let mut matched = false;
     let mut has_snapshot = false;
-    for ((account, _, payload), _) in &bundle.entries {
-        if selected(account, filter, provider) {
-            matched = true;
-            if payload.is_some() {
-                has_snapshot = true;
-            }
+    for (_, ((_, _, payload), _)) in bundle.selected(filter) {
+        matched = true;
+        if payload.is_some() {
+            has_snapshot = true;
         }
     }
     if !matched {
         return if filtered {
             Err(CommandError::Argument("no matching usage account".into()))
         } else if json {
-            empty_plan_json(app, now)
+            empty_plan_json(app, filter, now)
         } else {
             introduce(app)
         };
     }
     if !has_snapshot {
         return if json {
-            empty_plan_json(app, now)
+            empty_plan_json(app, filter, now)
         } else {
             Err(CommandError::NoUsageSnapshot)
         };
     }
-    let view = view::build_from_bundle(
-        &bundle,
-        &ViewFilter {
-            provider,
-            account: filter.account,
-        },
-        now,
-        app.deps.host.clock.utc_offset_secs(),
-    );
+    let view = view::build_from_bundle(&bundle, filter, now, app.deps.host.clock.utc_offset_secs());
     if json {
-        return app.io.json(&UsagePlanExport {
-            schema: EXPORT_SCHEMA,
-            generated_at: now.0,
-            spend_plan: view::spend_plan(&view)
-                .into_iter()
-                .map(SpendPlanExport::from)
-                .collect(),
-        });
+        return app.io.json(&Envelope::new(
+            filter,
+            UsagePlanExport {
+                schema: EXPORT_SCHEMA,
+                generated_at: now.0,
+                spend_plan: view::spend_plan(&view)
+                    .into_iter()
+                    .map(SpendPlanExport::from)
+                    .collect(),
+            },
+        ));
     }
     let lines = view::spend_plan_lines(&view, &context(app));
     if lines.is_empty() {
@@ -398,12 +347,15 @@ pub(super) fn plan(app: &mut App, filter: &UsageFilter, json: bool) -> Result<()
     }
 }
 
-fn empty_plan_json(app: &mut App, now: Timestamp) -> Result<(), CommandError> {
-    app.io.json(&UsagePlanExport {
-        schema: EXPORT_SCHEMA,
-        generated_at: now.0,
-        spend_plan: Vec::new(),
-    })?;
+fn empty_plan_json(app: &mut App, filter: &ViewFilter, now: Timestamp) -> Result<(), CommandError> {
+    app.io.json(&Envelope::new(
+        filter,
+        UsagePlanExport {
+            schema: EXPORT_SCHEMA,
+            generated_at: now.0,
+            spend_plan: Vec::new(),
+        },
+    ))?;
     Err(CommandError::NoUsageSnapshot)
 }
 
@@ -438,22 +390,18 @@ fn export_spend(
 pub(super) fn refreshed(
     app: &mut App,
     db: &AccountRegistry,
-    filter: &UsageFilter,
-    provider: Option<UsageProvider>,
+    filter: &ViewFilter,
     outcome: &RefreshOutcome,
 ) -> Result<(), CommandError> {
     let view = view::build(
         db,
-        &ViewFilter {
-            provider,
-            account: filter.account,
-        },
+        filter,
         app.deps.host.clock.now(),
         app.deps.host.clock.utc_offset_secs(),
     )
     .map_err(failure)?;
     if view.account_count() == 0 {
-        return if provider.is_some() || filter.account.is_some() {
+        return if filter.narrows() {
             Err(CommandError::Argument("no matching usage account".into()))
         } else {
             introduce(app)
@@ -552,16 +500,17 @@ pub(super) fn refreshed(
         }
     }
     lines.push(Line::blank());
-    lines.extend(view_commands(columns));
+    lines.extend(view_commands(columns, view.organization.as_deref()));
     app.io.lines(&lines)
 }
 
 pub(super) async fn scan_local_for_report(
     app: &App,
     db: &AccountRegistry,
+    filter: &ViewFilter,
 ) -> jackin_usage::local::LocalInventory {
     let conceal_names = db.dashboard_settings().is_ok_and(|s| s.conceal_names);
-    local::scan(app, Some(db), conceal_names).await
+    local::scan(app, Some(db), conceal_names, filter).await
 }
 
 pub(super) fn account_label(group: &view::ProviderGroup, quota: &view::AccountQuota) -> String {
@@ -593,15 +542,13 @@ pub(super) fn recovery_row(id: uuid::Uuid, command: &str, columns: usize) -> Vec
     )
 }
 
-pub(super) fn view_commands(columns: usize) -> Vec<Line> {
+pub(super) fn view_commands(columns: usize, organization: Option<&str>) -> Vec<Line> {
+    let commands = VIEW_COMMANDS.map(|command| view::text::scoped_command(command, organization));
+    let text = format!("View usage: {}", commands.join(" · "));
     view::text::wrap(
         Vec::new(),
         0,
-        &view::text::split_atomic(
-            "View usage: jackin usage · jackin usage details · jackin usage refresh --json",
-            Tone::Dim,
-            &VIEW_COMMANDS.map(str::to_owned),
-        ),
+        &view::text::split_atomic(&text, Tone::Dim, &commands),
         columns,
     )
 }

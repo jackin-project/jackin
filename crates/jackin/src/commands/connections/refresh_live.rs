@@ -355,7 +355,7 @@ impl<'a> LiveRefresh<'a> {
         }
     }
 
-    pub(super) fn settle(&mut self) -> Result<(), CommandError> {
+    pub(super) fn settle(&mut self, organization: Option<&str>) -> Result<(), CommandError> {
         let cols = self.terminal_columns();
         self.cursor.close(cols)?;
         let columns = self.columns();
@@ -365,7 +365,7 @@ impl<'a> LiveRefresh<'a> {
                 .counts
                 .settled(self.progress.started.elapsed(), columns),
         );
-        lines.extend(overview::view_commands(columns));
+        lines.extend(overview::view_commands(columns, organization));
         self.cursor.io.lines(&lines)
     }
 

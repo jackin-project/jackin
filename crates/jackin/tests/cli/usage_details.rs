@@ -274,6 +274,7 @@ async fn details_text_for_one_account_is_that_accounts_report_and_unknown_ones_a
         let filter = ViewFilter {
             provider: None,
             account: Some(codex.id),
+            ..ViewFilter::default()
         };
         assert_eq!(one.stdout, view_text(&cli, &filter, Report::Details)?);
         let everything = view_text(&cli, &ViewFilter::default(), Report::Details)?;

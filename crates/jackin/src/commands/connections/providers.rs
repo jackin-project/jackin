@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::{collections::BTreeMap, fmt};
 
+use jackin_core::OrganizationName;
 use jackin_usage::accounts::{AccountRegistry, ConnectedAccount, ConnectionError, UsageProvider};
 use jackin_usage::catalog::{InfoProduct, UsageProduct, info_only, providers};
 use jackin_usage::view::{Ctx, Line, Span, Tone, text};
@@ -11,7 +12,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::overview::context;
-use super::{database, failure};
+use super::{database, failure, organization_filter};
 use crate::{app::App, error::CommandError};
 
 const INFO_TAG: &str = "Info";
@@ -153,6 +154,7 @@ fn table(
     totals: &[ProviderRow],
     accounts: &[ConnectedAccount],
     identities: &BTreeMap<Uuid, String>,
+    organization: Option<&str>,
     ctx: Ctx,
 ) -> Vec<Line> {
     let tracked = totals.len();
@@ -165,12 +167,13 @@ fn table(
     let name_width = widest(&cells, |c| c.name, "PROVIDER");
     let id_width = widest(&cells, |c| c.id, "ID");
     let count_width = widest(&cells, |c| &c.count, "ACCOUNTS");
+    let scope = organization.map_or_else(String::new, |name| format!(" · organization {name}"));
     let mut lines = text::wrap(
         Vec::new(),
         0,
         &text::split_parts(
             &format!(
-                "Providers · {tracked} tracked · {connected} connected · {}",
+                "Providers{scope} · {tracked} tracked · {connected} connected · {}",
                 text::plural(total, "account")
             ),
             Tone::Strong,
@@ -229,29 +232,48 @@ fn info_lines(ctx: Ctx) -> Vec<Line> {
     lines
 }
 
-fn footer() -> Vec<Line> {
+fn footer(organization: Option<&str>) -> Vec<Line> {
+    let filter = text::scoped_command("jackin usage details --provider <id>", organization);
     vec![
         Line::blank(),
         Line::of(vec![Span::plain(
             "Connect: jackin account usage connect <id>",
         )]),
-        Line::of(vec![Span::plain(
-            "Filter:  jackin usage details --provider <id>",
-        )]),
+        Line::of(vec![Span::plain(format!("Filter:  {filter}"))]),
     ]
 }
 
-pub(crate) fn show(app: &mut App, id: Option<&str>, json: bool) -> Result<(), CommandError> {
+pub(crate) async fn show(
+    app: &mut App,
+    id: Option<&str>,
+    json: bool,
+    org: Option<OrganizationName>,
+) -> Result<(), CommandError> {
     let selected = id.map(product).transpose()?;
+    let filter = organization_filter(app, org.as_ref()).await?;
     let (accounts, identities) = AccountRegistry::open_read_only_with_vault(
         &database(app)?,
         Arc::clone(&app.deps.usage_vault),
     )
     .map_err(failure)?
-    .map(|db| Ok::<_, ConnectionError>((db.list()?, db.identities()?)))
+    .map(|db| {
+        let accounts: Vec<ConnectedAccount> = db
+            .list()?
+            .into_iter()
+            .filter(|account| filter.admits(account))
+            .collect();
+        Ok::<_, ConnectionError>((accounts, db.identities()?))
+    })
     .transpose()
     .map_err(failure)?
     .unwrap_or_default();
+    if filter.narrows() && accounts.is_empty() {
+        return Err(CommandError::Argument("no matching usage account".into()));
+    }
+    let scope = filter
+        .organization
+        .as_ref()
+        .map(|scope| scope.name().as_str());
     let totals = catalog(accounts.iter().map(|a| a.provider));
     let rows: Vec<&ProviderRow> = totals
         .iter()
@@ -263,15 +285,18 @@ pub(crate) fn show(app: &mut App, id: Option<&str>, json: bool) -> Result<(), Co
         } else {
             info_only().map(InfoRow::from).collect()
         };
-        app.io
-            .json(&serde_json::json!({"schema":1,"providers":rows,"info":info}))
+        let mut report = serde_json::json!({"schema":1,"providers":rows,"info":info});
+        if let (Some(name), Some(object)) = (scope, report.as_object_mut()) {
+            object.insert("organization".to_owned(), name.into());
+        }
+        app.io.json(&report)
     } else {
         let ctx = context(app);
-        let mut lines = table(&rows, &totals, &accounts, &identities, ctx);
+        let mut lines = table(&rows, &totals, &accounts, &identities, scope, ctx);
         if selected.is_none() {
             lines.extend(info_lines(ctx));
         }
-        lines.extend(footer());
+        lines.extend(footer(scope));
         app.io.lines(&lines)
     }
 }

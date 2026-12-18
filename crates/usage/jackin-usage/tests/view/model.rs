@@ -309,6 +309,7 @@ fn attention_lists_failures_near_limits_and_duplicates_and_folds_repeats() -> Re
         &ViewFilter {
             provider: None,
             account: Some(first),
+            ..ViewFilter::default()
         },
         NOW,
     )?;

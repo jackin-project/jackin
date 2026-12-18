@@ -60,6 +60,7 @@ pub(super) fn balance(label: &str, amount: f64, unit: Unit, expires_at: Option<T
 
 pub(super) fn provider_view(provider: UsageProvider, accounts: Vec<AccountQuota>) -> UsageView {
     UsageView {
+        organization: None,
         now: NOW,
         utc_offset_secs: OFFSET,
         warn_at: UsedFraction::new(0.8),
@@ -132,6 +133,7 @@ pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter
 
 pub(super) fn view(accounts: Vec<AccountQuota>) -> UsageView {
     UsageView {
+        organization: None,
         now: NOW,
         utc_offset_secs: OFFSET,
         warn_at: UsedFraction::new(0.8),
@@ -1904,6 +1906,7 @@ fn route_classification_view() -> UsageView {
     ];
 
     UsageView {
+        organization: None,
         now: NOW,
         utc_offset_secs: OFFSET,
         warn_at: UsedFraction::new(0.8),
@@ -2342,6 +2345,7 @@ fn spend_priority_orders_by_latest_safe_start_across_scenarios() {
 #[test]
 fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
     let view = UsageView {
+        organization: None,
         now: NOW,
         utc_offset_secs: OFFSET,
         warn_at: UsedFraction::new(0.8),

@@ -672,6 +672,13 @@ pub fn reconnect_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin account usage reconnect {}", id_text(id, form))
 }
 
+pub fn scoped_command(command: &str, organization: Option<&str>) -> String {
+    match organization {
+        Some(name) => format!("{command} --org {name}"),
+        None => command.to_owned(),
+    }
+}
+
 pub fn capture_command(id: uuid::Uuid, form: IdForm) -> String {
     format!("jackin usage capture {}", id_text(id, form))
 }

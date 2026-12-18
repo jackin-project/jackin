@@ -20,18 +20,7 @@ pub struct Email(String);
 
 impl Email {
     pub fn parse(value: &str) -> Option<Self> {
-        let trimmed = value.trim();
-        if trimmed.is_empty()
-            || trimmed.len() > 320
-            || trimmed.chars().any(jackin_core::is_invisible_or_separator)
-        {
-            return None;
-        }
-        let (user, domain) = trimmed.split_once('@')?;
-        if user.is_empty() || domain.is_empty() || domain.contains('@') {
-            return None;
-        }
-        Some(Self(trimmed.to_ascii_lowercase()))
+        jackin_core::AccountEmail::parse(value).map(|email| Self(email.as_str().to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -308,6 +297,10 @@ pub struct ConnectedAccount {
 }
 
 impl ConnectedAccount {
+    pub fn email_str(&self) -> Option<&str> {
+        self.email.as_ref().map(Email::as_str)
+    }
+
     pub fn display_name(&self) -> String {
         format_account_display(self.email.as_ref().map(Email::as_str), &self.label)
     }

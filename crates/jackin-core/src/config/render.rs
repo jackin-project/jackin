@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use super::{
-    AllowedRoles, Config, CredentialSource, EnvTable, GatewayEntry, RoleEntry, RoleSource,
-    Workspace,
+    AllowedRoles, Config, CredentialSource, EnvTable, GatewayEntry, Organizations, RoleEntry,
+    RoleSource, Workspace,
 };
 use crate::agent::Agent;
+use crate::ids::OrganizationName;
 use crate::paths::HostPath;
 use crate::provider::Provider;
 use crate::tomlkit::{key, quote};
@@ -150,6 +151,20 @@ fn workspace_block(name: &str, workspace: &Workspace) -> String {
     block
 }
 
+fn organization_block(name: &OrganizationName, organizations: &Organizations) -> String {
+    let members: Vec<String> = organizations
+        .members(name)
+        .into_iter()
+        .flatten()
+        .map(|member| quote(&member.to_string()))
+        .collect();
+    format!(
+        "[organizations.{}]\naccounts = [{}]\n",
+        key(name.as_str()),
+        members.join(", ")
+    )
+}
+
 fn env_lines(table: &EnvTable) -> String {
     table
         .iter()
@@ -193,6 +208,9 @@ impl Config {
         }
         for (name, workspace) in &self.workspaces {
             blocks.push(workspace_block(name.as_str(), workspace));
+        }
+        for name in self.organizations.names() {
+            blocks.push(organization_block(name, &self.organizations));
         }
         blocks.join("\n")
     }

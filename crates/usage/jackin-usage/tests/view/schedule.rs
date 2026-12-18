@@ -96,6 +96,7 @@ pub(super) fn s_group(provider: UsageProvider, accounts: Vec<AccountQuota>) -> P
 
 pub(super) fn s_view(groups: Vec<ProviderGroup>) -> UsageView {
     UsageView {
+        organization: None,
         now: SCHEDULE_NOW,
         utc_offset_secs: OFFSET,
         warn_at: UsedFraction::new(0.8),

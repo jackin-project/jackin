@@ -13,6 +13,7 @@ const COMPARE_EPSILON: f64 = 1e-9;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageView {
+    pub organization: Option<String>,
     pub now: Timestamp,
     pub utc_offset_secs: i32,
     pub warn_at: UsedFraction,

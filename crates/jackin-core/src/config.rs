@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod edit;
+mod organization;
 mod parse;
 mod render;
 mod select;
@@ -19,13 +20,14 @@ use crate::display::plain;
 use crate::docker::EngineConfig;
 use crate::ids::{
     AccountName, BuilderName, ChatgptAccountId, EnvName, GatewayName, OpAccountId, OpReference,
-    OpenShellWorkspace, RoleName, RoleRev, RoleUrl, WorkspaceName,
+    OpenShellWorkspace, OrganizationName, RoleName, RoleRev, RoleUrl, WorkspaceName,
 };
 use crate::paths::HostPath;
 use crate::platform::Platform;
 use crate::provider::Provider;
 use crate::tomlkit::Finding;
 
+pub use organization::*;
 pub use select::*;
 pub use store::*;
 
@@ -33,6 +35,7 @@ pub(crate) const KIND_GATEWAY: &str = "gateway";
 pub(crate) const KIND_ACCOUNT: &str = "account";
 pub(crate) const KIND_ROLE: &str = "role";
 pub(crate) const KIND_WORKSPACE: &str = "workspace";
+pub(crate) const KIND_ORGANIZATION: &str = "organization";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
@@ -43,6 +46,7 @@ pub struct Config {
     accounts: BTreeMap<AccountName, Account>,
     roles: BTreeMap<RoleName, RoleEntry>,
     workspaces: BTreeMap<WorkspaceName, Workspace>,
+    organizations: Organizations,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -333,6 +337,20 @@ pub enum ConfigEdit {
         scope: EnvScope,
         name: EnvName,
         value: Option<PlainEnvValue>,
+    },
+    AddOrganization(OrganizationName),
+    RemoveOrganization(OrganizationName),
+    RenameOrganization {
+        from: OrganizationName,
+        to: OrganizationName,
+    },
+    AssignOrganizationMembers {
+        organization: OrganizationName,
+        members: Vec<OrganizationMember>,
+    },
+    UnassignOrganizationMembers {
+        organization: OrganizationName,
+        members: Vec<OrganizationMember>,
     },
 }
 
@@ -671,6 +689,10 @@ impl Config {
 
     pub fn accounts(&self) -> impl Iterator<Item = &Account> {
         self.accounts.values()
+    }
+
+    pub fn organizations(&self) -> &Organizations {
+        &self.organizations
     }
 
     pub fn default_account(&self, provider: Provider) -> Option<&AccountName> {
