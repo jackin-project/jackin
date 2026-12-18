@@ -327,8 +327,9 @@ pub(crate) async fn until(mut done: impl FnMut() -> bool) -> Result<(), Failure>
     Err("the condition never held".into())
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct FakeAppLauncher {
+    system_applications: PathBuf,
     running: AtomicBool,
     polls_to_exit: AtomicUsize,
     term_count: AtomicUsize,
@@ -338,6 +339,18 @@ pub(crate) struct FakeAppLauncher {
 }
 
 impl FakeAppLauncher {
+    pub(crate) fn new(system_applications: PathBuf) -> Self {
+        Self {
+            system_applications,
+            running: AtomicBool::default(),
+            polls_to_exit: AtomicUsize::default(),
+            term_count: AtomicUsize::default(),
+            launched_bundle: Mutex::default(),
+            open_error: Mutex::default(),
+            cancel_on_check: Mutex::default(),
+        }
+    }
+
     pub(crate) fn launched_bundle(&self) -> Option<PathBuf> {
         self.launched_bundle
             .lock()
@@ -398,6 +411,10 @@ impl FakeAppLauncher {
 
 #[async_trait]
 impl AppLauncher for FakeAppLauncher {
+    fn system_applications(&self) -> PathBuf {
+        self.system_applications.clone()
+    }
+
     async fn open(&self, bundle: &Path) -> Result<(), String> {
         if let Some(error) = self
             .open_error
@@ -495,7 +512,9 @@ impl Harness {
             usage_endpoints: closed_endpoints(),
             usage_vault: Arc::new(jackin_testkit::MemoryVault::default()),
             console: Arc::new(ScriptedConsole::default()),
-            app_launcher: Arc::new(FakeAppLauncher::default()),
+            app_launcher: Arc::new(FakeAppLauncher::new(
+                world.home().as_path().with_file_name("system-applications"),
+            )),
             host: HostPorts {
                 clock,
                 fs: Arc::clone(&world.fs),

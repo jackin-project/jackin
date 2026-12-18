@@ -10,7 +10,7 @@ mod macos {
     use std::process::{Command, Output, Stdio};
     use std::time::Duration;
 
-    use jackin::ExitClass;
+    use jackin::{AppLauncher, ExitClass};
     use jackin_core::HostPath;
     use jackin_testkit::{TestResult, World, guard};
     use jackin_usage::export::EXPORT_SCHEMA;
@@ -684,6 +684,170 @@ mod macos {
             let alien = harness.run(&["usage", "app", "open"]).await?;
             failed(&alien, ExitClass::Failure, &["not Jackin Usage"])?;
             assert_eq!(harness.app_launcher.launched_bundle(), None);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn app_installed_in_system_applications_is_found_opened_and_removed() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let system = harness.app_launcher.system_applications();
+            let user = world.home().as_path().join("Applications");
+
+            let installed = build_bundle(&system, &BundleSpec::valid("3.1.0"))?;
+            let installed_text = installed.display().to_string();
+
+            let human = harness.run(&["usage", "app", "status"]).await?;
+            human.ok()?;
+            assert!(
+                human.stdout.contains(&format!("path: {installed_text}")),
+                "{}",
+                human.stdout
+            );
+            assert!(human.stdout.contains("version: 3.1.0"), "{}", human.stdout);
+            assert!(!human.stdout.contains("installed: no"), "{}", human.stdout);
+
+            let json = harness.run(&["usage", "app", "status", "--json"]).await?;
+            json.ok()?;
+            let value = json.value()?;
+            assert_eq!(value["installed"], true);
+            assert_eq!(value["path"], installed_text);
+            assert_eq!(value["version"], "3.1.0");
+
+            for args in [&["usage", "app", "open"][..], &["usage", "app"][..]] {
+                harness.app_launcher.clear_launched();
+                harness.run(args).await?.ok()?;
+                assert_eq!(
+                    harness.app_launcher.launched_bundle(),
+                    Some(installed.clone())
+                );
+            }
+
+            let removed = harness.run(&["usage", "app", "uninstall"]).await?;
+            removed.ok()?;
+            assert!(
+                removed
+                    .stderr
+                    .contains(&format!("Removed {installed_text}")),
+                "{}",
+                removed.stderr
+            );
+            assert!(!installed.exists());
+            let after = harness.run(&["usage", "app", "status", "--json"]).await?;
+            after.ok()?;
+            assert_eq!(after.value()?["installed"], false);
+
+            let absent = harness.run(&["usage", "app", "uninstall"]).await?;
+            absent.ok()?;
+            assert!(
+                absent.stderr.contains(&user.display().to_string())
+                    && absent.stderr.contains(&system.display().to_string()),
+                "{}",
+                absent.stderr
+            );
+            harness.app_launcher.clear_launched();
+            let missing = harness.run(&["usage", "app", "open"]).await?;
+            failed(
+                &missing,
+                ExitClass::Failure,
+                &[
+                    "not installed",
+                    &user.display().to_string(),
+                    &system.display().to_string(),
+                ],
+            )?;
+            assert_eq!(harness.app_launcher.launched_bundle(), None);
+
+            let alien = build_bundle(
+                &system,
+                &BundleSpec {
+                    bundle_id: "com.example.other",
+                    ..BundleSpec::valid("9.9.9")
+                },
+            )?;
+            let refused = harness.run(&["usage", "app", "status"]).await?;
+            failed(&refused, ExitClass::Failure, &["not Jackin Usage"])?;
+            let kept = harness.run(&["usage", "app", "uninstall"]).await?;
+            failed(&kept, ExitClass::Failure, &["left in place"])?;
+            assert!(alien.exists());
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn user_applications_wins_over_system_and_uninstall_refuses_to_guess() -> TestResult {
+        guard(async {
+            let world = World::builder().build()?;
+            let harness = Harness::new(&world);
+            let system = harness.app_launcher.system_applications();
+            let user = world.home().as_path().join("Applications");
+            let system_bundle = build_bundle(&system, &BundleSpec::valid("1.0.0"))?;
+            let user_bundle = user.join(BUNDLE_NAME);
+
+            let src = TempDir::new()?;
+            let newer = build_bundle(src.path(), &BundleSpec::valid("2.0.0"))?;
+            harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "install",
+                    "--from",
+                    &newer.to_string_lossy(),
+                ])
+                .await?
+                .ok()?;
+            assert!(user_bundle.is_dir());
+            assert_eq!(
+                harness.app_launcher.launched_bundle(),
+                Some(user_bundle.clone())
+            );
+            assert!(system_bundle.join("Contents/Info.plist").is_file());
+
+            let status = harness.run(&["usage", "app", "status", "--json"]).await?;
+            status.ok()?;
+            let value = status.value()?;
+            assert_eq!(value["path"], user_bundle.display().to_string());
+            assert_eq!(value["version"], "2.0.0");
+
+            harness.app_launcher.clear_launched();
+            harness.run(&["usage", "app", "open"]).await?.ok()?;
+            assert_eq!(
+                harness.app_launcher.launched_bundle(),
+                Some(user_bundle.clone())
+            );
+
+            let ambiguous = harness.run(&["usage", "app", "uninstall"]).await?;
+            failed(
+                &ambiguous,
+                ExitClass::Usage,
+                &[
+                    &user.display().to_string(),
+                    &system.display().to_string(),
+                    "--dir",
+                ],
+            )?;
+            assert!(user_bundle.is_dir());
+            assert!(system_bundle.is_dir());
+
+            harness
+                .run(&[
+                    "usage",
+                    "app",
+                    "uninstall",
+                    "--dir",
+                    &system.to_string_lossy(),
+                ])
+                .await?
+                .ok()?;
+            assert!(!system_bundle.exists());
+            assert!(user_bundle.is_dir());
+
+            harness.run(&["usage", "app", "uninstall"]).await?.ok()?;
+            assert!(!user_bundle.exists());
             Ok(())
         })
         .await

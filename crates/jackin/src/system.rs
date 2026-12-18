@@ -443,7 +443,7 @@ pub struct SystemAppLauncher;
 mod usage_app_launcher {
     use std::ffi::OsStr;
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
 
     use async_trait::async_trait;
@@ -485,6 +485,10 @@ mod usage_app_launcher {
 
     #[async_trait]
     impl AppLauncher for SystemAppLauncher {
+        fn system_applications(&self) -> PathBuf {
+            PathBuf::from("/Applications")
+        }
+
         async fn open(&self, bundle: &Path) -> Result<(), String> {
             let bundle = bundle.to_path_buf();
             tokio::task::spawn_blocking(move || {

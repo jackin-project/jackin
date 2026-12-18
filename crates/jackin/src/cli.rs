@@ -275,7 +275,7 @@ pub enum UsageAppCommand {
         #[arg(
             long,
             value_name = "DIR",
-            help = "Directory that holds the app (default ~/Applications)"
+            help = "Directory that holds the app (default: ~/Applications or /Applications)"
         )]
         dir: Option<PathBuf>,
     },

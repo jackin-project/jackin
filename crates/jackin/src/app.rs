@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::fmt::{self, Debug};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ use crate::terminal::Terminal;
 
 #[async_trait]
 pub trait AppLauncher: Send + Sync + Debug {
+    fn system_applications(&self) -> PathBuf;
     async fn open(&self, bundle: &Path) -> Result<(), String>;
     async fn is_running(&self) -> Result<bool, String>;
     async fn send_term(&self) -> Result<(), String>;
