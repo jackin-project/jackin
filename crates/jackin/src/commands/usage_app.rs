@@ -7,6 +7,7 @@ mod status;
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -34,6 +35,10 @@ pub(super) async fn run(app: &mut App, args: UsageAppArgs) -> Result<(), Command
     }
 }
 
+fn user_applications(app: &App) -> PathBuf {
+    app.deps.host.home.as_path().join("Applications")
+}
+
 fn target_dir(app: &App, dir: Option<PathBuf>) -> Result<PathBuf, CommandError> {
     match dir {
         Some(dir) => {
@@ -42,7 +47,65 @@ fn target_dir(app: &App, dir: Option<PathBuf>) -> Result<PathBuf, CommandError> 
             }
             Ok(absolutize(&dir, &app.cwd)?.as_path().to_owned())
         }
-        None => Ok(app.deps.host.home.as_path().join("Applications")),
+        None => Ok(user_applications(app)),
+    }
+}
+
+struct Search {
+    user: PathBuf,
+    system: PathBuf,
+}
+
+impl Search {
+    fn names(&self) -> String {
+        format!("{} or {}", self.user.display(), self.system.display())
+    }
+}
+
+enum Located {
+    Absent(Search),
+    User(Search),
+    System(Search),
+}
+
+impl Located {
+    fn bundle(&self) -> PathBuf {
+        match self {
+            Located::Absent(search) | Located::User(search) => search.user.join(BUNDLE_NAME),
+            Located::System(search) => search.system.join(BUNDLE_NAME),
+        }
+    }
+}
+
+fn locate_in(search: Search) -> Result<Located, CommandError> {
+    if entry_exists(&search.user.join(BUNDLE_NAME))? {
+        return Ok(Located::User(search));
+    }
+    if entry_exists(&search.system.join(BUNDLE_NAME)).unwrap_or(false) {
+        return Ok(Located::System(search));
+    }
+    Ok(Located::Absent(search))
+}
+
+async fn locate(app: &App) -> Result<Located, CommandError> {
+    let search = Search {
+        user: user_applications(app),
+        system: app.deps.app_launcher.system_applications(),
+    };
+    tokio::task::spawn_blocking(move || locate_in(search))
+        .await
+        .map_err(|e| CommandError::Session(e.to_string()))?
+}
+
+fn fs_error(action: &str, path: &Path, e: &std::io::Error) -> CommandError {
+    CommandError::Environment(format!("cannot {action} {}: {e}", path.display()))
+}
+
+fn entry_exists(path: &Path) -> Result<bool, CommandError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(fs_error("inspect", path, &e)),
     }
 }
 

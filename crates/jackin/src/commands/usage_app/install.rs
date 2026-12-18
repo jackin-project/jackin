@@ -21,7 +21,8 @@ use crate::error::CommandError;
 use crate::paths::absolutize;
 
 use super::{
-    BUNDLE_NAME, Bundle, EXECUTABLE, ensure_non_symlink_dir, run_tool, stderr_text, target_dir,
+    BUNDLE_NAME, Bundle, EXECUTABLE, Located, ensure_non_symlink_dir, entry_exists, fs_error,
+    locate, run_tool, stderr_text, target_dir,
 };
 
 const STAGING_PREFIX: &str = ".Jackin Usage.installing-";
@@ -149,18 +150,6 @@ struct PreparedInstall {
     bundle: PathBuf,
     version: String,
     unchanged: bool,
-}
-
-fn fs_error(action: &str, path: &Path, e: &std::io::Error) -> CommandError {
-    CommandError::Environment(format!("cannot {action} {}: {e}", path.display()))
-}
-
-fn entry_exists(path: &Path) -> Result<bool, CommandError> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(fs_error("inspect", path, &e)),
-    }
 }
 
 fn remove_entry(path: &Path) -> Result<(), CommandError> {
@@ -648,7 +637,9 @@ fn remove_installed(dir: &Path, target: &Path) -> Result<bool, CommandError> {
 
 pub(super) async fn uninstall(app: &mut App, dir: Option<PathBuf>) -> Result<(), CommandError> {
     check_cancelled(&app.cancel, "cancelled before uninstalling Jackin Usage")?;
+    let explicit = dir.is_some();
     let dir = target_dir(app, dir)?;
+    let mut searched = dir.display().to_string();
     let check_dir = dir.clone();
     let dir_exists = tokio::task::spawn_blocking(move || entry_exists(&check_dir))
         .await
@@ -685,10 +676,22 @@ pub(super) async fn uninstall(app: &mut App, dir: Option<PathBuf>) -> Result<(),
     } else {
         false
     };
+    if !removed && !explicit {
+        match locate(app).await? {
+            Located::System(search) => {
+                return Err(CommandError::Environment(format!(
+                    "{} is managed outside jackin; run `brew uninstall --cask jackin-preview` to remove it",
+                    search.system.join(BUNDLE_NAME).display()
+                )));
+            }
+            Located::Absent(search) => searched = search.names(),
+            Located::User(_) => {}
+        }
+    }
     app.io.note(&if removed {
         format!("Removed {}", plain(target.display()))
     } else {
-        format!("Jackin Usage is not installed in {}", plain(dir.display()))
+        format!("Jackin Usage is not installed in {}", plain(&searched))
     });
     Ok(())
 }

@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::app::App;
 use crate::error::CommandError;
 
-use super::{BUNDLE_NAME, Bundle, target_dir};
+use super::{Bundle, locate};
 
 #[derive(Serialize)]
 struct Found {
@@ -58,7 +58,7 @@ fn inspect_status(bundle: &Path) -> Result<(Option<Found>, Option<String>), Comm
 }
 
 pub(super) async fn run(app: &mut App, json: bool) -> Result<(), CommandError> {
-    let bundle: PathBuf = target_dir(app, None)?.join(BUNDLE_NAME);
+    let bundle: PathBuf = locate(app).await?.bundle();
     let inspect = bundle.clone();
     let (found, jackin) = tokio::task::spawn_blocking(move || inspect_status(&inspect))
         .await

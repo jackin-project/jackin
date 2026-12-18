@@ -44,7 +44,7 @@ Run these tasks from the repository root:
 
 ## Install, open, check, and uninstall with the CLI
 
-On macOS, `jackin usage app` manages `Jackin Usage.app` in `~/Applications`. `install` and `uninstall` accept `--dir <DIR>` to use another folder, while `open`, bare `jackin usage app`, and `status` always target `~/Applications/Jackin Usage.app`. On non-macOS hosts, every `jackin usage app` subcommand exits with status 1 and prints `Jackin Usage is a macOS app`.
+On macOS, `jackin usage app` manages `Jackin Usage.app`. `install` and `uninstall` use `~/Applications` unless you pass `--dir <DIR>`. `open`, bare `jackin usage app`, and `status` look for the app in `~/Applications` and then in `/Applications`, where a Homebrew cask installs it. When both folders hold an entry named `Jackin Usage.app`, the one in `~/Applications` wins, because `install` writes there. That holds even when the `~/Applications` entry is not Jackin Usage: `open` and `status` report it as not Jackin Usage and do not fall back to `/Applications`. An `/Applications` folder that jackin cannot read counts as having no copy. On non-macOS hosts, every `jackin usage app` subcommand exits with status 1 and prints `Jackin Usage is a macOS app`.
 
 ### Install from a bundle or zip archive
 
@@ -59,13 +59,13 @@ jackin usage app install --from dist/jackin-usage-app.zip --restart
 
 ### Open the app
 
-Open the installed app from `~/Applications`:
+Open the installed app from `~/Applications` or `/Applications`:
 
 ```sh
 jackin usage app
 ```
 
-`jackin usage app open` and `open "$HOME/Applications/Jackin Usage.app"` do the same thing. To try a local build without installing it, open the bundle in `target/macos`:
+`jackin usage app open` does the same thing. If both folders hold a copy, the one in `~/Applications` opens. To try a local build without installing it, open the bundle in `target/macos`:
 
 ```sh
 open "target/macos/Jackin Usage.app"
@@ -73,20 +73,20 @@ open "target/macos/Jackin Usage.app"
 
 ### Check status and remove the app
 
-Check the installed path, version, schema parity, and located `jackin` binary:
+Check the installed path, version, schema parity, and located `jackin` binary. `path` is the copy that `open` launches: the one in `~/Applications` if it exists, otherwise the one in `/Applications`. When no copy exists, `path` is the `~/Applications` location that `install` would write to.
 
 ```sh
 jackin usage app status
 jackin usage app status --json
 ```
 
-Remove the installed bundle from `~/Applications`:
+Remove the installed bundle:
 
 ```sh
 jackin usage app uninstall
 ```
 
-`uninstall` checks `CFBundleIdentifier` before deleting so an unrelated bundle is left in place. Pass `--dir <DIR>` to `install` or `uninstall` to target a folder outside `~/Applications`; `open` and `status` always check `~/Applications/Jackin Usage.app`.
+`uninstall` removes only the copy in `~/Applications`, the one `install` created, and it never writes to `/Applications`. If nothing is in `~/Applications` but `/Applications` holds a copy, `uninstall` exits with an error and removes nothing: that copy belongs to Homebrew, so remove it with `brew uninstall --cask jackin-preview`. If both folders hold a copy, `uninstall` removes the `~/Applications` one and leaves `/Applications` alone. `uninstall` checks `CFBundleIdentifier` before deleting so an unrelated bundle is left in place. Pass `--dir <DIR>` to `install` or `uninstall` to target another folder.
 
 ## App version format
 
