@@ -1312,6 +1312,25 @@ fn a_claim_that_gates_work_sets_the_deadline_of_the_row() {
 }
 
 #[test]
+fn a_row_of_spare_resets_only_starts_by_its_earliest_deadline() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![s_account(
+            1,
+            "spare-only",
+            vec![
+                s_reset("session", sat(5 * HOUR), 0),
+                s_reset("session", sat(2 * HOUR), 1),
+            ],
+            Vec::new(),
+        )],
+    )]);
+    let row = &spend_priority_rows(&view)[0];
+    assert!(row.spare, "{row:#?}");
+    assert_eq!(row.start_by, sat(2 * HOUR), "{row:#?}");
+}
+
+#[test]
 fn a_row_of_spare_resets_only_says_so_in_the_export() {
     let view = s_view(vec![s_group(
         UsageProvider::Claude,
@@ -1536,4 +1555,73 @@ fn a_claim_that_stays_blocked_until_after_it_expires_is_spare() {
     assert!(row.spare, "{row:#?}");
     let json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
     assert_eq!(json["spare"], true);
+}
+
+#[test]
+fn a_balance_waits_for_a_burn_that_is_released_later_and_due_sooner() {
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![covered(
+            1,
+            vec![
+                s_reset("gemini", sat(40 * HOUR), 0),
+                s_balance("pack/booster", "Booster", 50.0, USD, Some(sat(96 * HOUR))),
+            ],
+            monthly_overall(1.0, sat(12 * HOUR)),
+            gemini_pool(0.0, sat(120 * HOUR), 7),
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    assert_eq!(
+        plan_kinds(plan),
+        [
+            ScheduleActionKind::Burn,
+            ScheduleActionKind::RedeemReset,
+            ScheduleActionKind::SpendBalance
+        ],
+        "{plan:#?}"
+    );
+    assert_eq!(plan.start_by, sat(16 * HOUR), "{plan:#?}");
+}
+
+#[test]
+fn a_balance_that_fits_before_a_claim_due_sooner_is_spent_first_and_the_start_moves_later() {
+    let view = s_view(vec![s_group(
+        UsageProvider::ChatGpt,
+        vec![s_account(
+            1,
+            "capped",
+            vec![
+                s_reset("weekly", sat(44 * HOUR), 0),
+                s_balance("pack/booster", "Booster", 50.0, USD, Some(sat(57 * HOUR))),
+            ],
+            vec![s_meter("Weekly", Role::Overall, 1.0, sat(200 * HOUR))],
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    assert_eq!(
+        plan_kinds(plan),
+        [
+            ScheduleActionKind::SpendBalance,
+            ScheduleActionKind::RedeemReset,
+            ScheduleActionKind::Burn
+        ],
+        "{plan:#?}"
+    );
+    assert_eq!(plan.start_by, sat(20 * HOUR), "{plan:#?}");
+}
+
+#[test]
+fn a_claim_that_waits_for_the_clearing_claim_leaves_the_initial_burn_to_its_own_deadline() {
+    let view = exhausted_overall_with(vec![
+        s_reset("gemini", sat(2 * DAY), 0),
+        s_reset("full", sat(3 * DAY), 1),
+    ]);
+    let plan = &spend_plan(&view)[0];
+    let rate = plan
+        .phases
+        .iter()
+        .filter_map(|phase| phase.target_pct_per_hour)
+        .fold(0.0, f64::max);
+    assert!((rate - 100.0 / 48.0).abs() < 0.01, "{rate} {plan:#?}");
 }

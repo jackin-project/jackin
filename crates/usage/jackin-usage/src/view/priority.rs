@@ -847,13 +847,15 @@ fn build_candidate(
         .map(|step| step.available_at.unwrap_or(view.now).max(view.now))
         .min()
         .unwrap_or(view.now);
+    let spare = !steps.iter().any(Step::is_obligation);
     let (mut steps, timeline) = arrange(view.now, steps);
+    let start_by = match timeline {
+        Some(timeline) if !spare => timeline.start_by,
+        _ => steps.iter().map(|step| step.deadline_at).min()?,
+    };
     let timing = Timing {
         available_at,
-        start_by: match timeline {
-            Some(timeline) => timeline.start_by,
-            None => steps.iter().map(|step| step.deadline_at).min()?,
-        },
+        start_by,
     };
     finalize_steps(
         &mut steps,
@@ -879,7 +881,6 @@ fn build_candidate(
         })
         .collect();
     let first = steps.first()?;
-    let spare = !steps.iter().any(Step::is_obligation);
     let earliest = steps
         .iter()
         .filter(|step| spare || step.is_obligation())
@@ -1696,13 +1697,7 @@ fn blocker_cleared_units(
         .chain((remainder.count() > 0).then_some(remainder))
         .partition(|reset| reset.expires_at.0 <= quota.resets_at.0.saturating_add(DAY));
     let (claims, spare) = quota.claims(&mut quota.budget_after_burn(), near);
-    let mut paced = vec![Claim {
-        reset: clear_reset.clone(),
-        work: Work::claim(clear_reset.expires_at),
-        last: 0.0,
-    }];
-    paced.extend(claims);
-    let pace = quota_pace(view, quota, &paced, None);
+    let pace = quota_pace(view, quota, &claims, None);
     let claim = vec![StepUnit {
         sort_at: clear_reset.expires_at,
         kind: UnitKind::Branch2Claim,
@@ -1736,7 +1731,7 @@ fn blocker_cleared_units(
             .shadowing(quota.refill_job()),
         ],
     };
-    let mut extras: Vec<_> = paced[1..]
+    let mut extras: Vec<_> = claims
         .iter()
         .map(|claim| {
             (

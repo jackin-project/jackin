@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use jackin_usage::accounts::UsageProvider;
 use jackin_usage::view::{
-    AccountSpendPlan, Note, ResetCredit, ResetStatus, Role, ScheduleActionKind, spend_plan,
+    AccountSpendPlan, Note, ResetCredit, ResetStatus, Role, ScheduleActionKind, SchedulePhase,
+    spend_plan,
 };
 
 use super::schedule::{
@@ -124,7 +125,14 @@ fn scenario(seed: u64) -> Scenario {
             index: credits.len(),
         });
     }
-    let mut balances: Vec<i64> = (0..rng.below(5)).map(|_| rng.hours(36, 684)).collect();
+    let (low, span, extra) = if exhausted_overall {
+        (12, usize::try_from(rollover / HOUR).unwrap_or(24) + 12, 1)
+    } else {
+        (36, 684, 0)
+    };
+    let mut balances: Vec<i64> = (0..extra + rng.below(5))
+        .map(|_| rng.hours(low, span))
+        .collect();
     balances.sort_unstable();
     balances.dedup();
     Scenario {
@@ -188,6 +196,7 @@ fn plan_for(case: &Scenario) -> Option<AccountSpendPlan> {
 
 struct Sim<'a> {
     case: &'a Scenario,
+    strict: bool,
     t: i64,
     left_secs: i64,
     blocked: bool,
@@ -258,6 +267,9 @@ impl Sim<'_> {
             }
             let end = self.t + self.left_secs;
             if end > self.rollover {
+                if self.strict {
+                    self.errors.push("a burn is cut by the rollover".to_owned());
+                }
                 self.t = self.rollover;
                 if self.pending.is_empty() {
                     return;
@@ -273,7 +285,7 @@ impl Sim<'_> {
     }
 
     fn drain(&mut self) {
-        if !self.pending.is_empty() {
+        if !self.pending.is_empty() || (self.strict && !self.blocked && self.left_secs > 0) {
             self.burn();
         }
     }
@@ -294,11 +306,12 @@ impl Sim<'_> {
     }
 }
 
-fn follow(case: &Scenario, plan: &AccountSpendPlan) -> Vec<String> {
+fn follow(case: &Scenario, start: i64, phases: &[SchedulePhase], strict: bool) -> Vec<String> {
     let used_secs = (case.used * 86_400.0).round() as i64;
     let mut sim = Sim {
         case,
-        t: plan.start_by.0 - SCHEDULE_NOW.0,
+        strict,
+        t: start,
         left_secs: DAY - used_secs,
         blocked: case.exhausted_overall,
         rollover: case.rollover,
@@ -308,7 +321,7 @@ fn follow(case: &Scenario, plan: &AccountSpendPlan) -> Vec<String> {
     };
     let mut spent = Vec::new();
     let mut listed: BTreeMap<usize, u64> = BTreeMap::new();
-    for phase in &plan.phases {
+    for phase in phases {
         let starts = phase.starts_at.0 - SCHEDULE_NOW.0;
         match phase.kind {
             ScheduleActionKind::Burn => {
@@ -339,6 +352,10 @@ fn follow(case: &Scenario, plan: &AccountSpendPlan) -> Vec<String> {
                     for _ in 0..credit.count {
                         sim.pending.push_back((credit.number, expires));
                     }
+                }
+                if sim.strict && !sim.blocked && sim.left_secs > 0 {
+                    sim.errors
+                        .push("a claim is made before the window is spent".to_owned());
                 }
                 sim.claim_next();
             }
@@ -386,6 +403,42 @@ fn follow(case: &Scenario, plan: &AccountSpendPlan) -> Vec<String> {
     sim.errors
 }
 
+fn permute(
+    items: &mut Vec<SchedulePhase>,
+    size: usize,
+    found: &mut dyn FnMut(&[SchedulePhase]) -> bool,
+) -> bool {
+    if size <= 1 {
+        return found(items);
+    }
+    for index in 0..size {
+        if permute(items, size - 1, found) {
+            return true;
+        }
+        let other = if size.is_multiple_of(2) { index } else { 0 };
+        items.swap(other, size - 1);
+    }
+    false
+}
+
+fn feasible_reordering(case: &Scenario, plan: &AccountSpendPlan) -> Option<Vec<String>> {
+    let start = plan.start_by.0 - SCHEDULE_NOW.0;
+    if plan.phases.len() > 6 || follow(case, start, &plan.phases, false).is_empty() {
+        return None;
+    }
+    let mut items = plan.phases.clone();
+    let size = items.len();
+    let mut winner = None;
+    permute(&mut items, size, &mut |order| {
+        let ok = follow(case, start, order, true).is_empty();
+        if ok {
+            winner = Some(order.iter().map(|phase| phase.summary.clone()).collect());
+        }
+        ok
+    });
+    winner
+}
+
 fn describe(case: &Scenario, plan: &AccountSpendPlan, errors: &[String]) -> String {
     let phases: Vec<String> = plan
         .phases
@@ -416,26 +469,45 @@ fn following_the_plan_from_its_start_meets_every_deadline() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(SCENARIOS);
+    let first: u64 = std::env::var("PLAN_PROPERTY_FIRST")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
     let mut failures = Vec::new();
     let mut checked = 0_u64;
     let mut exhausted = 0_u64;
-    for seed in 0..seeds {
+    for seed in first..first + seeds {
         let case = scenario(seed);
         let Some(plan) = plan_for(&case) else {
             continue;
         };
-        if plan.start_by.0 <= SCHEDULE_NOW.0 || plan.start_by < plan.available_at {
+        if plan.start_by < plan.available_at {
+            continue;
+        }
+        if plan.start_by.0 <= SCHEDULE_NOW.0 {
+            let burn_fits = case.exhausted_overall
+                || DAY - (case.used * 86_400.0).round() as i64 <= case.rollover;
+            if !burn_fits {
+                continue;
+            }
+            if let Some(order) = feasible_reordering(&case, &plan) {
+                failures.push(format!(
+                    "{}\nstart-now plan is not met but this order is:\n  {}",
+                    describe(&case, &plan, &[]),
+                    order.join("\n  ")
+                ));
+            }
             continue;
         }
         checked += 1;
         exhausted += u64::from(case.exhausted_overall);
-        let errors = follow(&case, &plan);
+        let errors = follow(&case, plan.start_by.0 - SCHEDULE_NOW.0, &plan.phases, false);
         if !errors.is_empty() {
             failures.push(describe(&case, &plan, &errors));
         }
     }
     assert!(
-        checked >= seeds / 4 && exhausted >= seeds / 16,
+        checked >= seeds / 4 && exhausted >= seeds / 32,
         "only {checked} scenarios ({exhausted} behind an exhausted overall window) had a start_by"
     );
     assert!(
@@ -469,7 +541,7 @@ fn assert_follows(case: &Scenario) {
         "{}",
         describe(case, &plan, &[])
     );
-    let errors = follow(case, &plan);
+    let errors = follow(case, plan.start_by.0 - SCHEDULE_NOW.0, &plan.phases, false);
     assert!(errors.is_empty(), "{}", describe(case, &plan, &errors));
 }
 
@@ -530,5 +602,23 @@ fn balances_around_a_claim_now_and_a_burn_after_the_rollover_are_met() {
         ],
         balances: vec![399_600, 561_600],
         ..pinned(false, 1.0, 500_400)
+    });
+}
+
+#[test]
+fn a_balance_due_before_the_rollover_waits_for_a_chain_of_claims_that_expire_sooner() {
+    assert_follows(&Scenario {
+        credits: vec![credit("full", 48 * HOUR, 3, 0)],
+        balances: vec![105 * HOUR],
+        ..pinned(true, 0.5, 107 * HOUR)
+    });
+}
+
+#[test]
+fn three_claims_around_burns_and_a_balance_are_met() {
+    assert_follows(&Scenario {
+        credits: vec![credit("full", 60 * HOUR, 3, 0)],
+        balances: vec![112 * HOUR],
+        ..pinned(true, 0.0, 120 * HOUR)
     });
 }

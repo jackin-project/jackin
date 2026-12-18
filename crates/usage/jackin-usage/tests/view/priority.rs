@@ -2890,7 +2890,7 @@ fn spend_priority_claims_blocker_clearing_reset_before_burning_uncapped_quota() 
     assert_eq!(cg.spendable, "1 ready full reset");
     assert_eq!(cg.recommendation, "1. Claim by Thu 22:37 to lift the cap");
     assert_eq!(cg.recommendation_tone, Tone::Warn);
-    assert_close(cg.required_pct_per_hour, 80.0 / 48.0);
+    assert_close(cg.required_pct_per_hour, 80.0 / 96.0);
     assert_eq!(cg.steps.len(), 3);
     assert_eq!(cg.steps[1].kind, SpendKind::QuotaWindow);
     assert_eq!(cg.steps[1].spendable, "Weekly 20% used");
@@ -2955,7 +2955,7 @@ fn spend_priority_claims_blocker_clearing_reset_before_burning_uncapped_quota() 
         ag_cleared.steps[1].recommendation,
         "2. Then burn weekly (~19h)"
     );
-    assert_close(ag_cleared.required_pct_per_hour, 80.0 / 48.0);
+    assert_close(ag_cleared.required_pct_per_hour, 80.0 / 96.0);
     assert!(ag_rows.iter().any(|r| {
         account_name(r) == "ag_pool_cleared" && r.spendable == "Claude Weekly 30% used"
     }));
