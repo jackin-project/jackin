@@ -80,7 +80,7 @@ final class QuotaNotificationEvaluator {
             spendFired = Set(eligible.map(\.window))
             return
         }
-        spendFired.formIntersection(spend.rows.map(\.window))
+        spendFired = spendFired.filter { $0.deadlineAt > now }
         guard isOn else { return }
         for window in eligible.map(\.window) where !spendFired.contains(window) {
             let delivered = await post("spend.\(window.account.uuidString)") {

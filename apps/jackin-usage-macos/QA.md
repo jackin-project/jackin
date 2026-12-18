@@ -20,7 +20,7 @@ Each JSON scenario in `apps/jackin-usage-macos/tools/scenarios/` defines `exit_c
 | `refresh-timeout` | `0` | `21000` | Exceeds the 15 s overview timeout to trigger `JackinProcessError.timedOut` unless `FAKE_JACKIN_DELAY_MS` overrides it. |
 | `rolled-over` | `0` | `0` | Resets `used` to `0` and sets `isRolledOver` and `isFaded` on `session` while normal windows stay unfaded. |
 | `schema-2` | `0` | `0` | Rejects schema `2` overview and details payloads with the `Update jackin` error message. |
-| `schema-4` | `0` | `0` | Rejects schema `4` overview and details payloads with `Update Jackin Usage` before decoding changed account shapes. |
+| `schema-5` | `0` | `0` | Rejects schema `5` overview and details payloads with `Update Jackin Usage` before decoding changed account shapes. |
 | `unknown-provider-kind` | `0` | `0` | Falls back safely on unknown provider, resource kind, acquisition, outcome state, skip reason, and recovery fields. |
 
 ## Automated QA commands
@@ -86,7 +86,7 @@ open "target/macos/Jackin Usage.app"
 
 3. Open the menu bar popover, open **Options**, and choose **Settings**.
 4. In the **General** tab under **Jackin**, click **Choose…** next to **Binary** and select `~/.cache/jackin-qa/fake-jackin`.
-5. Click **Test Connection** and verify that **jackin Version** shows `0.1.0 (50a6115a)` and **Schema** shows `3`.
+5. Click **Test Connection** and verify that **jackin Version** shows `0.1.0 (50a6115a)` and **Schema** shows `4`.
 6. To test another scenario while the app runs, edit `FAKE_JACKIN_SCENARIO` in `~/.cache/jackin-qa/fake-jackin`, then click **Next update in …** in the footer or press `Command-R` (both are hidden when `layout.displayGroups.isEmpty`, such as on `exit-4`).
 7. To override the scenario from Terminal without editing the script, quit the app and launch `"target/macos/Jackin Usage.app/Contents/MacOS/JackinUsage"` with `FAKE_JACKIN_SCENARIO` exported.
 8. When you finish, click **Automatic** next to **Binary** in `JackinSettingsSection` and delete `~/.cache/jackin-qa`.

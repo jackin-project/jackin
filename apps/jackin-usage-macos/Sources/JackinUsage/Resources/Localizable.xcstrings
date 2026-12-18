@@ -46,6 +46,7 @@
     "Binary" : {},
     "Breakdown Unavailable" : {},
     "Burning Fast" : {},
+    "by %@" : {},
     "BYOK" : {
       "shouldTranslate" : false
     },
@@ -95,6 +96,7 @@
     "Expiring" : {},
     "Expiry times unavailable" : {},
     "Fix" : {},
+    "from %@" : {},
     "General" : {},
     "github.com" : {},
     "Global Shortcut" : {},
@@ -146,6 +148,7 @@
     "Notifications are off for Jackin Usage in %@." : {},
     "Notify" : {},
     "Notify About %@" : {},
+    "now" : {},
     "Open %@" : {},
     "Open the browser extension / sign in" : {},
     "Open the browser with the Jackin extension signed in" : {},

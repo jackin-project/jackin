@@ -4,7 +4,7 @@
   "delay_ms": 0,
   "version": "jackin 0.1.0 (50a6115a)",
   "overview": {
-    "schema": 3,
+    "schema": 4,
     "generated_at": 1797041087,
     "providers": [
       {
@@ -994,7 +994,6 @@
         "parallel_count": 1,
         "account_id": "10000019-0000-4000-8000-000000000019",
         "route": "running_client",
-        "urgency": "urgent_now",
         "kind": "quota_window",
         "provider": "Claude",
         "account": "claude-4@example.invalid",
@@ -1002,9 +1001,11 @@
         "deadline": "13 Dec (in 20h)",
         "deadline_at": 1797200000,
         "run": "now",
+        "start": "now",
+        "start_by": 1797040000,
+        "available_at": 1797041087,
         "recommendation": "Spend weekly quota before reset",
         "required_pct_per_hour": 3.37,
-        "pace_ratio": 5.66,
         "steps": [
           {
             "kind": "quota_window",
@@ -1027,7 +1028,6 @@
         "parallel_count": 2,
         "account_id": "10000004-0000-4000-8000-000000000004",
         "route": "running_client",
-        "urgency": "low",
         "kind": "reset_credit",
         "provider": "Claude",
         "account": "claude-2@example.invalid",
@@ -1035,9 +1035,11 @@
         "deadline": "12 Dec (in 19h)",
         "deadline_at": 1797110000,
         "run": "now",
+        "start": "by",
+        "start_by": 1797060000,
+        "available_at": 1797041087,
         "recommendation": "Claim ready reset credit first",
         "required_pct_per_hour": 0.05,
-        "pace_ratio": 0.09,
         "steps": [
           {
             "kind": "quota_window",
@@ -1067,7 +1069,6 @@
         "parallel_count": 1,
         "account_id": "10000001-0000-4000-8000-000000000001",
         "route": "running_client",
-        "urgency": "active_soon",
         "kind": "reset_credit",
         "provider": "OpenAI",
         "account": "codex-1@example.invalid",
@@ -1075,12 +1076,15 @@
         "deadline": "13 Dec (in 20h)",
         "deadline_at": 1797113965,
         "run": "next",
+        "start": "from",
+        "start_by": 1797065000,
+        "available_at": 1797070000,
         "recommendation": "Claim full reset on exhausted weekly quota"
       }
     ]
   },
   "details": {
-    "schema": 3,
+    "schema": 4,
     "generated_at": 1797041087,
     "accounts": [
       {

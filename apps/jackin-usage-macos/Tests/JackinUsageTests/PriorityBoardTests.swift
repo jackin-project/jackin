@@ -357,16 +357,19 @@ final class PriorityBoardTests: XCTestCase {
         )
     }
 
-    func testSpendFirstIsOrderedByRankThenDeadlineThenAccountThenSpendableWhateverTheInputOrder() {
-        let ordered = SpendFirst(SpendFirstFixture.rows.reversed())
+    func testSpendFirstIsOrderedByRankAndKeepsTheJsonOrderWithinARank() {
+        let reversed = Array(SpendFirstFixture.rows.reversed())
+        let ordered = SpendFirst(reversed)
 
         XCTAssertEqual(ordered.rows.map(\.rank), SpendFirstFixture.rows.map(\.rank).sorted())
-        XCTAssertEqual(
-            ordered.rows.map { String($0.account.uuidString.suffix(2)) },
-            ["19", "02", "04", "13", "01", "18", "11", "15", "07", "08", "10", "16", "09", "12", "21", "22", "24"],
-            "equal ranks fall back to deadline, account, and spendable, never the input order"
-        )
-        XCTAssertEqual(SpendFirst(SpendFirstFixture.rows).rows, ordered.rows)
+        for rank in Set(SpendFirstFixture.rows.map(\.rank)) {
+            XCTAssertEqual(
+                ordered.rows.filter { $0.rank == rank }.map(\.id),
+                reversed.filter { $0.rank == rank }.map(\.id),
+                "rank \(rank) keeps the order jackin printed, never a re-sort by deadline"
+            )
+        }
+        XCTAssertEqual(SpendFirst(SpendFirstFixture.rows).rows, SpendFirstFixture.rows)
     }
 
     func testARowWithTheBetterRankAndALaterDeadlineComesFirst() {
@@ -376,17 +379,18 @@ final class PriorityBoardTests: XCTestCase {
         XCTAssertEqual(SpendFirst([rankTwo, rankOne]).rows.map(\.rank), [1, 2])
     }
 
-    func testEqualRanksFallBackToDeadlineThenAccountThenSpendableAndProduceDistinctIds() {
+    func testRowsOfOneRankKeepTheirInputOrderWhateverTheirDeadlinesAndAccounts() {
         let low = spendRow(rank: 3, deadlineIn: 3600, account: "33")
-        let high = spendRow(rank: 2, deadlineIn: 3600, account: "35")
-        let tie = spendRow(rank: 2, deadlineIn: 3600, account: "34")
-        XCTAssertEqual(SpendFirst([low, high, tie]).rows.map { String($0.account.uuidString.suffix(2)) }, ["34", "35", "33"])
+        let late = spendRow(rank: 2, deadlineIn: 7200, account: "35")
+        let early = spendRow(rank: 2, deadlineIn: 3600, account: "34")
+        XCTAssertEqual(SpendFirst([low, late, early]).rows.map { String($0.account.uuidString.suffix(2)) }, ["35", "34", "33"])
+        XCTAssertEqual(SpendFirst([low, early, late]).rows.map { String($0.account.uuidString.suffix(2)) }, ["34", "35", "33"])
 
         let poolB = spendRow(rank: 2, deadlineIn: 3600, account: "36", spendable: "Weekly 20% used")
         let poolBTick = spendRow(rank: 2, deadlineIn: 3600, account: "36", spendable: "Weekly 21% used")
         let poolA = spendRow(rank: 2, deadlineIn: 3600, account: "36", spendable: "Claude Weekly 10% used")
-        let orderedPools = SpendFirst([poolB, poolA]).rows
-        XCTAssertEqual(orderedPools.map(\.spendable), ["Claude Weekly 10% used", "Weekly 20% used"])
+        XCTAssertEqual(SpendFirst([poolB, poolA]).rows.map(\.spendable), ["Weekly 20% used", "Claude Weekly 10% used"])
+        XCTAssertEqual(SpendFirst([poolA, poolB]).rows.map(\.spendable), ["Claude Weekly 10% used", "Weekly 20% used"])
         XCTAssertNotEqual(poolA.id, poolB.id)
         XCTAssertEqual(poolB.id, poolBTick.id)
     }
@@ -442,7 +446,7 @@ final class PriorityBoardTests: XCTestCase {
         XCTAssertEqual(burn.steps.map(\.recommendation), ["1. Burn weekly first", "2. Spend 200 USD before Tue 00:00"])
         let mimo = try XCTUnwrap(rows.first { $0.account.uuidString.hasSuffix("13") })
         XCTAssertTrue(mimo.steps.isEmpty)
-        XCTAssertEqual(mimo.recommendation, "Behind pace; shift work here")
+        XCTAssertEqual(mimo.recommendation, "Burn weekly; needs ~24h")
     }
 
     func testABoardWithOnlySpendFirstRowsIsListedNotAllClear() {

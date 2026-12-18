@@ -108,11 +108,10 @@ string_enum!(SpendRoute {
     Browser => "browser",
 });
 
-string_enum!(UrgencyTier {
-    UrgentNow => "urgent_now",
-    ActiveSoon => "active_soon",
-    Low => "low",
-    OtherClient => "other_client",
+string_enum!(StartState {
+    Now => "now",
+    From => "from",
+    By => "by",
 });
 
 string_enum!(CatalogStatus {
@@ -315,7 +314,9 @@ pub struct SpendPriority {
     pub parallel_count: u32,
     pub account: AccountId,
     pub route: SpendRoute,
-    pub urgency: UrgencyTier,
+    pub start: StartState,
+    pub start_by: UnixSeconds,
+    pub available_at: UnixSeconds,
     pub kind: SpendKind,
     pub provider_name: String,
     pub account_label: String,
@@ -325,7 +326,7 @@ pub struct SpendPriority {
     pub run: String,
     pub recommendation: String,
     pub required_pct_per_hour: Option<f64>,
-    pub pace_ratio: Option<f64>,
+    pub spare: bool,
     pub steps: Vec<SpendStep>,
 }
 

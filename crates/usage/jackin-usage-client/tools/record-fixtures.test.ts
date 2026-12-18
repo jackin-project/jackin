@@ -85,7 +85,7 @@ function accountsLabelled(first: string, extra: Doc = {}): Doc[] {
 }
 
 function labelled(label: string, usage: Doc) {
-  return { schema: 3, generated_at: GENERATED, accounts: accountsLabelled(label, { usage }) };
+  return { schema: 4, generated_at: GENERATED, accounts: accountsLabelled(label, { usage }) };
 }
 
 function failed(message: string): Doc {
@@ -94,7 +94,7 @@ function failed(message: string): Doc {
 
 function documentWith(extra: Doc = {}, first: Doc = {}): Doc {
   return {
-    schema: 3,
+    schema: 4,
     generated_at: GENERATED,
     accounts: accountsLabelled("default", first),
     ...extra,
@@ -198,7 +198,7 @@ test("check never prints leaked emails or non-placeholder labels", async () => {
 test("check reports the line of each occurrence of a repeated leaked value", async () => {
   await writeFile(
     join(fixtures, "leaky.json"),
-    `${JSON.stringify({ schema: 3, summary: { a: REAL_EMAIL, filler: 1, b: REAL_EMAIL } }, null, 2)}\n`,
+    `${JSON.stringify({ schema: 4, summary: { a: REAL_EMAIL, filler: 1, b: REAL_EMAIL } }, null, 2)}\n`,
   );
   const { stderr, code } = await run(["--check"]);
   expect(code).toBe(1);
@@ -209,7 +209,7 @@ test("check reports the line of each occurrence of a repeated leaked value", asy
 test("check rejects a duplicate key and prints neither value", async () => {
   await writeFile(
     join(fixtures, "dup.json"),
-    `{"schema": 3, "note": "${REAL_EMAIL}", "note": "harmless"}\n`,
+    `{"schema": 4, "note": "${REAL_EMAIL}", "note": "harmless"}\n`,
   );
   const { stderr, stdout, code } = await run(["--check"]);
   expect(code).toBe(1);
@@ -219,7 +219,7 @@ test("check rejects a duplicate key and prints neither value", async () => {
 
 test("check on an invalid fixture with an unquoted identifier token prints a fixed message and no parser text", async () => {
   const leaked = "leakedIdentifierToken";
-  await writeFile(join(fixtures, "broken.json"), `{"schema": 3, "note": ${leaked}}\n`);
+  await writeFile(join(fixtures, "broken.json"), `{"schema": 4, "note": ${leaked}}\n`);
   const { stdout, stderr, code } = await run(["--check"]);
   expect(code).toBe(1);
   expect(stderr).toContain("broken.json: not valid JSON");
@@ -229,7 +229,7 @@ test("check on an invalid fixture with an unquoted identifier token prints a fix
 test("recording from a binary whose output holds an unquoted identifier token prints a fixed message and no parser text", async () => {
   const leaked = "leakedIdentifierToken";
   const fake = join(root, "fake-jackin");
-  await writeFile(fake, `#!/bin/sh\necho '{"schema": 3, "note": ${leaked}}'\n`);
+  await writeFile(fake, `#!/bin/sh\necho '{"schema": 4, "note": ${leaked}}'\n`);
   await chmod(fake, 0o755);
   const { stdout, stderr, code } = await run([], { JACKIN_BIN: fake });
   expect(code).toBe(1);
@@ -239,9 +239,9 @@ test("recording from a binary whose output holds an unquoted identifier token pr
 });
 
 test("a failed check on sanitised output leaves no fixture files behind", async () => {
-  const { stdout, stderr, code } = await recordAllowing({ ...documentWith(), schema: 4 });
+  const { stdout, stderr, code } = await recordAllowing({ ...documentWith(), schema: 5 });
   expect(code).toBe(1);
-  expect(stderr).toContain("schema is not 3");
+  expect(stderr).toContain("schema is not 4");
   expect(stdout).not.toContain("wrote ");
   expect(await readdir(fixtures)).toEqual([]);
 });
@@ -257,7 +257,9 @@ function spendRow(recommendation: string): Doc {
     rank: 1,
     account_id: "00000000-0000-4000-8000-000000000001",
     route: "running_client",
-    urgency: "urgent_now",
+    start: "by",
+    start_by: 1_797_000_000,
+    available_at: 1_796_900_000,
     kind: "quota_window",
     recommendation,
     steps: [{ kind: "quota_window", recommendation }],
@@ -410,7 +412,7 @@ test("F6: a label of ok cannot corrupt free text, and case or accent variants ar
     if (index > 0) Object.assign(account, failed(messages[index] ?? ""));
   });
   accounts[0] = { ...accounts[0], ...failed(messages[0] ?? "") };
-  const { code, snapshot } = await recordAllowing({ schema: 3, generated_at: GENERATED, accounts });
+  const { code, snapshot } = await recordAllowing({ schema: 4, generated_at: GENERATED, accounts });
   expect(code).toBe(0);
   expect(snapshot.accounts[0].account.label).toMatch(SHAPE.account);
   expect(snapshot.accounts[0].outcome.state).toBe("failed");
@@ -562,7 +564,7 @@ for (const label of ["ok", "claude", "failed", "kind"]) {
         recovery: "retry_or_wait",
       },
     };
-    const { code, snapshot } = await recordAllowing({ schema: 3, generated_at: GENERATED, accounts });
+    const { code, snapshot } = await recordAllowing({ schema: 4, generated_at: GENERATED, accounts });
     expect(code).toBe(0);
     expect(snapshot.accounts[0].account.label).toMatch(SHAPE.account);
     expect(snapshot.accounts[0].account.provider).toBe("claude");
@@ -576,7 +578,7 @@ for (const label of ["ok", "claude", "failed", "kind"]) {
 
 test("an account labelled with an example.com address gets a numbered placeholder", async () => {
   const { stderr, code, snapshot } = await recordAllowing({
-    schema: 3,
+    schema: 4,
     generated_at: GENERATED,
     accounts: accountsLabelled("work@example.com"),
   });
@@ -601,11 +603,10 @@ test("recording what was recorded changes nothing", async () => {
   expect(after).toEqual(before);
 });
 
-test("the evolved fixture marks the first spend row with a route and urgency this client lacks", async () => {
+test("the evolved fixture marks the first spend row with a route and start this client lacks", async () => {
   const row = {
     ...spendRow("text-1"),
     required_pct_per_hour: 1.5,
-    pace_ratio: 2.5,
     steps: [{ kind: "quota_window" }],
   };
   const { code, read } = await recordAllowing(documentWith({ spend_priority: [row] }));
@@ -614,17 +615,15 @@ test("the evolved fixture marks the first spend row with a route and urgency thi
   const evolved = await read("evolved.json");
   expect(snapshot.spend_priority[0]).toMatchObject({
     route: "running_client",
-    urgency: "urgent_now",
+    start: "by",
   });
   expect(snapshot.spend_priority[0].required_pct_per_hour).toBe(1.5);
-  expect(snapshot.spend_priority[0].pace_ratio).toBe(2.5);
   expect(evolved.spend_priority[0]).toMatchObject({
     route: "relay",
-    urgency: "paused",
+    start: "paused",
     kind: "teleport",
   });
   expect(evolved.spend_priority[0].required_pct_per_hour).toBe(1.5);
-  expect(evolved.spend_priority[0].pace_ratio).toBe(2.5);
 });
 
 test("every failure kind of the schema passes the check and an unlisted kind does not", async () => {
@@ -651,7 +650,7 @@ test("the schema keys come from wire-schema.json, serde renames applied", async 
   );
   expect(names(usage?.get("period_spend")?.record).sort()).toEqual(["thisMonth", "thisWeek", "today"]);
   expect(names(root?.get("spend_priority")?.list?.record)).toEqual(
-    expect.arrayContaining(["route", "urgency", "required_pct_per_hour", "pace_ratio"]),
+    expect.arrayContaining(["route", "start", "start_by", "available_at", "required_pct_per_hour"]),
   );
   expect(names(accounts?.get("outcome")?.record)).toEqual(
     expect.arrayContaining(["state", "kind", "reason", "retry_at"]),
@@ -662,7 +661,7 @@ test("the schema keys come from wire-schema.json, serde renames applied", async 
 });
 
 test("the keys the recorder keeps come from wire-schema.json alone", async () => {
-  const parsed = { schema: 3, generated_at: GENERATED, summary: { total: 1, nickname: "text-1" } };
+  const parsed = { schema: 4, generated_at: GENERATED, summary: { total: 1, nickname: "text-1" } };
   expect((await checkDoc(parsed)).code).toBe(1);
   await writeSchema(withSummaryField(await schemaDoc(), "nickname", { type: "string" }));
   expect(await run(["--check"])).toMatchObject({ code: 0, stderr: "" });
@@ -820,7 +819,7 @@ test("F-A: check accepts values inside the domain of their keys", async () => {
   expect(code).toBe(0);
 });
 
-const PACE = { required_pct_per_hour: 3.37, pace_ratio: 5.66 };
+const PACE = { required_pct_per_hour: 3.37 };
 
 function paced(fields: Doc): Doc {
   return documentWith({ spend_priority: [{ ...spendRow("text-1"), ...fields }] });
@@ -829,7 +828,7 @@ function paced(fields: Doc): Doc {
 test("F-3: every field keeps the digits jackin emits for it and no more", async () => {
   expect(await checkDoc(paced(PACE))).toMatchObject({ code: 0, stderr: "" });
   const bad: [string, Doc, string][] = [
-    ["a third decimal of a round2 field", paced({ ...PACE, pace_ratio: 5.661 }), "too many digits"],
+    ["a third decimal of a round2 field", paced({ ...PACE, required_pct_per_hour: 3.371 }), "too many digits"],
     ["a round2 field above its range", paced({ ...PACE, required_pct_per_hour: 1e7 }), "domain"],
     ["a five digit rank", paced({ rank: 12_345 }), "too many digits"],
     ["a long fraction", credits({ utilization: 0.1 + 0.2 }), "too many digits"],
@@ -843,8 +842,8 @@ test("F-3: every field keeps the digits jackin emits for it and no more", async 
 });
 
 test("F-3: recording rounds a round2 field to 2 decimals and a ratio to 12 digits", async () => {
-  const { snapshot } = await recordAllowing(paced({ required_pct_per_hour: 3.14159, pace_ratio: 5.6666 }));
-  expect(snapshot.spend_priority[0]).toMatchObject({ required_pct_per_hour: 3.14, pace_ratio: 5.67 });
+  const { snapshot } = await recordAllowing(paced({ required_pct_per_hour: 3.14159 }));
+  expect(snapshot.spend_priority[0]).toMatchObject({ required_pct_per_hour: 3.14 });
   const { reading } = await recordedCredits({ utilization: 1 / 3, remaining_percent: 100 / 3 });
   expect(reading).toMatchObject({ utilization: 0.333333333333, remaining_percent: 33.3333333333 });
 });
@@ -852,7 +851,7 @@ test("F-3: recording rounds a round2 field to 2 decimals and a ratio to 12 digit
 test("F-4: check rejects any duplicate key, with the line of the second one", async () => {
   const text = [
     "{",
-    '  "schema": 3,',
+    '  "schema": 4,',
     '  "generated_at": 1796871752,',
     '  "summary": {',
     '    "total": 1,',
@@ -871,7 +870,7 @@ test("F-4: check rejects any duplicate key, with the line of the second one", as
 test("F-4: a literal is checked against its own position, not against any role", async () => {
   const text = [
     "{",
-    '  "schema": 3,',
+    '  "schema": 4,',
     '  "generated_at": 1796871752,',
     '  "accounts": [',
     '    { "account": { "id": "00000000-0000-4000-8000-000000000001", "provider": "claude", "label": "default" },',
@@ -890,7 +889,7 @@ test("F-4: a literal is checked against its own position, not against any role",
 test("F-6: a number written in exponent notation is reported at its own line", async () => {
   const text = [
     "{",
-    '  "schema": 3,',
+    '  "schema": 4,',
     '  "generated_at": 1796871752,',
     '  "summary": {',
     '    "total": 1E999,',
@@ -938,7 +937,7 @@ test("F-6: --help names the extra fields, the evolved.json numbers, the caps and
 test("F-A: a number hidden behind a duplicate key is refused as a duplicate", async () => {
   await writeFile(
     join(fixtures, "dup.json"),
-    `{"schema": 3, "generated_at": 1796871752, "region": ${CARD_TEXT}, "region": 1}\n`,
+    `{"schema": 4, "generated_at": 1796871752, "region": ${CARD_TEXT}, "region": 1}\n`,
   );
   const { stderr, stdout, code } = await run(["--check"]);
   expect(code).toBe(1);
@@ -947,7 +946,7 @@ test("F-A: a number hidden behind a duplicate key is refused as a duplicate", as
 });
 
 test("F-A: a number beyond the range of a double is found in the raw text", async () => {
-  await writeFile(join(fixtures, "huge.json"), `{"schema": 3, "generated_at": 1e999}\n`);
+  await writeFile(join(fixtures, "huge.json"), `{"schema": 4, "generated_at": 1e999}\n`);
   const { stderr, code } = await run(["--check"]);
   expect(code).toBe(1);
   expect(stderr).toContain("huge.json:");
@@ -1102,7 +1101,7 @@ function profile(change: string): Doc {
       ? { usage: { resets: [{ kind: "full", expiresAt: 1_797_113_965, remaining: 1 }] } }
       : {};
   accounts[0] = { ...(accounts[0] as Doc), ...first };
-  return { schema: 3, generated_at: GENERATED, accounts, ...extra };
+  return { schema: 4, generated_at: GENERATED, accounts, ...extra };
 }
 
 test(
@@ -1163,7 +1162,7 @@ test("F-G: equal raw values share a placeholder, distinct ones differ, whatever 
   const accounts = accountsLabelled("default");
   const words = ["alpha stopped", "alpha stopped", "beta stopped"];
   accounts.forEach((account, index) => Object.assign(account, failed(words[index] ?? "")));
-  const { code, snapshot } = await recordAllowing({ schema: 3, generated_at: GENERATED, accounts });
+  const { code, snapshot } = await recordAllowing({ schema: 4, generated_at: GENERATED, accounts });
   expect(code).toBe(0);
   const [a, b, c] = [0, 1, 2].map((index) => messageOf(snapshot, index));
   for (const message of [a, b, c]) expect(message).toMatch(SHAPE.text);
@@ -1327,7 +1326,7 @@ test("F-5: a wire type narrower than its domain fails the load, one that fits ch
   const wide = structuredClone(doc);
   wide.definitions.Summary.properties.total = { type: "integer", format: "uint16" };
   await writeSchema(wide);
-  const parsed = { schema: 3, generated_at: GENERATED, summary: { total: 3 } };
+  const parsed = { schema: 4, generated_at: GENERATED, summary: { total: 3 } };
   expect(await checkDoc(parsed)).toMatchObject({ code: 0, stderr: "" });
   await writeSchema(narrow);
   const refused = await run(["--check"]);
@@ -1423,7 +1422,7 @@ test(
     expect(await readdir(fixtures)).toEqual([]);
     await writeFile(
       join(fixtures, "snapshot.json"),
-      `${JSON.stringify({ schema: 3, generated_at: GENERATED, accounts: [] })}\n`,
+      `${JSON.stringify({ schema: 4, generated_at: GENERATED, accounts: [] })}\n`,
     );
     const empty = await replay(input);
     expect(empty.code).toBe(1);
@@ -1524,7 +1523,7 @@ test("F1: a raw string that already has a placeholder shape is replaced, not kep
   }));
   accounts[1] = { ...accounts[1], account: { ...(accounts[1]?.account as Doc), label: "user7@example.com" } };
   const raw = {
-    schema: 3,
+    schema: 4,
     generated_at: GENERATED,
     accounts,
     spend_priority: [{ ...spendRow("text-9"), account: "account-43" }],
@@ -1573,7 +1572,7 @@ test("R2-4: HELP names the tool's own numeric fields, and the flag leaves a trac
 });
 
 test("R2-6: duplicate keys in raw jackin output are refused, and HELP states the rename caveat", async () => {
-  const raw = '{"schema": 3, "schema": 4, "generated_at": 1, "accounts": []}';
+  const raw = '{"schema": 4, "schema": 4, "generated_at": 1, "accounts": []}';
   const refused = await recordAllowing(raw, [ALLOW]);
   expect(refused.code).toBe(1);
   expect(refused.stderr).toContain("duplicate key at line 1");
@@ -1606,7 +1605,7 @@ test("R4-1: a numeric string over the cap or out of domain becomes \"0\", one in
 });
 
 test("R4-2: a raw numeric literal with an unbounded exponent is a violation", async () => {
-  const literal = '{"schema": 3, "generated_at": 1796871752, "summary": {"total": 0e-99999999999999}}\n';
+  const literal = '{"schema": 4, "generated_at": 1796871752, "summary": {"total": 0e-99999999999999}}\n';
   await writeFile(join(fixtures, "leaky.json"), literal);
   const refused = await run(["--check"]);
   expect(refused.code).toBe(1);
@@ -1906,7 +1905,7 @@ test("accounts.account.email is scrubbed while empty nickname labels and email_s
     },
   ];
   const { code, stderr, snapshot } = await recordAllowing({
-    schema: 3,
+    schema: 4,
     generated_at: GENERATED,
     accounts,
     spend_priority: [{ ...spendRow("text-1"), account: "no email" }],

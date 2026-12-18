@@ -8,7 +8,7 @@ import XCTest
 final class JackinAdapterTests: XCTestCase {
     private static let sampleOverviewJSON = """
     {
-      "schema": 3,
+      "schema": 4,
       "generated_at": 1797041087,
       "providers": [
         { "id": "claude", "name": "Claude", "status": "connected", "account_count": 3 },
@@ -38,6 +38,9 @@ final class JackinAdapterTests: XCTestCase {
           "deadline": "13 Dec (in 20h 55m)",
           "deadline_at": 1797116253,
           "run": "now",
+          "start": "now",
+          "start_by": 1797040000,
+          "available_at": 1797041087,
           "recommendation": "Claim reset today or lose it",
           "steps": [
             {
@@ -382,7 +385,7 @@ final class JackinAdapterTests: XCTestCase {
     func testMapsAmountHistoryRangesRolledOverStartsAtUnboundedCurrencyAndDistinctOtherFamilies() async throws {
         let json = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "providers": [
             { "id": "kimi", "name": "Kimi", "status": "connected", "account_count": 1 },
@@ -605,7 +608,7 @@ final class JackinAdapterTests: XCTestCase {
 
         let detailsJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "accounts": [
             {
               "account": { "id": "20000001-0000-4000-8000-000000000001", "provider": "kimi", "label": "default" },
@@ -631,7 +634,7 @@ final class JackinAdapterTests: XCTestCase {
 
         let openrouterDetailsJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "accounts": [
             {
@@ -827,7 +830,7 @@ final class JackinAdapterTests: XCTestCase {
 
         let emptyActivityJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "accounts": [
             {
@@ -845,7 +848,7 @@ final class JackinAdapterTests: XCTestCase {
     func testMapsExtraUsageCapOverviewBadgeAndOmitsWhenAbsentOrNegative() throws {
         let json = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "providers": [
             { "id": "grok", "name": "Grok", "status": "connected", "account_count": 3 }
@@ -934,7 +937,7 @@ final class JackinAdapterTests: XCTestCase {
     func testSameProviderAccountsSharingEightHexUUIDPrefixDoNotCollide() throws {
         let json = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "providers": [
             { "id": "claude", "name": "Claude", "status": "connected", "account_count": 2 },
@@ -1039,7 +1042,7 @@ final class JackinAdapterTests: XCTestCase {
             let detailsJSON = String(decoding: try JSONSerialization.data(withJSONObject: details), as: UTF8.self)
             let json = """
             {
-              "schema": 3,
+              "schema": 4,
               "generated_at": 1797041087,
               "accounts": [
                 {
@@ -1107,7 +1110,7 @@ final class JackinAdapterTests: XCTestCase {
     func testMapsNoticeAccountsWithOkOutcomePreservingPlanWhileKeepingZaiFailures() throws {
         let json = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "providers": [
             { "id": "grok", "name": "Grok", "status": "connected", "account_count": 1 },
@@ -1253,7 +1256,7 @@ final class JackinAdapterTests: XCTestCase {
 
         let detailsJSON = """
         {
-          "schema": 3,
+          "schema": 4,
           "generated_at": 1797041087,
           "accounts": [
             {
@@ -1276,5 +1279,90 @@ final class JackinAdapterTests: XCTestCase {
         let mappedDetails = try JackinMapper.mapDetails(detailsDoc, for: XCTUnwrap(UUID(uuidString: "40000001-0000-4000-8000-000000000001")))
         XCTAssertEqual(mappedDetails.notice, "Grok team accounts have no personal quota.")
         XCTAssertEqual(mappedDetails.lines, ["Updated 2026-12-12T10:01:40Z", "Plan · Team"])
+    }
+
+    private func mappedRow(_ fields: String) throws -> SpendFirstRow {
+        let json = """
+        {
+          "schema": 4,
+          "generated_at": 1797041087,
+          "providers": [],
+          "accounts": [],
+          "spend_priority": [
+            {
+              "rank": 1,
+              "parallel_count": 1,
+              "account_id": "10000002-0000-4000-8000-000000000002",
+              "kind": "quota_window",
+              "provider": "Claude",
+              "account": "claude@example.com",
+              "spendable": "Weekly 10% used",
+              "deadline": "17 Dec",
+              "deadline_at": 1797500000,
+              "run": "now",
+              "recommendation": "Burn weekly; needs ~24h",
+              \(fields)
+            }
+          ]
+        }
+        """
+        let overview = try JSONDecoder().decode(JackinWireOverview.self, from: Data(json.utf8))
+        return try XCTUnwrap(JackinMapper.mapOverview(overview).spendFirst.rows.first)
+    }
+
+    private func mappedStart(_ fields: String) throws -> SpendStart {
+        try mappedRow(fields).start
+    }
+
+    func testMapsTheSpareFlagAndDefaultsItToFalse() throws {
+        let times = #""start": "now", "start_by": 1797040000, "available_at": 1797041087"#
+        XCTAssertTrue(try mappedRow(#"\#(times), "spare": true"#).spare)
+        XCTAssertFalse(try mappedRow(times).spare)
+    }
+
+    func testMapsEachSpendStartCase() throws {
+        XCTAssertEqual(
+            try mappedStart(#""start": "now", "start_by": 1797040000, "available_at": 1797041087"#),
+            .now
+        )
+        XCTAssertEqual(
+            try mappedStart(#""start": "by", "start_by": 1797060000, "available_at": 1797041087"#),
+            .by(Date(timeIntervalSince1970: 1797060000))
+        )
+        XCTAssertEqual(
+            try mappedStart(#""start": "from", "start_by": 1797065000, "available_at": 1797070000"#),
+            .from(Date(timeIntervalSince1970: 1797070000))
+        )
+    }
+
+    func testAnUnknownSpendStartMapsToUnknownWithoutALabel() throws {
+        let start = try mappedStart(#""start": "later", "start_by": 1797060000, "available_at": 1797041087"#)
+        XCTAssertEqual(start, .unknown)
+        XCTAssertNil(start.label(now: Date(timeIntervalSince1970: 1797041087)))
+    }
+
+    func testSpendStartLabelsNameNowAndTheClockForByAndFrom() {
+        let now = Date(timeIntervalSince1970: 1797041087)
+        let later = now.addingTimeInterval(3600)
+        XCTAssertEqual(SpendStart.now.label(now: now), "now")
+        XCTAssertEqual(SpendStart.by(later).label(now: now), "by \(Formatters.compactClock(later, now: now))")
+        XCTAssertEqual(SpendStart.from(later).label(now: now), "from \(Formatters.compactClock(later, now: now))")
+    }
+
+    func testTheSpareFlagSurvivesConcealment() {
+        var row = SpendFirstFixture.rows[0]
+        row.spare = true
+        let concealed = SpendFirst([row]).concealing(AccountScrubber(concealment: .emails, labels: []))
+        XCTAssertEqual(concealed.rows.first?.spare, true)
+        XCTAssertEqual(concealed.imminent(within: .infinity, now: .distantPast).count, 0)
+    }
+
+    func testTheSpendStartDoesNotChangeTheRowIdAndSurvivesConcealment() throws {
+        let base = SpendFirstFixture.rows[0]
+        var moved = base
+        moved.start = .from(Date(timeIntervalSince1970: 1797070000))
+        XCTAssertEqual(base.id, moved.id)
+        XCTAssertEqual(SpendFirst([moved]).rows.first?.start, moved.start)
+        XCTAssertEqual(SpendFirst([moved]).concealing(AccountScrubber(concealment: .emails, labels: [])).rows.first?.start, moved.start)
     }
 }

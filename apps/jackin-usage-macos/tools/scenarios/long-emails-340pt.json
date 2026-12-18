@@ -4,7 +4,7 @@
   "delay_ms": 0,
   "version": "jackin 0.1.0 (50a6115a)",
   "overview": {
-    "schema": 3,
+    "schema": 4,
     "generated_at": 1797041087,
     "providers": [
       {
@@ -334,7 +334,6 @@
         "parallel_count": 1,
         "account_id": "10000001-0000-4000-8000-000000000001",
         "route": "running_client",
-        "urgency": "urgent_now",
         "kind": "quota_window",
         "provider": "Claude",
         "account": "claude.enterprise.platform.engineering.primary.workspace.alpha@example.invalid",
@@ -342,12 +341,15 @@
         "deadline": "17 Dec (in 5d)",
         "deadline_at": 1797500000,
         "run": "now",
+        "start": "now",
+        "start_by": 1797040000,
+        "available_at": 1797041087,
         "recommendation": "Prioritize enterprise quota window"
       }
     ]
   },
   "details": {
-    "schema": 3,
+    "schema": 4,
     "generated_at": 1797041087,
     "accounts": [
       {

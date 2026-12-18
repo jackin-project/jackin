@@ -32,4 +32,4 @@ pub use run::{RefreshScope, read_details, read_overview, refresh, refresh_schedu
 pub use tokio_util::sync::CancellationToken;
 pub use variable::CredentialVariable;
 
-pub const SUPPORTED_SCHEMA: u32 = 3;
+pub const SUPPORTED_SCHEMA: u32 = 4;

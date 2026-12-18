@@ -51,11 +51,11 @@ fn details_decode_for_exit_zero_and_one() {
 #[test]
 fn other_schema_versions_are_a_mismatch_for_every_exit_code() {
     let usage = String::from_utf8_lossy(USAGE);
-    for (found, code) in [(2, 0), (4, 1), (4, 4), (2, 2), (5, 7)] {
-        let document = usage.replacen("\"schema\": 3", &format!("\"schema\": {found}"), 1);
+    for (found, code) in [(2, 0), (3, 1), (3, 4), (2, 2), (5, 7)] {
+        let document = usage.replacen("\"schema\": 4", &format!("\"schema\": {found}"), 1);
         assert_eq!(
             classify(exited(code), document.as_bytes(), b"", decode_snapshot).err(),
-            Some(ClientError::SchemaMismatch { found, expected: 3 }),
+            Some(ClientError::SchemaMismatch { found, expected: 4 }),
             "exit {code}"
         );
     }

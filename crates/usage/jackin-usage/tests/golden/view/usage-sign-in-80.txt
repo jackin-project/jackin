@@ -12,25 +12,30 @@ Stale  all 13 readings, fetched 13h 57m to 1d 5h ago · jackin usage refresh
 Hook  the reading, updated 1d 7h ago
 
 Spend first (9)
+Ordered by latest safe start:
+deadline minus burn time, if a full weekly window takes 24h.
+Rows with the same # can run in parallel; higher numbers come next.
   1  MiniMax · no email · Weekly 34% used
-     in 8h 27m · Wed 07:04 · Use or lose; prioritize now
+     now · in 8h 27m · Wed 07:04
+     Burn weekly now at full pace; needs ~16h, 8h left
   2  Claude · work@example.com · Weekly 9% used
-     in 2d 15h · Fri 13:59 · Behind pace; shift work here
+     by Thu 16:09 · in 2d 15h · Fri 13:59 · Burn weekly; needs ~22h
   3  Google AI · personal@example.com #a0000013 · Weekly <1% used
-     in 3d 20h · Sat 19:05 · Untouched; route work here
+     by Fri 19:09 · in 3d 20h · Sat 19:05 · Burn weekly; needs ~24h
   4  OpenAI · work@example.com · Weekly 1% used
-     in 4d 6h · Sun 05:12 · Untouched; route work here
+     by Sat 05:26 · in 4d 6h · Sun 05:12 · Burn weekly; needs ~24h
   5  OpenAI · home@example.com · Weekly 2% used
-     in 4d 12h · Sun 11:35 · 1. Burn weekly first
-     └─ 1 ready full reset · in 7d 7h · 2 Dec · 2. Reset buffer; claim at cap
+     by Sat 12:03 · in 4d 12h · Sun 11:35 · 1. Burn weekly; needs ~24h
+     └─ 1 ready full reset · in 7d 7h · 2 Dec
+        2. Spare reset; claim only at cap, before 2 Dec
   6  Z.AI · no email · Weekly 0% used
-     in 5d 0h · Sun 22:49 · Untouched; route work here
+     by Sat 22:49 · in 5d 0h · Sun 22:49 · Burn weekly; needs ~24h
   7  Claude · work2@example.com · Weekly 2% used
-     in 5d 3h · Mon 02:00 · Untouched; route work here
+     by Sun 02:28 · in 5d 3h · Mon 02:00 · Burn weekly; needs ~24h
   8  OpenCode · work@example.com · Weekly 8% used
-     in 5d 8h · Mon 07:00 · On pace; keep steady
+     by Sun 08:55 · in 5d 8h · Mon 07:00 · Burn weekly; needs ~22h
   9  Kimi · no email · Weekly <1% used
-     in 5d 22h · Mon 21:33 · On pace; keep steady
+     by Sun 21:33 · in 5d 22h · Mon 21:33 · Burn weekly; needs ~24h
 
 Subscriptions (13)
 

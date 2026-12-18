@@ -9,9 +9,9 @@ use jackin_usage::export::SpendPriorityExport;
 use jackin_usage::view::render;
 use jackin_usage::view::{
     AccountQuota, Ctx, Currency, Fact, Line, Meter, Note, PositiveAmount, ProviderGroup, Report,
-    ResetCredit, ResetStatus, Role, SPEND_PRIORITY_MIN_WIDTH, Span, SpendKind, SpendRoute, Tone,
-    Unit, UrgencyTier, UsageView, Used, UsedFraction, ViewFilter, build_from_bundle, report,
-    spend_priority_lines, spend_priority_rows, text,
+    ResetCredit, ResetStatus, Role, Span, SpendKind, SpendRoute, StartState, Tone, Unit, UsageView,
+    Used, UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_lines,
+    spend_priority_rows, text,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use serde_json::json;
@@ -27,7 +27,7 @@ pub(super) fn at(seconds: i64) -> Timestamp {
     Timestamp(NOW.0 + seconds)
 }
 
-fn reset(kind: &str, expires_at: Timestamp, remaining: u64) -> Note {
+pub(super) fn reset(kind: &str, expires_at: Timestamp, remaining: u64) -> Note {
     Note::Resets(vec![ResetCredit {
         kind: kind.to_owned(),
         status: ResetStatus::Ready,
@@ -37,7 +37,7 @@ fn reset(kind: &str, expires_at: Timestamp, remaining: u64) -> Note {
     }])
 }
 
-fn balance_with_key(
+pub(super) fn balance_with_key(
     key: &str,
     label: &str,
     amount: f64,
@@ -54,7 +54,7 @@ fn balance_with_key(
     }
 }
 
-fn balance(label: &str, amount: f64, unit: Unit, expires_at: Option<Timestamp>) -> Note {
+pub(super) fn balance(label: &str, amount: f64, unit: Unit, expires_at: Option<Timestamp>) -> Note {
     balance_with_key(label, label, amount, unit, expires_at)
 }
 
@@ -92,7 +92,7 @@ pub(super) fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timesta
     }
 }
 
-fn account_name(row: &jackin_usage::view::SpendPriorityRow) -> &str {
+pub(super) fn account_name(row: &jackin_usage::view::SpendPriorityRow) -> &str {
     row.account
         .strip_prefix("no email · ")
         .unwrap_or(&row.account)
@@ -175,7 +175,7 @@ fn spend_priority_sequences_positive_expiring_balances_on_one_account() {
     assert_eq!(
         cells
             .iter()
-            .map(|cells| cells[3].as_str())
+            .map(|cells| cells[4].as_str())
             .collect::<Vec<_>>(),
         [
             "100 USD · Prepaid",
@@ -273,15 +273,15 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
         ],
     );
     assert_eq!(rows[0].route, SpendRoute::ApiKey);
-    assert_eq!(rows[0].urgency, UrgencyTier::OtherClient);
-    assert_eq!(rows[0].recommendation, "Use or lose; drain today (stale)");
+    assert_eq!(rows[0].recommendation, "Spend before Today 23:37 (stale)");
     assert_eq!(rows[1].route, SpendRoute::RunningClient);
-    assert_eq!(rows[1].urgency, UrgencyTier::UrgentNow);
     assert_eq!(rows[1].spendable, "Weekly 50% used");
-    assert_eq!(rows[1].recommendation, "1. Burn weekly before Wed 02:37");
+    assert_eq!(
+        rows[1].recommendation,
+        "1. Burn weekly until the claim; only ~4h of ~12h fits"
+    );
     assert_eq!(rows[1].recommendation_tone, Tone::Crit);
     assert_eq!(rows[2].route, SpendRoute::ApiKey);
-    assert_eq!(rows[2].urgency, UrgencyTier::OtherClient);
     assert_eq!(rows[3].spendable, "Ending soon 90% used");
 }
 
@@ -411,7 +411,8 @@ fn spend_priority_includes_exact_90_percent_amount_meter_and_deduplicates_connec
     let exact_rows = spend_priority_rows(&single);
     assert_eq!(exact_rows.len(), 1);
     assert_eq!(exact_rows[0].spendable, "Budget 90% used");
-    assert_eq!(exact_rows[0].run, "now");
+    assert_eq!(exact_rows[0].start, StartState::By);
+    assert_eq!(exact_rows[0].run, "next");
 }
 
 #[test]
@@ -630,13 +631,13 @@ fn spend_priority_blocks_hidden_and_paired_minimax_model_limits() {
 }
 
 #[test]
-fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts() {
-    let expiring = |label, seconds| balance(label, 10.0, USD, Some(at(seconds)));
+fn spend_priority_groups_from_the_leader_start_and_counts_distinct_accounts() {
+    let expiring = |label, start| balance(label, 10.0, USD, Some(at(start + DAY)));
     let view = view(vec![
         account(
             1,
             "first",
-            vec![expiring("First", HOUR), expiring("Same account", 3 * HOUR)],
+            vec![expiring("First", HOUR), expiring("Same account", 10 * DAY)],
             Vec::new(),
         ),
         account(
@@ -684,7 +685,7 @@ fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts()
         })
         .collect();
     let expected = [
-        ("first", 1, 1, "now"),
+        ("first", 1, 1, "next"),
         ("near leader", 2, 2, "parallel (2)"),
         ("near boundary", 2, 2, "parallel (2)"),
         ("after near", 3, 1, "next"),
@@ -702,7 +703,7 @@ fn spend_priority_groups_from_the_leader_deadline_and_counts_distinct_accounts()
 }
 
 #[test]
-fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
+fn spend_priority_draws_a_table_when_the_plan_fits_whole_and_uses_two_lines_below_it() {
     let label = "Development account with a long label and 日本語";
     let view = view(vec![account(
         1,
@@ -716,11 +717,12 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
         Vec::new(),
     )]);
 
-    assert_eq!(SPEND_PRIORITY_MIN_WIDTH, 100);
-    let ctx = Ctx::new(100);
+    let ctx = Ctx::new(140);
     let wide = spend_priority_lines(&view, &ctx);
     assert_eq!(wide[0].0, [Span::strong("Spend first (1)")]);
-    let table = &wide[1..];
+    assert!(wide[1].text().starts_with("Ordered by latest safe start"));
+    assert!(wide[2].text().starts_with("Rows with the same #"));
+    let table = &wide[3..];
     assert!(table.iter().all(|line| line.width() == table[0].width()));
     assert!(table[0].width() <= ctx.columns());
     let shown = render::plain(table);
@@ -735,23 +737,19 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
         "┴",
         "┘",
         "#",
+        "Start",
         "Provider",
         "Account",
         "Spendable",
         "In",
         "Date",
         "Plan",
-        "[API key]",
+        "[API key] Spend before Wed 22:37",
     ] {
         assert!(shown.contains(text), "{text} missing from {shown}");
     }
-    let wider = render::plain(&spend_priority_lines(&view, &Ctx::new(140)));
-    assert!(
-        wider.contains("[API key] Use or lose; drain today"),
-        "{wider}"
-    );
 
-    for width in [40, 80, 99] {
+    for width in [40, 80, 99, 100] {
         let ctx = Ctx::new(width);
         let narrow = spend_priority_lines(&view, &ctx);
         assert_eq!(narrow[0].0, [Span::strong("Spend first (1)")]);
@@ -760,22 +758,27 @@ fn spend_priority_draws_a_table_at_100_columns_and_uses_two_lines_below_it() {
             "{narrow:?}"
         );
         let shown = render::plain(&narrow);
-        assert!(!shown.contains('┌'), "{shown}");
-        assert!(narrow[1].text().contains("200 USD"), "{shown}");
+        assert!(!shown.contains('┌'), "{width}: {shown}");
+        let body = narrow
+            .iter()
+            .position(|line| line.text().contains("200 USD"))
+            .expect("row header");
         if width >= 80 {
-            assert_eq!(narrow.len(), 3, "{narrow:?}");
+            assert_eq!(narrow.len() - body, 2, "{narrow:?}");
             assert!(
-                narrow[2].text().starts_with("     in 1d 0h · Wed 22:37 · "),
+                narrow[body + 1]
+                    .text()
+                    .starts_with("     now · in 1d 0h · Wed 22:37 · "),
                 "{shown}"
             );
         } else {
-            assert!(narrow.len() >= 4, "{narrow:?}");
+            assert!(narrow.len() - body >= 3, "{narrow:?}");
             assert!(
-                shown.contains("[API key] Use or lose; drain today"),
+                shown.contains("[API key] Spend before Wed 22:37"),
                 "{shown}"
             );
         }
-        assert!(!shown.contains("parallel"), "{shown}");
+        assert!(!shown.contains("parallel ("), "{shown}");
     }
 }
 
@@ -858,7 +861,7 @@ fn spend_priority_excludes_short_windows_and_matches_resets_before_allowing_near
         account(
             5,
             "at cap",
-            vec![reset("weekly", at(6 * HOUR), 1)],
+            vec![reset("weekly", at(30 * HOUR), 1)],
             vec![general(1.0)],
         ),
         account(6, "at cap no reset", Vec::new(), vec![general(1.0)]),
@@ -886,16 +889,19 @@ fn spend_priority_excludes_short_windows_and_matches_resets_before_allowing_near
     assert_eq!(row("matching").spendable, "Weekly 92% used");
     assert_eq!(
         row("matching").recommendation,
-        "1. Burn weekly before Wed 01:37"
+        "1. Burn weekly to the cap (~2h)"
     );
     assert_eq!(row("unrelated").spendable, "1 ready session reset");
     assert_eq!(row("nearly full").spendable, "Weekly 99% used");
     assert_eq!(row("at cap").spendable, "Weekly 100% used");
-    assert_eq!(row("at cap").recommendation, "1. Wait for reset, then burn");
+    assert_eq!(
+        row("at cap").recommendation,
+        "1. Wait for reset, then burn weekly (~24h)"
+    );
     assert_eq!(row("at cap").steps[1].spendable, "1 ready weekly reset");
     assert_eq!(
         row("at cap").steps[1].recommendation,
-        "2. Redeem at cap before Wed 04:37, then burn"
+        "2. Claim at cap before Thu 04:37, then burn again (~24h)"
     );
     assert_eq!(row("separate weekly").spendable, "General weekly 20% used");
 }
@@ -908,106 +914,113 @@ fn spend_priority_plan_follows_the_neon_decision_matrix() {
             UsageProvider::Claude,
             Some((0.18, 2 * DAY)),
             vec![reset("weekly", at(2 * DAY), 1)],
-            "1. Burn weekly before Thu 22:37",
+            "1. Burn weekly to the cap (~20h)",
             Tone::Warn,
         ),
         (
             UsageProvider::Kimi,
             Some((0.18, 4 * DAY)),
             vec![booster(5 * DAY)],
-            "1. Burn weekly first",
+            "1. Burn weekly; needs ~20h",
             Tone::Plain,
         ),
         (
             UsageProvider::Kimi,
             Some((0.18, 4 * DAY)),
             vec![booster(3 * DAY)],
-            "1. Spend booster first",
+            "1. Spend before Fri 22:37",
             Tone::Warn,
         ),
         (
             UsageProvider::Kimi,
             Some((0.18, 4 * DAY)),
             vec![booster(DAY)],
-            "1. Spend booster first",
+            "1. Spend before Wed 22:37",
             Tone::Crit,
         ),
         (
             UsageProvider::Claude,
             Some((0.01, 2 * DAY)),
             vec![reset("weekly", at(5 * DAY), 2)],
-            "1. Burn weekly first",
+            "1. Burn weekly; needs ~24h",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             Some((0.35, DAY)),
             vec![reset("weekly", at(4 * DAY), 2)],
-            "1. Burn weekly first",
+            "1. Burn weekly; needs ~16h",
             Tone::Crit,
         ),
         (
             UsageProvider::Claude,
             Some((0.50, 2 * DAY)),
             vec![reset("weekly", at(5 * DAY), 2)],
-            "1. Burn weekly first",
-            Tone::Plain,
+            "1. Burn weekly; needs ~12h",
+            Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             Some((0.75, DAY)),
             Vec::new(),
-            "Use or lose; prioritize now",
+            "Burn weekly; needs ~6h",
             Tone::Crit,
         ),
         (
             UsageProvider::Claude,
             Some((0.90, DAY)),
             Vec::new(),
-            "Use or lose; prioritize now",
+            "Burn weekly; needs ~2h",
             Tone::Crit,
         ),
         (
             UsageProvider::Claude,
             Some((0.50, 36 * HOUR)),
             Vec::new(),
-            "Use or lose; prioritize now",
+            "Burn weekly; needs ~12h",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             Some((0.85, 36 * HOUR)),
             Vec::new(),
-            "Use or lose; prioritize now",
+            "Burn weekly; needs ~4h",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             Some((0.02, 4 * DAY)),
             Vec::new(),
-            "Untouched; route work here",
+            "Burn weekly; needs ~24h",
             Tone::Plain,
         ),
         (
             UsageProvider::Claude,
             Some((0.30, 2 * DAY)),
             Vec::new(),
-            "Behind pace; shift work here",
+            "Burn weekly; needs ~17h",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             Some((0.85, 2 * DAY)),
             Vec::new(),
-            "Low slack; save for bursts",
-            Tone::Dim,
+            "Burn weekly; needs ~4h",
+            Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             Some((0.55, 4 * DAY)),
             Vec::new(),
-            "On pace; keep steady",
+            "Burn weekly; needs ~11h",
             Tone::Plain,
+        ),
+        (
+            UsageProvider::Claude,
+            Some((0.15, 18 * HOUR + 58 * 60)),
+            Vec::new(),
+            "Burn weekly now at full pace; needs ~20h, 19h left",
+            Tone::Crit,
         ),
     ];
     for (provider, quota, notes, expected, tone) in cases {
@@ -1023,13 +1036,13 @@ fn spend_priority_standalone_balance_and_reset_recommendations_follow_matrix() {
         (
             UsageProvider::Claude,
             vec![api_credit(DAY)],
-            "Use or lose; drain today",
+            "Spend before Wed 22:37",
             Tone::Crit,
         ),
         (
             UsageProvider::Kimi,
             vec![booster(3 * DAY)],
-            "Expiring soon; burn now",
+            "Spend before Fri 22:37",
             Tone::Warn,
         ),
         (
@@ -1041,43 +1054,43 @@ fn spend_priority_standalone_balance_and_reset_recommendations_follow_matrix() {
         (
             UsageProvider::Claude,
             vec![api_credit(3 * DAY)],
-            "Expiring soon; route API",
+            "Spend before Fri 22:37",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             vec![api_credit(7 * DAY)],
-            "Spend before 1 Dec; route API",
+            "Spend before 1 Dec",
             Tone::Warn,
         ),
         (
             UsageProvider::GoogleCloudBilling,
             vec![balance("Free trial", 200.0, USD, Some(at(3 * DAY)))],
-            "Expiring soon; route browser",
+            "Spend before Fri 22:37",
             Tone::Warn,
         ),
         (
             UsageProvider::GoogleCloudBilling,
             vec![balance("Free trial", 200.0, USD, Some(at(7 * DAY)))],
-            "Spend before 1 Dec; route browser",
+            "Spend before 1 Dec",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(DAY), 1)],
-            "Claim reset today or lose it",
+            "Claim by Wed 22:37, then burn (~24h)",
             Tone::Crit,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(3 * DAY), 1)],
-            "Redeem before expiry",
+            "Claim by Fri 22:37, then burn (~24h)",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(14 * DAY), 1)],
-            "Reset buffer; claim at cap",
+            "Claim by 8 Dec 22:37, then burn (~24h)",
             Tone::Plain,
         ),
     ];
@@ -1114,13 +1127,13 @@ fn assert_plan(
 fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
     let accounts = [
         HOUR,
-        4 * HOUR,
-        7 * HOUR,
-        10 * HOUR,
-        13 * HOUR,
-        16 * HOUR,
-        19 * HOUR,
-        2 * DAY,
+        DAY + 4 * HOUR,
+        DAY + 7 * HOUR,
+        DAY + 10 * HOUR,
+        DAY + 13 * HOUR,
+        DAY + 16 * HOUR,
+        DAY + 19 * HOUR,
+        3 * DAY,
         7 * DAY,
         14 * DAY,
     ]
@@ -1146,30 +1159,35 @@ fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
     assert_eq!(rows[0][1], "  # ");
     assert_eq!(rows[1][1], "  1 ");
     assert_eq!(rows[10][1], " 10 ");
-    assert_eq!(rows[0][5], "     In ");
-    assert_eq!(rows[1][5], "  1h 0m ");
-    assert_eq!(rows[10][5], " 14d 0h ");
-    for date in ["Today 23:37", "Thu 22:37", "1 Dec", "8 Dec"] {
+    assert_eq!(rows[0][6], "     In ");
+    assert_eq!(rows[1][6], "  1h 0m ");
+    assert_eq!(rows[10][6], " 14d 0h ");
+    for date in ["Today 23:37", "Fri 22:37", "1 Dec", "8 Dec"] {
         assert!(shown.contains(date), "{shown}");
     }
     let narrow = spend_priority_lines(&view, &Ctx::new(99));
+    let first = narrow
+        .iter()
+        .position(|line| line.text().starts_with("   1  Claude"))
+        .expect("first row");
     assert!(
-        narrow[1]
+        narrow[first]
             .text()
             .starts_with("   1  Claude · no email · account 0 · 100 USD")
     );
     assert_eq!(
-        narrow[2]
+        narrow[first + 1]
             .0
             .iter()
             .filter(|span| matches!(span.tone, Tone::Crit | Tone::Dim))
             .map(|span| (span.text.trim(), span.tone))
             .collect::<Vec<_>>(),
         [
+            ("·", Tone::Dim),
             ("in 1h 0m", Tone::Crit),
             ("·", Tone::Dim),
             ("Today 23:37", Tone::Crit),
-            ("[API key] Use or lose; drain today", Tone::Crit)
+            ("[API key] Spend before Today 23:37", Tone::Crit)
         ],
     );
 }
@@ -1207,7 +1225,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     ));
     assert_eq!(account_name(&rows[0]), "early_bal");
     assert_eq!(rows[0].deadline_at, at(HOUR));
-    assert_eq!(rows[0].recommendation, "1. Spend booster first");
+    assert_eq!(rows[0].recommendation, "1. Spend before Today 23:37");
     assert_eq!(rows[0].recommendation_tone, Tone::Crit);
     assert_eq!(account_name(&rows[1]), "sooner_scoped");
     assert_eq!(rows[1].deadline_at, at(2 * HOUR));
@@ -1236,7 +1254,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     assert_eq!(reset_rows[0].deadline_at, at(HOUR));
     assert_eq!(
         reset_rows[0].recommendation,
-        "1. Burn weekly before Today 23:37"
+        "1. Burn weekly to the cap (~58m)"
     );
     assert_eq!(reset_rows[0].recommendation_tone, Tone::Crit);
 
@@ -1269,10 +1287,17 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
         vec![unrelated_reset_before_collision],
     ));
     assert_eq!(session_reset_rows.len(), 1);
-    assert_eq!(session_reset_rows[0].deadline_at, at(HOUR));
+    assert_eq!(session_reset_rows[0].deadline_at, at(2 * HOUR));
     assert_eq!(
         session_reset_rows[0].recommendation,
-        "1. Claim & burn before expiry"
+        "1. Spend before Wed 00:37"
+    );
+    assert!(
+        session_reset_rows[0].steps.iter().any(|step| step
+            .recommendation
+            .ends_with("Spare reset; claim only at cap, before Today 23:37")),
+        "{:#?}",
+        session_reset_rows[0].steps
     );
 
     let narrow40 = render::plain(&spend_priority_lines(
@@ -1285,7 +1310,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
         &Ctx::new(40),
     ));
     assert!(
-        narrow40.contains("[API key] Use or lose; drain today"),
+        narrow40.contains("[API key] Spend before Today 23:37"),
         "{narrow40}"
     );
 }
@@ -1293,7 +1318,6 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
 fn table_body(lines: &[Line]) -> Vec<Vec<String>> {
     lines
         .iter()
-        .skip(4)
         .filter_map(|line| {
             let row = line.text();
             let interior = row.strip_prefix('│')?.strip_suffix('│')?;
@@ -1301,9 +1325,10 @@ fn table_body(lines: &[Line]) -> Vec<Vec<String>> {
                 interior
                     .split('│')
                     .map(|cell| cell.trim().to_owned())
-                    .collect(),
+                    .collect::<Vec<_>>(),
             )
         })
+        .skip(1)
         .collect()
 }
 
@@ -1314,11 +1339,21 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
         account(
             1,
             "first",
-            vec![budget("Soon", HOUR), budget("Later", DAY)],
+            vec![budget("Soon", DAY + HOUR), budget("Later", 10 * DAY)],
             vec![],
         ),
-        account(2, "parallel", vec![budget("Parallel", 2 * HOUR)], vec![]),
-        account(3, "next stage", vec![budget("Next", 4 * HOUR)], vec![]),
+        account(
+            2,
+            "parallel",
+            vec![budget("Parallel", DAY + 2 * HOUR)],
+            vec![],
+        ),
+        account(
+            3,
+            "next stage",
+            vec![budget("Next", DAY + 4 * HOUR)],
+            vec![],
+        ),
     ]);
     let lines = spend_priority_lines(&view, &Ctx::new(160));
     let dividers: Vec<_> = lines
@@ -1327,11 +1362,11 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
         .filter(|(_, line)| line.text().starts_with('├') && line.text().ends_with('┤'))
         .map(|(index, _)| index)
         .collect();
-    assert_eq!(dividers, [3, 7]);
+    assert_eq!(dividers, [5, 9]);
     let rows = table_body(&lines);
     assert_eq!(
         rows.iter()
-            .map(|row| (row[0].as_str(), row[1].as_str(), row[2].as_str()))
+            .map(|row| (row[0].as_str(), row[2].as_str(), row[3].as_str()))
             .collect::<Vec<_>>(),
         [
             ("1", "Claude", "no email · first"),
@@ -1341,9 +1376,9 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
         ]
     );
     for (index, rank, name) in [
-        (4, "1", "no email · first"),
-        (6, "1", "no email · parallel"),
-        (8, "2", "no email · next stage"),
+        (6, "1", "no email · first"),
+        (8, "1", "no email · parallel"),
+        (10, "2", "no email · next stage"),
     ] {
         for (value, tone) in [
             (rank, Tone::Strong),
@@ -1353,18 +1388,19 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
             assert_span(&lines[index], value, tone);
         }
     }
-    assert!(lines[5].0.contains(&Span::dim("└─ ")));
+    assert!(lines[7].0.contains(&Span::dim("└─ ")));
 }
 
 #[test]
 fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
-    for (reset_at, quota_at, cutoff, quota_date, tone) in [
+    for (reset_at, quota_at, cutoff, quota_date, tone, burn) in [
         (
             at(54 * HOUR + 23 * 60),
             at(63 * HOUR + 23 * 60),
             "Fri 05:00",
             "Fri 14:00",
             Tone::Warn,
+            "1. Burn weekly to the cap (~10h)",
         ),
         (
             at(2 * HOUR),
@@ -1372,6 +1408,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
             "Wed 00:37",
             "Wed 12:37",
             Tone::Crit,
+            "1. Burn weekly until the claim; only ~2h of ~10h fits",
         ),
     ] {
         let mut view = view(vec![account(
@@ -1382,7 +1419,8 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
         )]);
         view.groups[0].name = "Provider with a very long display name";
         let rows = spend_priority_rows(&view);
-        let burn = format!("1. Burn weekly before {cutoff}");
+        let burn = burn.to_owned();
+        let claim = format!("2. Claim by {cutoff}, then burn again (~24h)");
         assert_eq!(rows[0].deadline_at, reset_at);
         assert!(rows[0].deadline.ends_with(cutoff), "{rows:?}");
         assert_eq!(rows[0].spendable, "Weekly 59% used");
@@ -1391,36 +1429,36 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
 
         let wide = spend_priority_lines(&view, &Ctx::new(180));
         let cells = table_body(&wide);
-        assert_eq!(cells[0][5], quota_date);
-        assert_eq!(cells[0][6], burn);
-        assert_eq!(cells[1][3], "└─ 1 ready weekly reset");
-        assert_eq!(cells[1][5], cutoff);
-        assert_eq!(cells[1][6], "2. Claim & burn before expiry");
-        for value in [&cells[1][4], &cells[1][5], &cells[1][6]] {
-            assert_span(&wide[5], value, tone);
+        assert_eq!(cells[0][6], quota_date);
+        assert_eq!(cells[0][7], burn);
+        assert_eq!(cells[1][4], "└─ 1 ready weekly reset");
+        assert_eq!(cells[1][6], cutoff);
+        assert_eq!(cells[1][7], claim);
+        for value in [&cells[1][5], &cells[1][6], &cells[1][7]] {
+            assert_span(&wide[7], value, tone);
         }
-        assert!(wide[4].0.contains(&Span::new("█████", Tone::Ok)));
-        assert!(wide[4].0.contains(&Span::dim("░░░")));
+        assert!(wide[6].0.contains(&Span::new("█████", Tone::Ok)));
+        assert!(wide[6].0.contains(&Span::dim("░░░")));
 
-        for columns in [100, 120] {
+        for columns in [150, 160] {
             let lines = spend_priority_lines(&view, &Ctx::new(columns));
             assert_width(&lines, columns);
             let cells = table_body(&lines);
-            assert_eq!(cells[0][3], "Weekly  █████░░░  59% used");
-            assert_eq!(cells[0][5], quota_date);
-            assert_eq!(cells[1][5], cutoff);
+            assert_eq!(cells[0][4], "Weekly  █████░░░  59% used");
+            assert_eq!(cells[0][6], quota_date);
+            assert_eq!(cells[1][6], cutoff);
         }
 
         let narrow = spend_priority_lines(&view, &Ctx::new(99));
-        assert!(narrow[1].text().ends_with("Weekly 59% used"));
-        assert!(narrow[2].text().contains(quota_date));
-        let subrow = narrow[3].text();
+        assert!(narrow[3].text().ends_with("Weekly 59% used"));
+        assert!(narrow[4].text().contains(quota_date));
+        let subrow = narrow[5].text();
         assert!(
             subrow.starts_with("     └─ 1 ready weekly reset · in "),
             "{subrow}"
         );
         assert!(
-            subrow.ends_with(&format!("· {cutoff} · 2. Claim & burn before expiry")),
+            subrow.ends_with(&format!("· {cutoff} · {claim}")),
             "{subrow}"
         );
         for columns in [40, 60] {
@@ -1435,10 +1473,10 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
             );
             let shown = render::plain(&lines);
             assert!(shown.contains(cutoff), "{shown}");
-            assert!(shown.contains("2. Claim & burn before expiry"), "{shown}");
+            let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains(&claim), "{shown}");
         }
 
-        let proximity = if tone == Tone::Warn { DAY } else { 2 * HOUR };
         view.groups[0].accounts.push(account(
             2,
             "due in the next stage",
@@ -1446,7 +1484,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
                 "Credit",
                 25.0,
                 USD,
-                Some(Timestamp(reset_at.0 + proximity + 1)),
+                Some(Timestamp(reset_at.0 + 10 * DAY)),
             )],
             vec![],
         ));
@@ -1477,7 +1515,7 @@ fn spend_priority_interleaves_later_collisions_with_balances() {
     let lines = spend_priority_lines(&view, &Ctx::new(160));
     let cells = table_body(&lines);
     assert_eq!(
-        cells.iter().map(|row| row[3].as_str()).collect::<Vec<_>>(),
+        cells.iter().map(|row| row[4].as_str()).collect::<Vec<_>>(),
         [
             "Weekly  █████░░░  59% used",
             "├─ 1 ready weekly reset",
@@ -1493,22 +1531,22 @@ fn spend_priority_sequences_quota_and_expiring_balances_by_deadline() {
         (
             at(2 * DAY),
             at(DAY),
-            "1. Burn weekly first",
-            "2. Spend 25 USD before Thu 22:37",
+            "1. Burn weekly; needs ~10h",
+            "2. Spend before Thu 22:37",
             Tone::Warn,
         ),
         (
             at(HOUR),
             at(2 * DAY),
-            "1. Spend booster first",
-            "2. Burn weekly next",
+            "1. Spend before Today 23:37",
+            "2. Burn weekly; needs ~10h",
             Tone::Crit,
         ),
         (
             at(2 * DAY),
             at(2 * DAY),
-            "1. Burn weekly first",
-            "2. Spend 25 USD before Thu 22:37",
+            "1. Burn weekly; needs ~10h",
+            "2. Spend before Thu 22:37",
             Tone::Warn,
         ),
     ] {
@@ -1532,12 +1570,12 @@ fn spend_priority_sequences_quota_and_expiring_balances_by_deadline() {
         let lines = spend_priority_lines(&view, &Ctx::new(160));
         let cells = table_body(&lines);
         assert_eq!(cells.len(), 2);
-        assert_eq!(cells[0][6], first);
-        assert_eq!(cells[1][6], second);
+        assert_eq!(cells[0][7], first);
+        assert_eq!(cells[1][7], second);
         let index = usize::from(quota_at <= balance_at);
-        assert!(cells[index][3].ends_with("25 USD · Booster"));
-        for value in [&cells[index][4], &cells[index][5], &cells[index][6]] {
-            assert_span(&lines[4 + index], value, tone);
+        assert!(cells[index][4].ends_with("25 USD · Booster"));
+        for value in [&cells[index][5], &cells[index][6], &cells[index][7]] {
+            assert_span(&lines[6 + index], value, tone);
         }
     }
 }
@@ -1554,12 +1592,18 @@ fn spend_priority_keeps_non_colliding_reset_buffers_as_dim_later_steps() {
     let lines = spend_priority_lines(&view, &Ctx::new(160));
     let cells = table_body(&lines);
     assert_eq!(cells.len(), 2);
-    assert_eq!(cells[0][6], "1. Burn weekly first");
-    assert_eq!(cells[1][3], "└─ 2 ready limit resets");
-    assert_eq!(cells[1][5], "19 Dec");
-    assert_eq!(cells[1][6], "2. Reset buffer; claim at cap");
-    for value in ["2 ready limit resets", "2. Reset buffer; claim at cap"] {
-        assert_span(&lines[5], value, Tone::Dim);
+    assert_eq!(cells[0][7], "1. Burn weekly; needs ~10h");
+    assert_eq!(cells[1][4], "└─ 2 ready limit resets");
+    assert_eq!(cells[1][6], "19 Dec");
+    assert_eq!(
+        cells[1][7],
+        "2. Spare reset; claim only at cap, before 19 Dec"
+    );
+    for value in [
+        "2 ready limit resets",
+        "2. Spare reset; claim only at cap, before 19 Dec",
+    ] {
+        assert_span(&lines[7], value, Tone::Dim);
     }
 }
 
@@ -1583,12 +1627,15 @@ fn spend_priority_merges_ready_reset_groups_with_balances_without_quota() {
     let rows = table_body(&lines);
     assert_eq!(
         rows.iter()
-            .map(|row| (row[3].as_str(), row[6].as_str()))
+            .map(|row| (row[4].as_str(), row[7].as_str()))
             .collect::<Vec<_>>(),
         [
-            ("1 ready limit reset", "1. Claim & burn before expiry"),
-            ("├─ 25 USD · Credit", "2. Spend 25 USD before Thu 22:37"),
-            ("└─ 3 ready weekly resets", "3. Redeem before expiry"),
+            ("1 ready limit reset", "1. Claim by 23:37, then burn (~24h)"),
+            ("├─ 25 USD · Credit", "2. Spend before Thu 22:37"),
+            (
+                "└─ 3 ready weekly resets",
+                "3. Claim by Thu 22:37, then burn (~3d 0h)"
+            ),
         ]
     );
 }
@@ -1636,16 +1683,21 @@ fn spend_priority_filters_every_pool_to_the_open_closed_fourteen_day_horizon() {
     assert_eq!(
         rows.iter().map(account_name).collect::<Vec<_>>(),
         [
-            "reset inside",
             "balance inside",
-            "quota inside",
             "balance outside",
+            "quota inside",
+            "reset inside",
         ]
     );
     assert!(
-        rows.iter().take(3).all(|row| {
-            row.deadline_at == at(14 * DAY) && !row.recommendation.starts_with("1. ")
-        })
+        rows.iter()
+            .all(|row| !row.recommendation.starts_with("1. "))
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.deadline_at == at(14 * DAY))
+            .count(),
+        3
     );
 }
 
@@ -1659,10 +1711,13 @@ fn spend_priority_collision_step_one_uses_earlier_of_quota_and_reset() {
     )]);
     let lines = spend_priority_lines(&view, &Ctx::new(160));
     let rows = table_body(&lines);
-    assert_eq!(rows[0][6], "1. Burn weekly before Wed 02:37");
-    assert_span(&lines[4], &rows[0][6], Tone::Crit);
-    assert_eq!(rows[1][6], "2. Claim & burn before expiry");
-    assert_span(&lines[5], &rows[1][6], Tone::Warn);
+    assert_eq!(
+        rows[0][7],
+        "1. Burn weekly now at full pace; needs ~10h, 4h left"
+    );
+    assert_span(&lines[6], &rows[0][7], Tone::Crit);
+    assert_eq!(rows[1][7], "2. Claim by Thu 02:37, then burn again (~24h)");
+    assert_span(&lines[7], &rows[1][7], Tone::Warn);
 }
 
 #[test]
@@ -1916,24 +1971,16 @@ fn spend_priority_classifies_routes_and_decouples_api_key_and_browser_balances()
     };
 
     assert_eq!(
-        find("zai_sub", SpendRoute::RunningClient).urgency,
-        UrgencyTier::ActiveSoon
-    );
-    assert_eq!(
         find("zai_sub", SpendRoute::RunningClient).recommendation,
         "Spend before Sun 22:37"
     );
     assert_eq!(
-        find("zai_key", SpendRoute::ApiKey).urgency,
-        UrgencyTier::OtherClient
-    );
-    assert_eq!(
         find("zai_key", SpendRoute::ApiKey).recommendation,
-        "Spend before Sun 22:37; route API"
+        "Spend before Sun 22:37"
     );
     assert_eq!(
         find("kimi_booster", SpendRoute::RunningClient).recommendation,
-        "Expiring soon; burn now"
+        "Spend before Thu 22:37"
     );
 
     let cg_run = find("chatgpt_mixed", SpendRoute::RunningClient);
@@ -1946,27 +1993,25 @@ fn spend_priority_classifies_routes_and_decouples_api_key_and_browser_balances()
     );
     let cg_api = find("chatgpt_mixed", SpendRoute::ApiKey);
     assert_eq!(cg_api.steps.len(), 2);
-    assert_eq!(cg_api.urgency, UrgencyTier::OtherClient);
 
     let cl_run = find("claude_mixed", SpendRoute::RunningClient);
     assert_eq!(cl_run.steps.len(), 1);
     assert_eq!(cl_run.spendable, "Weekly 10% used");
     let cl_api = find("claude_mixed", SpendRoute::ApiKey);
     assert_eq!(cl_api.steps.len(), 1);
-    assert_eq!(cl_api.recommendation, "Use or lose; drain today");
+    assert_eq!(cl_api.recommendation, "Spend before Wed 22:37");
 
     let ag_run = find("ag_mixed", SpendRoute::RunningClient);
     assert!(!ag_run.recommendation.starts_with("1. "));
     let ag_api = find("ag_mixed", SpendRoute::ApiKey);
-    assert_eq!(ag_api.recommendation, "Expiring soon; route API");
+    assert_eq!(ag_api.recommendation, "Spend before Fri 22:37");
 
     assert_eq!(
         find("or_bal", SpendRoute::ApiKey).recommendation,
-        "Spend before Mon 22:37; route API"
+        "Spend before Mon 22:37"
     );
     let gcp = find("gcp_trial", SpendRoute::Browser);
-    assert_eq!(gcp.urgency, UrgencyTier::OtherClient);
-    assert_eq!(gcp.recommendation, "Spend before Mon 22:37; route browser");
+    assert_eq!(gcp.recommendation, "Spend before Mon 22:37");
 }
 
 #[test]
@@ -2037,38 +2082,45 @@ fn spend_priority_includes_capped_quota_with_matching_ready_reset_across_both_br
     };
 
     let b2u = by_name("branch2_urgent");
-    assert_eq!(b2u.urgency, UrgencyTier::UrgentNow);
     assert_eq!(b2u.kind, SpendKind::ResetCredit);
     assert_eq!(b2u.deadline_at, at(24 * HOUR));
-    assert_eq!(b2u.recommendation, "1. Claim & burn before expiry");
+    assert_eq!(b2u.recommendation, "1. Claim, then burn weekly (~24h)");
     assert_eq!(b2u.recommendation_tone, Tone::Crit);
     assert_eq!(b2u.steps[1].spendable, "Weekly 100% used");
-    assert_eq!(b2u.steps[1].recommendation, "2. Burn weekly next");
+    assert_eq!(
+        b2u.steps[1].recommendation,
+        "2. Burn weekly again after rollover"
+    );
     assert_close(b2u.required_pct_per_hour, 100.0 / 24.0);
-    assert_close(b2u.pace_ratio, (100.0 / 24.0) / (100.0 / 168.0));
 
     let b2eq = by_name("branch2_equal");
-    assert_eq!(b2eq.urgency, UrgencyTier::ActiveSoon);
     assert_eq!(b2eq.kind, SpendKind::ResetCredit);
-    assert_eq!(b2eq.recommendation, "1. Claim & burn before expiry");
+    assert_eq!(b2eq.recommendation, "1. Claim, then burn weekly (~24h)");
     assert_eq!(b2eq.recommendation_tone, Tone::Warn);
-    assert_eq!(b2eq.steps[1].recommendation, "2. Burn weekly next");
+    assert_eq!(
+        b2eq.steps[1].recommendation,
+        "2. Burn weekly again after rollover"
+    );
     assert_close(b2eq.required_pct_per_hour, 100.0 / 96.0);
 
     let b1n = by_name("branch1_near");
-    assert_eq!(b1n.urgency, UrgencyTier::ActiveSoon);
     assert_eq!(b1n.kind, SpendKind::QuotaWindow);
-    assert_eq!(b1n.recommendation, "1. Wait for reset, then burn");
-    assert_eq!(b1n.recommendation_tone, Tone::Warn);
+    assert_eq!(
+        b1n.recommendation,
+        "1. Wait for reset, then burn weekly (~24h)"
+    );
+    assert_eq!(b1n.recommendation_tone, Tone::Plain);
     assert_eq!(
         b1n.steps[1].recommendation,
-        "2. Redeem at cap before Sun 22:37, then burn"
+        "2. Claim at cap before Sun 22:37, then burn again (~24h)"
     );
     assert_close(b1n.required_pct_per_hour, 100.0 / 72.0);
 
     let b1f = by_name("branch1_far");
-    assert_eq!(b1f.urgency, UrgencyTier::Low);
-    assert_eq!(b1f.recommendation, "1. Wait for reset, then burn");
+    assert_eq!(
+        b1f.recommendation,
+        "1. Wait for reset, then burn weekly (~24h)"
+    );
     assert_eq!(b1f.recommendation_tone, Tone::Plain);
     assert_close(b1f.required_pct_per_hour, 100.0 / 120.0);
 
@@ -2094,19 +2146,21 @@ fn spend_priority_includes_capped_quota_with_matching_ready_reset_across_both_br
     ];
     let ag_rows = spend_priority_rows(&provider_view(UsageProvider::Antigravity, vec![ag_capped]));
     assert_eq!(ag_rows.len(), 2);
-    assert_eq!(ag_rows[0].urgency, UrgencyTier::UrgentNow);
     assert_eq!(ag_rows[0].spendable, "1 ready 3p reset");
-    assert_eq!(ag_rows[0].recommendation, "1. Claim & burn before expiry");
+    assert_eq!(
+        ag_rows[0].recommendation,
+        "1. Claim, then burn claude weekly (~24h)"
+    );
     assert_eq!(ag_rows[0].steps[1].spendable, "Claude Weekly 100% used");
     assert_eq!(
         ag_rows[0].steps[1].recommendation,
-        "2. Burn claude weekly next"
+        "2. Burn claude weekly again after rollover"
     );
     assert_close(ag_rows[0].required_pct_per_hour, 100.0 / 12.0);
     assert_eq!(ag_rows[1].spendable, "Weekly 20% used");
 }
 
-fn scored_urgency_accounts() -> Vec<AccountQuota> {
+fn scored_accounts() -> Vec<AccountQuota> {
     let mut req_trigger = meter("Weekly", Role::Overall, 0.10, Some(at(70 * HOUR)));
     req_trigger.window_secs = Some(30 * 86_400);
     let urgent_req = account(1, "urgent_req", Vec::new(), vec![req_trigger]);
@@ -2227,67 +2281,62 @@ fn scored_urgency_accounts() -> Vec<AccountQuota> {
 }
 
 #[test]
-fn spend_priority_scores_pace_urgency_and_sorts_by_total_order_across_tiers() {
-    let rows = spend_priority_rows(&provider_view(
-        UsageProvider::Kimi,
-        scored_urgency_accounts(),
-    ));
+fn spend_priority_orders_by_latest_safe_start_across_scenarios() {
+    let rows = spend_priority_rows(&provider_view(UsageProvider::Kimi, scored_accounts()));
 
     let by_name = |name: &str| {
         rows.iter()
             .find(|r| account_name(r) == name)
             .expect("missing scored row")
     };
-    assert_eq!(by_name("urgent_colliding").urgency, UrgencyTier::UrgentNow);
-    assert_eq!(by_name("urgent_req").urgency, UrgencyTier::UrgentNow);
-    assert_eq!(by_name("urgent_pace").urgency, UrgencyTier::UrgentNow);
-    assert_eq!(by_name("urgent_36h").urgency, UrgencyTier::UrgentNow);
 
-    assert_eq!(by_name("active_colliding").urgency, UrgencyTier::ActiveSoon);
-    assert_eq!(by_name("active_reset").urgency, UrgencyTier::ActiveSoon);
-    assert_eq!(by_name("active_beyond_4d").urgency, UrgencyTier::ActiveSoon);
-    assert_eq!(by_name("active_bal").urgency, UrgencyTier::ActiveSoon);
     assert!(by_name("active_reset").required_pct_per_hour.is_none());
-    assert!(by_name("active_bal").pace_ratio.is_none());
 
-    assert_eq!(by_name("low_over_80").urgency, UrgencyTier::Low);
-    assert_eq!(by_name("low_same_day_as_active").urgency, UrgencyTier::Low);
-    assert_eq!(by_name("low_quota").urgency, UrgencyTier::Low);
-    assert_eq!(by_name("low_balance").urgency, UrgencyTier::Low);
-    assert_eq!(by_name("low_reset").urgency, UrgencyTier::Low);
-    assert_eq!(by_name("other_api").urgency, UrgencyTier::OtherClient);
-
-    let ordered: Vec<_> = rows.iter().map(account_name).collect();
+    let ordered: Vec<_> = rows
+        .iter()
+        .map(|row| (account_name(row), row.rank, row.parallel_count))
+        .collect();
     assert_eq!(
         ordered,
         [
-            "other_api",
-            "urgent_colliding",
-            "urgent_36h",
-            "low_over_80",
-            "urgent_req",
-            "active_reset",
-            "active_colliding",
-            "urgent_pace",
-            "active_beyond_4d",
-            "active_bal",
-            "low_same_day_as_active",
-            "low_reset",
-            "low_balance",
-            "low_quota",
+            ("other_api", 1, 2),
+            ("urgent_req", 1, 2),
+            ("urgent_colliding", 2, 1),
+            ("urgent_36h", 3, 1),
+            ("low_over_80", 4, 1),
+            ("urgent_pace", 5, 1),
+            ("active_reset", 6, 2),
+            ("active_beyond_4d", 6, 2),
+            ("active_colliding", 7, 1),
+            ("active_bal", 8, 1),
+            ("low_same_day_as_active", 9, 1),
+            ("low_balance", 10, 1),
+            ("low_quota", 11, 1),
+            ("low_reset", 12, 1),
         ]
     );
-    assert_eq!(by_name("other_api").run, "now");
+    assert_eq!(by_name("other_api").run, "parallel (2)");
     assert_eq!(by_name("urgent_colliding").run, "next");
-    assert_eq!(by_name("urgent_req").run, "parallel (2)");
-    assert_eq!(by_name("active_reset").run, "parallel (2)");
-    assert_eq!(by_name("active_bal").run, "parallel (2)");
-    assert_eq!(by_name("low_same_day_as_active").run, "parallel (2)");
-    assert_eq!(by_name("low_reset").run, "parallel (3)");
-    assert_eq!(by_name("low_balance").run, "parallel (3)");
-    assert_eq!(by_name("low_quota").run, "parallel (3)");
-    assert_ne!(by_name("urgent_36h").rank, by_name("low_over_80").rank);
-    assert_ne!(by_name("active_beyond_4d").rank, by_name("active_bal").rank);
+    for name in ["other_api", "urgent_req"] {
+        assert_eq!(by_name(name).start, StartState::Now, "{name}");
+        assert_eq!(by_name(name).available_at, NOW, "{name}");
+        assert!(by_name(name).start_by <= NOW, "{name}");
+    }
+    for (name, hours) in [
+        ("urgent_colliding", 15.2),
+        ("urgent_36h", 33.6),
+        ("urgent_pace", 68.24),
+        ("active_bal", 120.0),
+    ] {
+        let row = by_name(name);
+        assert_eq!(row.start, StartState::By, "{name}");
+        let expected = (hours * HOUR as f64).round() as i64;
+        assert!(
+            (row.start_by.0 - NOW.0 - expected).abs() <= 60,
+            "{name}: {} vs {expected}",
+            row.start_by.0 - NOW.0
+        );
+    }
 }
 
 #[test]
@@ -2324,7 +2373,7 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
 
     let rows = spend_priority_rows(&view);
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].run, "now");
+    assert_eq!(rows[0].run, "next");
     assert_eq!(rows[1].run, "next");
     assert_eq!(rows[0].rank, 1);
     assert_eq!(rows[1].rank, 2);
@@ -2332,32 +2381,29 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
     let exports: Vec<SpendPriorityExport> =
         rows.into_iter().map(SpendPriorityExport::from).collect();
     assert_eq!(exports[0].route, SpendRoute::RunningClient);
-    assert_eq!(exports[0].urgency, UrgencyTier::UrgentNow);
     assert_close(exports[0].required_pct_per_hour, 3.33);
-    assert_close(exports[0].pace_ratio, 5.6);
 
     assert_eq!(exports[1].route, SpendRoute::Browser);
-    assert_eq!(exports[1].urgency, UrgencyTier::OtherClient);
     assert!(exports[1].required_pct_per_hour.is_none());
-    assert!(exports[1].pace_ratio.is_none());
     let encoded = serde_json::to_value(&exports[1]).expect("json");
     assert!(encoded.get("required_pct_per_hour").is_none());
-    assert!(encoded.get("pace_ratio").is_none());
 
     let wide = render::plain(&spend_priority_lines(&view, &Ctx::new(140)));
-    assert!(wide.contains("Spend first (2)\n┌"), "{wide}");
-    assert!(!wide.contains("Other clients"), "{wide}");
     assert!(
-        wide.contains("[Browser] Expiring soon; route browser"),
+        wide.contains(
+            "takes 24h.\nRows with the same # can run in parallel; higher numbers come next.\n┌"
+        ),
         "{wide}"
     );
+    assert!(!wide.contains("Other clients"), "{wide}");
+    assert!(wide.contains("[Browser] Spend before Thu 22:37"), "{wide}");
 
     let narrow = render::plain(&spend_priority_lines(&view, &Ctx::new(80)));
-    assert!(narrow.contains("Spend first (2)\n  1  OpenAI"), "{narrow}");
+    assert!(narrow.contains("\n  1  OpenAI"), "{narrow}");
     assert!(!narrow.contains("Other clients"), "{narrow}");
     assert!(narrow.contains("  2  Google Cloud"), "{narrow}");
     assert!(
-        narrow.contains("[Browser] Expiring soon; route browser"),
+        narrow.contains("[Browser] Spend before Thu 22:37"),
         "{narrow}"
     );
 
@@ -2366,7 +2412,8 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
         ..view
     };
     let only_other_text = render::plain(&spend_priority_lines(&only_other, &Ctx::new(120)));
-    assert!(only_other_text.starts_with("Spend first (1)\n┌"));
+    assert!(only_other_text.starts_with("Spend first (1)\n"));
+    assert!(!only_other_text.contains("OpenAI"));
     assert!(!only_other_text.contains("Other clients"));
 }
 
@@ -2421,23 +2468,26 @@ fn spend_priority_allows_coterminous_and_reset_cleared_capped_quotas() {
     let b1 = by_name("coterminous_b1");
     assert_eq!(b1.kind, SpendKind::QuotaWindow);
     assert_eq!(b1.spendable, "Weekly 100% used");
-    assert_eq!(b1.urgency, UrgencyTier::ActiveSoon);
-    assert_eq!(b1.recommendation, "1. Wait for reset, then burn");
+    assert_eq!(
+        b1.recommendation,
+        "1. Wait for reset, then burn weekly (~24h)"
+    );
     assert_eq!(
         b1.steps[1].recommendation,
-        "2. Redeem at cap before Fri 22:37, then burn"
+        "2. Claim at cap before Fri 22:37, then burn again (~24h)"
     );
     assert_close(b1.required_pct_per_hour, 100.0 / 66.0);
-    assert_close(b1.pace_ratio, (100.0 / 66.0) / (100.0 / 168.0));
 
     let b2 = by_name("cleared_b2");
     assert_eq!(b2.kind, SpendKind::ResetCredit);
-    assert_eq!(b2.urgency, UrgencyTier::UrgentNow);
     assert_eq!(b2.deadline_at, at(12 * HOUR));
-    assert_eq!(b2.recommendation, "1. Claim & burn before expiry");
+    assert_eq!(b2.recommendation, "1. Claim, then burn weekly (~24h)");
     assert_eq!(b2.steps[1].spendable, "Weekly 100% used");
     assert_eq!(b2.steps[1].deadline_at, at(3 * DAY));
-    assert_eq!(b2.steps[1].recommendation, "2. Burn weekly next");
+    assert_eq!(
+        b2.steps[1].recommendation,
+        "2. Burn weekly again after rollover"
+    );
 
     let blocked = by_name("still_blocked");
     assert_eq!(blocked.kind, SpendKind::ResetCredit);
@@ -2475,7 +2525,7 @@ fn spend_priority_multi_pool_preserves_collision_burn_order_and_extra_resets() {
         "ag_capped_extra",
         vec![
             reset("gemini", at(4 * DAY), 1),
-            reset("gemini", at(10 * DAY), 1),
+            reset("gemini", at(11 * DAY), 1),
         ],
         Vec::new(),
     );
@@ -2501,21 +2551,19 @@ fn spend_priority_multi_pool_preserves_collision_burn_order_and_extra_resets() {
     };
 
     let active = by_name("ag_active_colliding");
-    assert_eq!(active.urgency, UrgencyTier::UrgentNow);
     assert_eq!(active.steps[0].kind, SpendKind::QuotaWindow);
     assert_eq!(active.steps[0].spendable, "Weekly 20% used");
     assert_eq!(
         active.steps[0].recommendation,
-        "1. Burn weekly before Thu 22:37"
+        "1. Burn weekly to the cap (~19h)"
     );
     assert_eq!(active.steps[1].kind, SpendKind::ResetCredit);
     assert_eq!(active.steps[1].spendable, "1 ready gemini reset");
     assert_eq!(
         active.steps[1].recommendation,
-        "2. Claim & burn before expiry"
+        "2. Claim by Thu 22:37, then burn again (~24h)"
     );
     assert_close(active.required_pct_per_hour, 80.0 / 48.0);
-    assert_close(active.pace_ratio, (80.0 / 48.0) / (100.0 / 168.0));
 
     let capped_claude = rows
         .iter()
@@ -2530,17 +2578,17 @@ fn spend_priority_multi_pool_preserves_collision_burn_order_and_extra_resets() {
     assert_eq!(capped.steps[0].spendable, "Weekly 100% used");
     assert_eq!(
         capped.steps[0].recommendation,
-        "1. Wait for reset, then burn"
+        "1. Wait for reset, then burn weekly (~24h)"
     );
     assert_eq!(capped.steps[1].spendable, "1 ready gemini reset");
     assert_eq!(
         capped.steps[1].recommendation,
-        "2. Redeem at cap before Sat 22:37, then burn"
+        "2. Claim at cap before Sat 22:37, then burn again (~24h)"
     );
     assert_eq!(capped.steps[2].spendable, "1 ready gemini reset");
     assert_eq!(
         capped.steps[2].recommendation,
-        "3. Reset buffer; claim at cap"
+        "3. Spare reset; claim only at cap, before 5 Dec"
     );
 }
 
@@ -2607,61 +2655,55 @@ fn spend_priority_multi_pool_assigns_scoped_before_wildcard_resets() {
     let case_a_rows = by_name_all("ag_both_capped_two_resets");
     assert_eq!(case_a_rows.len(), 2);
     for row in &case_a_rows {
-        assert_eq!(row.urgency, UrgencyTier::ActiveSoon);
         assert!(row.required_pct_per_hour.is_some());
-        assert!(row.pace_ratio.is_some());
         assert_eq!(row.steps.len(), 2);
         assert!(
             row.steps[0]
                 .recommendation
-                .ends_with("Wait for reset, then burn")
+                .contains("Wait for reset, then burn")
         );
-        assert!(row.steps[1].recommendation.contains("Redeem at cap before"));
+        assert!(row.steps[1].recommendation.contains("Claim at cap before"));
     }
 
     let case_b_rows = by_name_all("ag_active_two_pools");
     assert_eq!(case_b_rows.len(), 2);
-    assert_eq!(case_b_rows[0].urgency, UrgencyTier::UrgentNow);
     assert_eq!(case_b_rows[0].steps[0].spendable, "Weekly 20% used");
     assert_eq!(
         case_b_rows[0].steps[0].recommendation,
-        "1. Burn weekly before Thu 22:37"
+        "1. Burn weekly to the cap (~19h)"
     );
     assert_eq!(case_b_rows[0].steps[1].spendable, "1 ready gemini reset");
     assert_eq!(
         case_b_rows[0].steps[1].recommendation,
-        "2. Claim & burn before expiry"
+        "2. Claim by Thu 22:37, then burn again (~24h)"
     );
     assert_eq!(case_b_rows[1].steps[0].spendable, "Claude Weekly 20% used");
     assert_eq!(
         case_b_rows[1].steps[0].recommendation,
-        "1. Burn claude weekly before Fri 22:37"
+        "1. Burn claude weekly to the cap (~19h)"
     );
     assert_eq!(case_b_rows[1].steps[1].spendable, "1 ready full reset");
     assert_eq!(
         case_b_rows[1].steps[1].recommendation,
-        "2. Claim & burn before expiry"
+        "2. Claim by Fri 22:37, then burn again (~24h)"
     );
 
     let case_neg_rows = by_name_all("ag_shared_single_reset");
     assert_eq!(case_neg_rows.len(), 1);
     let case_neg = case_neg_rows[0];
-    assert_eq!(case_neg.urgency, UrgencyTier::ActiveSoon);
-    assert_ne!(case_neg.urgency, UrgencyTier::UrgentNow);
     assert!(case_neg.required_pct_per_hour.is_some());
-    assert!(case_neg.pace_ratio.is_some());
     assert_eq!(case_neg.steps.len(), 2);
     assert_eq!(case_neg.steps[0].kind, SpendKind::QuotaWindow);
     assert_eq!(case_neg.steps[0].spendable, "Claude Weekly 100% used");
     assert_eq!(
         case_neg.steps[0].recommendation,
-        "1. Wait for reset, then burn"
+        "1. Wait for reset, then burn claude weekly (~24h)"
     );
     assert_eq!(case_neg.steps[1].kind, SpendKind::ResetCredit);
     assert_eq!(case_neg.steps[1].spendable, "1 ready full reset");
     assert_eq!(
         case_neg.steps[1].recommendation,
-        "2. Redeem at cap before Fri 22:37, then burn"
+        "2. Claim at cap before Fri 22:37, then burn again (~24h)"
     );
 }
 
@@ -2729,12 +2771,9 @@ fn spend_priority_scores_all_independent_pools_on_multi_pool_account() {
         ]
     );
 
-    assert_eq!(rows[0].urgency, UrgencyTier::UrgentNow);
     assert_close(rows[0].required_pct_per_hour, 80.0 / 48.0);
-    assert_close(rows[0].pace_ratio, (80.0 / 48.0) / (100.0 / 168.0));
     assert_eq!(rows[0].spendable, "Claude Weekly 20% used");
 
-    assert_eq!(rows[2].urgency, UrgencyTier::Low);
     assert_eq!(rows[2].spendable, "Claude Weekly 85% used");
 
     assert_eq!(rows[4].spendable, "Weekly 100% used");
@@ -2779,20 +2818,18 @@ fn spend_priority_distributes_same_expiry_wildcard_reset_bucket_across_capped_po
     let wild_two = by_name_all("ag_wildcard_two");
     assert_eq!(wild_two.len(), 2);
     for row in &wild_two {
-        assert_eq!(row.urgency, UrgencyTier::ActiveSoon);
         assert!(row.required_pct_per_hour.is_some());
-        assert!(row.pace_ratio.is_some());
         assert_eq!(row.steps.len(), 2);
         assert!(
             row.steps[0]
                 .recommendation
-                .ends_with("Wait for reset, then burn")
+                .contains("Wait for reset, then burn")
         );
         assert_eq!(row.steps[1].spendable, "1 ready full reset");
         assert!(
             row.steps[1]
                 .recommendation
-                .ends_with("Redeem at cap before Fri 22:37, then burn")
+                .contains("Claim at cap before Fri 22:37, then burn again")
         );
     }
 
@@ -2848,20 +2885,21 @@ fn spend_priority_claims_blocker_clearing_reset_before_burning_uncapped_quota() 
     ));
     assert_eq!(chatgpt_rows.len(), 1);
     let cg = &chatgpt_rows[0];
-    assert_eq!(cg.urgency, UrgencyTier::UrgentNow);
     assert_eq!(cg.kind, SpendKind::ResetCredit);
     assert_eq!(cg.deadline_at, at(2 * DAY));
     assert_eq!(cg.spendable, "1 ready full reset");
-    assert_eq!(cg.recommendation, "1. Claim & burn before expiry");
+    assert_eq!(cg.recommendation, "1. Claim by Thu 22:37 to lift the cap");
     assert_eq!(cg.recommendation_tone, Tone::Warn);
-    assert_close(cg.required_pct_per_hour, 80.0 / 48.0);
-    assert_close(cg.pace_ratio, (80.0 / 48.0) / (100.0 / 168.0));
+    assert_close(cg.required_pct_per_hour, 80.0 / 96.0);
     assert_eq!(cg.steps.len(), 3);
     assert_eq!(cg.steps[1].kind, SpendKind::QuotaWindow);
     assert_eq!(cg.steps[1].spendable, "Weekly 20% used");
-    assert_eq!(cg.steps[1].recommendation, "2. Burn weekly next");
+    assert_eq!(cg.steps[1].recommendation, "2. Then burn weekly (~19h)");
     assert_eq!(cg.steps[2].spendable, "1 ready weekly reset");
-    assert_eq!(cg.steps[2].recommendation, "3. Reset buffer; claim at cap");
+    assert_eq!(
+        cg.steps[2].recommendation,
+        "3. Spare reset; claim only at cap, before 4 Dec"
+    );
 
     let mut ag_pool_cleared = account(
         2,
@@ -2908,14 +2946,16 @@ fn spend_priority_claims_blocker_clearing_reset_before_burning_uncapped_quota() 
         .iter()
         .find(|r| account_name(r) == "ag_pool_cleared" && r.spendable == "1 ready gemini reset")
         .expect("missing ag_pool_cleared reset row");
-    assert_eq!(ag_cleared.urgency, UrgencyTier::UrgentNow);
     assert_eq!(
         ag_cleared.steps[0].recommendation,
-        "1. Claim & burn before expiry"
+        "1. Claim by Thu 22:37 to lift the cap"
     );
     assert_eq!(ag_cleared.steps[1].spendable, "Weekly 20% used");
-    assert_eq!(ag_cleared.steps[1].recommendation, "2. Burn weekly next");
-    assert_close(ag_cleared.required_pct_per_hour, 80.0 / 48.0);
+    assert_eq!(
+        ag_cleared.steps[1].recommendation,
+        "2. Then burn weekly (~19h)"
+    );
+    assert_close(ag_cleared.required_pct_per_hour, 80.0 / 96.0);
     assert!(ag_rows.iter().any(|r| {
         account_name(r) == "ag_pool_cleared" && r.spendable == "Claude Weekly 30% used"
     }));
@@ -2976,20 +3016,18 @@ fn spend_priority_ignores_passive_buffer_resets_and_preserves_quota_pace() {
     };
 
     let buf = by_name("cg_passive_buffer");
-    assert_eq!(buf.urgency, UrgencyTier::Low);
-    assert_eq!(buf.steps[1].recommendation, "2. Reset buffer; claim at cap");
+    assert_eq!(
+        buf.steps[1].recommendation,
+        "2. Spare reset; claim only at cap, before Fri 15:37"
+    );
     assert_close(buf.required_pct_per_hour, 15.0 / 40.0);
-    assert_close(buf.pace_ratio, (15.0 / 40.0) / (100.0 / 168.0));
 
     let booster = by_name("cg_later_booster");
-    assert_eq!(booster.urgency, UrgencyTier::ActiveSoon);
     assert_eq!(booster.spendable, "Weekly 20% used");
     assert_close(booster.required_pct_per_hour, 80.0 / 120.0);
-    assert_close(booster.pace_ratio, (80.0 / 120.0) / (100.0 / 168.0));
 
     let capped = by_name("cg_capped_two_resets");
-    assert_eq!(capped.urgency, UrgencyTier::ActiveSoon);
-    assert_close(capped.required_pct_per_hour, 100.0 / 3.0);
+    assert_close(capped.required_pct_per_hour, 100.0 / 20.0);
 }
 
 #[test]
@@ -3034,19 +3072,19 @@ fn spend_priority_reserves_blocker_clearing_reset_over_unblocked_pool_buffer() {
     assert!(reserved_weekly.steps.iter().any(|s| {
         s.spendable == "1 ready full reset"
             && s.deadline_at == at(3 * DAY)
-            && s.recommendation.ends_with("Claim & burn before expiry")
+            && s.recommendation.ends_with("to lift the cap")
     }));
     assert!(reserved_weekly.steps.iter().any(|s| {
         s.spendable == "Weekly 20% used"
             && s.deadline_at == at(4 * DAY)
-            && s.recommendation.ends_with("Burn weekly next")
+            && s.recommendation.ends_with("Then burn weekly (~19h)")
     }));
     assert!(
         !rows
             .iter()
             .filter(|r| account_name(r) == "ag_reserved_clear")
             .flat_map(|r| &r.steps)
-            .any(|s| s.recommendation.contains("Reset buffer; claim at cap"))
+            .any(|s| s.recommendation.contains("Spare reset; claim only at cap"))
     );
 
     let unblocked_claude = rows
@@ -3058,14 +3096,14 @@ fn spend_priority_reserves_blocker_clearing_reset_over_unblocked_pool_buffer() {
     assert!(unblocked_claude.steps.iter().any(|s| {
         s.spendable == "1 ready full reset"
             && s.deadline_at == at(3 * DAY)
-            && s.recommendation.ends_with("Reset buffer; claim at cap")
+            && s.recommendation.contains("Spare reset; claim only at cap")
     }));
     assert!(
         !rows
             .iter()
             .filter(|r| account_name(r) == "ag_unblocked_buffer")
             .flat_map(|r| &r.steps)
-            .any(|s| s.recommendation.ends_with("Burn weekly next"))
+            .any(|s| s.recommendation.ends_with("Then burn weekly (~19h)"))
     );
 }
 
@@ -3098,7 +3136,7 @@ fn spend_priority_checks_capped_credit_burn_deadline_against_exhausted_blockers(
     assert_eq!(blocked_rows[0].spendable, "1 ready weekly reset");
     assert_eq!(
         blocked_rows[0].recommendation,
-        "Claim reset today or lose it"
+        "Claim by 23:37, then burn (~24h)"
     );
     assert!(blocked_rows[0].required_pct_per_hour.is_none());
 
@@ -3114,22 +3152,28 @@ fn spend_priority_checks_capped_credit_burn_deadline_against_exhausted_blockers(
     let admitted_rows = spend_priority_rows(&provider_view(UsageProvider::ChatGpt, vec![admitted]));
     assert_eq!(admitted_rows.len(), 1);
     let row = &admitted_rows[0];
-    assert_eq!(row.urgency, UrgencyTier::UrgentNow);
     assert_close(row.required_pct_per_hour, 20.0);
-    assert_close(row.pace_ratio, 20.0 / (100.0 / 168.0));
     assert_eq!(row.steps.len(), 3);
     assert_eq!(row.steps[0].kind, SpendKind::QuotaWindow);
     assert_eq!(row.steps[0].deadline_at, at(5 * HOUR));
     assert_eq!(
         row.steps[0].recommendation,
-        "1. Wait for reset, then claim & burn"
+        "1. Wait until Wed 03:37, then claim and burn"
     );
+    assert_eq!(row.deadline_at, at(5 * HOUR));
+    assert!(!row.spare);
     assert_eq!(row.steps[1].kind, SpendKind::ResetCredit);
     assert_eq!(row.steps[1].deadline_at, at(10 * HOUR));
-    assert_eq!(row.steps[1].recommendation, "2. Claim & burn before expiry");
+    assert_eq!(
+        row.steps[1].recommendation,
+        "2. Claim at Wed 03:37, then burn weekly (~24h)"
+    );
     assert_eq!(row.steps[2].kind, SpendKind::QuotaWindow);
     assert_eq!(row.steps[2].deadline_at, at(3 * DAY));
-    assert_eq!(row.steps[2].recommendation, "3. Burn weekly next");
+    assert_eq!(
+        row.steps[2].recommendation,
+        "3. Burn weekly again after rollover"
+    );
 }
 
 #[test]
@@ -3196,8 +3240,8 @@ fn priority_truncation_ignores_hex_suffix_on_non_duplicates_and_preserves_duplic
     let beta_a_short = jackin_usage::view::short_id(beta_a_id);
     let beta_b_short = jackin_usage::view::short_id(beta_b_id);
 
-    let table = render::plain(&spend_priority_lines(&built, &Ctx::new(120)));
-    assert!(table.contains('┌'), "expected 120-col table:\n{table}");
+    let table = render::plain(&spend_priority_lines(&built, &Ctx::new(140)));
+    assert!(table.contains('┌'), "expected 140-col table:\n{table}");
     assert!(
         !table.contains("#1234abcd"),
         "non-duplicate #1234abcd suffix must not be artificially preserved:\n{table}"
@@ -3212,7 +3256,7 @@ fn priority_truncation_ignores_hex_suffix_on_non_duplicates_and_preserves_duplic
         .collect();
     assert!(!beta_rows.is_empty(), "{table}");
     for row in beta_rows {
-        let account_cell = row.split('│').nth(3).unwrap_or("").trim();
+        let account_cell = row.split('│').nth(4).unwrap_or("").trim();
         assert!(
             account_cell.ends_with(&format!("#{beta_a_short}"))
                 || account_cell.ends_with(&format!("#{beta_b_short}")),
@@ -3335,17 +3379,21 @@ fn spend_priority_demotes_short_window_blocked_quotas_and_orders_by_unlock_time(
     assert_eq!(
         ordered,
         [
-            "actionable_later",
-            "cleared_by_session",
-            "partial_session",
-            "rolled_session",
-            "other_scope_blocker",
             "cooling_warn",
             "cooling_dim_early",
             "cooling_dim_late",
             "cooling_non_matching",
+            "actionable_later",
+            "cleared_by_session",
+            "partial_session",
             "waiting_for_reset",
+            "rolled_session",
+            "other_scope_blocker",
         ]
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.rank).collect::<Vec<_>>(),
+        [1, 2, 2, 3, 4, 5, 6, 6, 7, 8]
     );
 
     let by_name = |name: &str| {
@@ -3354,25 +3402,26 @@ fn spend_priority_demotes_short_window_blocked_quotas_and_orders_by_unlock_time(
             .expect("missing row")
     };
     let warn = by_name("cooling_warn");
-    assert!(
-        warn.recommendation
-            .starts_with("Session capped; unlocks in 3h 0m (")
-            && warn.recommendation.ends_with("), then burn weekly"),
-        "{}",
-        warn.recommendation
+    assert_eq!(
+        warn.recommendation,
+        "Session capped until Wed 01:37; then burn weekly (~7h)"
     );
     assert_eq!(warn.recommendation_tone, Tone::Warn);
-    assert_close(warn.required_pct_per_hour, 80.0 / 7.0);
+    assert_eq!(warn.start, StartState::From);
+    assert_eq!(warn.available_at, at(3 * HOUR));
+    assert_eq!(warn.start_by, at(3 * HOUR));
+    assert_close(warn.required_pct_per_hour, 100.0 / 24.0);
     assert_eq!(by_name("cooling_dim_early").recommendation_tone, Tone::Dim);
     assert!(
         by_name("cooling_non_matching")
             .recommendation
-            .contains("Session capped; unlocks in 2h 0m")
+            .contains("Session capped until Wed 00:37; then burn weekly (~19h)")
     );
     assert!(
-        !by_name("cleared_by_session")
+        by_name("cleared_by_session")
             .recommendation
-            .contains("Session capped")
+            .contains("Session capped until"),
+        "a session reset never moves the weekly start earlier"
     );
     assert_ne!(
         by_name("other_scope_blocker").rank,
@@ -3385,7 +3434,15 @@ fn spend_priority_demotes_short_window_blocked_quotas_and_orders_by_unlock_time(
 }
 
 #[test]
-fn spend_priority_ranks_by_deadline_before_urgency_and_groups_within_two_hours_beyond_one_day() {
+fn spend_priority_ranks_by_start_and_groups_within_two_hours_of_the_leader() {
+    let weekly_at = |name: &str, id: u128, resets_at: i64| {
+        account(
+            id,
+            name,
+            Vec::new(),
+            vec![meter("Weekly", Role::Overall, 0.30, Some(at(resets_at)))],
+        )
+    };
     let earlier_low = account(
         1,
         "earlier_low",
@@ -3398,29 +3455,15 @@ fn spend_priority_ranks_by_deadline_before_urgency_and_groups_within_two_hours_b
         Vec::new(),
         vec![meter("Weekly", Role::Overall, 0.10, Some(at(3 * DAY)))],
     );
-    let day2_a = account(
-        3,
-        "day2_a",
-        Vec::new(),
-        vec![meter("Weekly", Role::Overall, 0.30, Some(at(2 * DAY)))],
-    );
+    let day2_a = weekly_at("day2_a", 3, 2 * DAY);
     let day2_api = account(
         4,
         "day2_api",
         vec![balance("Prepaid", 50.0, USD, Some(at(2 * DAY + 2 * HOUR)))],
         Vec::new(),
     );
-    let day2_outside = account(
-        5,
-        "day2_outside",
-        Vec::new(),
-        vec![meter(
-            "Weekly",
-            Role::Overall,
-            0.30,
-            Some(at(2 * DAY + 2 * HOUR + 1)),
-        )],
-    );
+    let day2_inside = weekly_at("day2_inside", 7, 2 * DAY + 2 * HOUR);
+    let day2_outside = weekly_at("day2_outside", 5, 2 * DAY + 2 * HOUR + 1);
     let cooling_same_deadline = account(
         6,
         "cooling_same_deadline",
@@ -3440,29 +3483,31 @@ fn spend_priority_ranks_by_deadline_before_urgency_and_groups_within_two_hours_b
         day2_outside,
         cooling_same_deadline,
         day2_api,
+        day2_inside,
         day2_a,
         earlier_low,
     ]));
 
-    let ordered: Vec<_> = rows.iter().map(account_name).collect();
+    let ordered: Vec<_> = rows
+        .iter()
+        .map(|row| (account_name(row), row.rank, row.parallel_count))
+        .collect();
     assert_eq!(
         ordered,
         [
-            "earlier_low",
-            "day2_a",
-            "day2_api",
-            "day2_outside",
-            "later_urgent",
-            "cooling_same_deadline",
+            ("day2_api", 1, 1),
+            ("cooling_same_deadline", 2, 3),
+            ("day2_a", 2, 3),
+            ("day2_inside", 2, 3),
+            ("day2_outside", 3, 1),
+            ("earlier_low", 4, 1),
+            ("later_urgent", 5, 1),
         ]
     );
-    assert_eq!(rows[0].urgency, UrgencyTier::Low);
-    assert_eq!(rows[4].urgency, UrgencyTier::UrgentNow);
-    assert_eq!(rows[1].rank, rows[2].rank);
-    assert_eq!(rows[1].run, "parallel (2)");
-    assert_eq!(rows[2].run, "parallel (2)");
-    assert_ne!(rows[2].rank, rows[3].rank);
-    assert_ne!(rows[1].rank, rows[5].rank);
+    assert_eq!(rows[1].run, "parallel (3)");
+    assert_eq!(rows[0].run, "next");
+    assert_eq!(rows[1].start, StartState::From);
+    assert_eq!(rows[1].start_by.0 - NOW.0, 2 * DAY - 16 * HOUR - 48 * 60);
 }
 
 #[test]

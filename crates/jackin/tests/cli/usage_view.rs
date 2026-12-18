@@ -139,7 +139,7 @@ async fn snapshot_json_keeps_its_schema_and_matches_the_top_level_flag() -> Test
         assert_eq!(direct.stdout, top.stdout);
         assert!(!direct.stdout.contains('\u{1b}'));
         let report: Value = serde_json::from_str(&direct.stdout)?;
-        assert_eq!(report["schema"], 3);
+        assert_eq!(report["schema"], 4);
         assert_eq!(report["generated_at"], USAGE_VIEW_NOW);
         let accounts = report["accounts"].as_array().ok_or("accounts")?;
         assert_eq!(accounts.len(), 14);
@@ -220,7 +220,7 @@ async fn usage_json_reports_failures_past_reset_and_never_read_exit_4() -> TestR
         let overview = fleet.cli.run(&["usage", "--json"]).await?;
         overview.ok()?;
         let report: Value = serde_json::from_str(&overview.stdout)?;
-        assert_eq!(report["schema"], 3);
+        assert_eq!(report["schema"], 4);
         assert!(report["providers"].is_array());
         let accounts = report["accounts"].as_array().ok_or("accounts")?;
         assert!(accounts.iter().all(|row| row.get("failure").is_none()));
@@ -259,7 +259,7 @@ async fn usage_json_reports_failures_past_reset_and_never_read_exit_4() -> TestR
                 ran.stderr
             );
             let parsed: Value = serde_json::from_str(&ran.stdout)?;
-            assert_eq!(parsed["schema"], 3);
+            assert_eq!(parsed["schema"], 4);
             assert_eq!(parsed["accounts"][0]["freshness"], "never_read");
             assert_eq!(parsed["accounts"][0]["outcome"]["state"], "ok");
         }
@@ -392,13 +392,33 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "provider": "OpenAI API",
             "account": "no email · budget",
             "route": "api_key",
-            "urgency": "other_client",
-            "current_action": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37",
+            "start": "now",
+            "start_by": USAGE_VIEW_NOW,
+            "available_at": USAGE_VIEW_NOW,
+            "current_action": "Now: Spend before Today 23:37",
             "phases": [{
                 "kind": "spend_balance",
                 "starts_at": USAGE_VIEW_NOW,
                 "ends_at": USAGE_VIEW_NOW + HOUR,
-                "summary": "Route API key traffic to spend 200 USD · Prepaid before Today 23:37"
+                "summary": "Spend before Today 23:37"
+            }]
+        },
+        {
+            "rank": 1,
+            "account_id": budget,
+            "provider": "OpenAI API",
+            "account": "no email · budget",
+            "route": "running_client",
+            "start": "now",
+            "start_by": USAGE_VIEW_NOW,
+            "available_at": USAGE_VIEW_NOW,
+            "current_action": "Now: Claim by Wed 04:37, then burn (~2d 0h)",
+            "phases": [{
+                "kind": "redeem_reset",
+                "starts_at": USAGE_VIEW_NOW,
+                "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
+                "reset_credits": [{"number": 1, "count": 2}],
+                "summary": "Claim by Wed 04:37, then burn (~2d 0h)"
             }]
         },
         {
@@ -407,40 +427,17 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
             "provider": "OpenAI API",
             "account": "no email · work",
             "route": "running_client",
-            "urgency": "urgent_now",
-            "current_action": "Burn weekly now at ~3.3%/h until Wed 01:37",
+            "start": "by",
+            "start_by": USAGE_VIEW_NOW + 2_160,
+            "available_at": USAGE_VIEW_NOW,
+            "current_action": "Start by 23:13: Burn weekly; needs ~2h",
             "phases": [{
                 "kind": "burn",
                 "starts_at": USAGE_VIEW_NOW,
                 "ends_at": USAGE_VIEW_NOW + 3 * HOUR,
                 "target_pct_per_hour": 3.33,
-                "summary": "Burn weekly at ~3.3%/h until Wed 01:37"
+                "summary": "Burn weekly; needs ~2h"
             }]
-        },
-        {
-            "rank": 2,
-            "account_id": budget,
-            "provider": "OpenAI API",
-            "account": "no email · budget",
-            "route": "running_client",
-            "urgency": "urgent_now",
-            "current_action": "Redeem reset #1 before Wed 04:37",
-            "phases": [
-                {
-                    "kind": "redeem_reset",
-                    "starts_at": USAGE_VIEW_NOW,
-                    "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
-                    "reset_number": 1,
-                    "summary": "Redeem reset #1 before Wed 04:37"
-                },
-                {
-                    "kind": "redeem_reset",
-                    "starts_at": USAGE_VIEW_NOW,
-                    "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
-                    "reset_number": 1,
-                    "summary": "Redeem reset #1 before Wed 04:37"
-                }
-            ]
         }
     ])
 }
@@ -458,30 +455,32 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         let (budget, usage) = seed_spend_priority(&cli)?;
         let expected = json!([
             {
-                "rank": 1, "parallel_count": 2, "account_id": budget,
-                "route": "api_key", "urgency": "other_client",
+                "rank": 1, "parallel_count": 3, "account_id": budget,
+                "route": "api_key", "start": "now",
+                "start_by": USAGE_VIEW_NOW, "available_at": USAGE_VIEW_NOW,
                 "kind": "expiring_balance", "provider": "OpenAI API", "account": "no email · budget",
                 "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)",
-                "recommendation": "Use or lose; drain today"
+                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (3)",
+                "recommendation": "Spend before Today 23:37"
             },
             {
-                "rank": 1, "parallel_count": 2, "account_id": usage,
-                "route": "running_client", "urgency": "urgent_now",
-                "kind": "quota_window", "provider": "OpenAI API", "account": "no email · work",
-                "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
-                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)",
-                "recommendation": "Use or lose; prioritize now",
-                "required_pct_per_hour": 3.33,
-                "pace_ratio": 5.6
-            },
-            {
-                "rank": 2, "parallel_count": 1, "account_id": budget,
-                "route": "running_client", "urgency": "urgent_now",
+                "rank": 1, "parallel_count": 3, "account_id": budget,
+                "route": "running_client", "start": "now",
+                "start_by": USAGE_VIEW_NOW, "available_at": USAGE_VIEW_NOW,
                 "kind": "reset_credit", "provider": "OpenAI API", "account": "no email · budget",
                 "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "next",
-                "recommendation": "Claim reset today or lose it"
+                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "parallel (3)",
+                "recommendation": "Claim by Wed 04:37, then burn (~2d 0h)"
+            },
+            {
+                "rank": 1, "parallel_count": 3, "account_id": usage,
+                "route": "running_client", "start": "by",
+                "start_by": USAGE_VIEW_NOW + 2_160, "available_at": USAGE_VIEW_NOW,
+                "kind": "quota_window", "provider": "OpenAI API", "account": "no email · work",
+                "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
+                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (3)",
+                "recommendation": "Burn weekly; needs ~2h",
+                "required_pct_per_hour": 3.33
             }
         ]);
         let plain = cli.run(&["usage"]).await?;
@@ -507,12 +506,12 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             .await?;
         ran.ok()?;
         let parsed: Value = serde_json::from_str(&ran.stdout)?;
-        let mut single = expected[1].clone();
+        let mut single = expected[2].clone();
         single["rank"] = json!(1);
         single["parallel_count"] = json!(1);
-        single["run"] = json!("now");
+        single["run"] = json!("next");
         assert_eq!(parsed["spend_priority"], json!([single]));
-        let mut single_plan = expected_plan[1].clone();
+        let mut single_plan = expected_plan[2].clone();
         single_plan["rank"] = json!(1);
         assert_eq!(parsed["spend_plan"], json!([single_plan]));
 
@@ -694,10 +693,10 @@ async fn usage_plan_renders_schedule_filters_and_handles_missing_and_expired_sna
         assert!(!plain.stdout.contains('\u{1b}'));
         assert!(plain.stderr.is_empty());
         assert!(plain.stdout.contains("Spend when"));
-        assert!(plain.stdout.contains("Running clients (2)"));
-        assert!(plain.stdout.contains("Other clients (1)"));
+        assert!(!plain.stdout.contains("Running clients"));
+        assert!(!plain.stdout.contains("Other clients"));
         assert!(plain.stdout.contains("Now: "));
-        assert!(plain.stdout.contains("Wait until"));
+        assert!(plain.stdout.contains("Wait for reset, then burn weekly"));
         assert!(plain.stdout.contains("[API key]"));
 
         let plan_json = cli.run(&["usage", "plan", "--json"]).await?;
@@ -716,17 +715,18 @@ async fn usage_plan_renders_schedule_filters_and_handles_missing_and_expired_sna
             .find(|entry| entry["account_id"] == codex_id)
             .ok_or("missing codex plan")?;
         let phases = codex_entry["phases"].as_array().ok_or("codex phases")?;
-        assert_eq!(phases.len(), 4);
         assert_eq!(
             phases
                 .iter()
                 .map(|phase| phase["kind"].as_str().unwrap_or_default())
                 .collect::<Vec<_>>(),
-            ["wait", "burn", "redeem_reset", "burn"]
+            ["burn", "redeem_reset"]
         );
-        assert!(phases[3].get("ends_at").is_none());
-        assert!(phases[3].get("target_pct_per_hour").is_none());
-        assert!(phases[3].get("reset_number").is_none());
+        assert_eq!(codex_entry["start"], json!("from"));
+        assert_eq!(
+            codex_entry["available_at"],
+            json!(USAGE_VIEW_NOW + 24 * HOUR)
+        );
 
         let overview_json = cli.run(&["usage", "--json"]).await?.value()?;
         assert_eq!(overview_json["spend_plan"], parsed["spend_plan"]);
