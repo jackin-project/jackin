@@ -1625,3 +1625,29 @@ fn a_claim_that_waits_for_the_clearing_claim_leaves_the_initial_burn_to_its_own_
         .fold(0.0, f64::max);
     assert!((rate - 100.0 / 48.0).abs() < 0.01, "{rate} {plan:#?}");
 }
+
+#[test]
+fn claims_enter_the_pace_in_expiry_order_when_the_clearing_bucket_has_a_remainder() {
+    let view = s_view(vec![s_group(
+        UsageProvider::Claude,
+        vec![covered(
+            1,
+            vec![Note::Resets(vec![
+                s_credit("full", ResetStatus::Ready, 2, sat(72 * HOUR), 0),
+                s_credit("gemini", ResetStatus::Ready, 1, sat(130 * HOUR), 1),
+            ])],
+            monthly_overall(1.0, sat(20 * DAY)),
+            gemini_pool(0.0, sat(120 * HOUR), 7),
+        )],
+    )]);
+    let plan = &spend_plan(&view)[0];
+    let row = &spend_priority_rows(&view)[0];
+    let rate = plan
+        .phases
+        .iter()
+        .filter_map(|phase| phase.target_pct_per_hour)
+        .fold(0.0, f64::max);
+    assert!((rate - 100.0 / 72.0).abs() < 0.01, "{rate} {plan:#?}");
+    let table = row.required_pct_per_hour.unwrap_or_default();
+    assert!((table - rate).abs() < 0.01, "{table} {rate}");
+}

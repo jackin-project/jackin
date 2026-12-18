@@ -306,100 +306,129 @@ impl Sim<'_> {
     }
 }
 
-fn follow(case: &Scenario, start: i64, phases: &[SchedulePhase], strict: bool) -> Vec<String> {
-    let used_secs = (case.used * 86_400.0).round() as i64;
-    let mut sim = Sim {
-        case,
-        strict,
-        t: start,
-        left_secs: DAY - used_secs,
-        blocked: case.exhausted_overall,
-        rollover: case.rollover,
-        pending: VecDeque::new(),
-        claimed: BTreeMap::new(),
-        errors: Vec::new(),
-    };
-    let mut spent = Vec::new();
-    let mut listed: BTreeMap<usize, u64> = BTreeMap::new();
-    for phase in phases {
+struct Ledger {
+    listed: BTreeMap<usize, u64>,
+    spent: Vec<i64>,
+}
+
+impl Sim<'_> {
+    fn new(case: &Scenario, start: i64, strict: bool) -> Sim<'_> {
+        let used_secs = (case.used * 86_400.0).round() as i64;
+        Sim {
+            case,
+            strict,
+            t: start,
+            left_secs: DAY - used_secs,
+            blocked: case.exhausted_overall,
+            rollover: case.rollover,
+            pending: VecDeque::new(),
+            claimed: BTreeMap::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    fn phase(&mut self, phase: &SchedulePhase, ledger: &mut Ledger) {
         let starts = phase.starts_at.0 - SCHEDULE_NOW.0;
         match phase.kind {
             ScheduleActionKind::Burn => {
-                sim.drain();
-                sim.wait(starts);
-                sim.burn();
+                self.drain();
+                self.wait(starts);
+                self.burn();
             }
-            ScheduleActionKind::RedeemReset => {
-                for credit in &phase.reset_credits {
-                    *listed.entry(credit.number).or_default() += credit.count;
-                }
-                let spare = phase.summary.starts_with("Spare reset")
-                    || phase
-                        .reset_credits
-                        .iter()
-                        .all(|credit| sim.is_session(credit.number));
-                if spare {
-                    continue;
-                }
-                sim.drain();
-                sim.wait(starts);
-                for credit in &phase.reset_credits {
-                    let Some(expires) = sim.expiry_of(credit.number) else {
-                        sim.errors
-                            .push(format!("phase names unknown reset {}", credit.number));
-                        continue;
-                    };
-                    for _ in 0..credit.count {
-                        sim.pending.push_back((credit.number, expires));
-                    }
-                }
-                if sim.strict && !sim.blocked && sim.left_secs > 0 {
-                    sim.errors
-                        .push("a claim is made before the window is spent".to_owned());
-                }
-                sim.claim_next();
-            }
-            ScheduleActionKind::SpendBalance => {
-                sim.drain();
-                sim.wait(starts);
-                sim.t += DAY;
-                let ends = phase.ends_at.map(|at| at.0 - SCHEDULE_NOW.0);
-                match ends.filter(|ends| case.balances.contains(ends)) {
-                    Some(expires) => {
-                        spent.push(expires);
-                        if sim.t > expires + TOLERANCE {
-                            sim.errors
-                                .push(format!("balance due {expires} is spent by {}", sim.t));
-                        }
-                    }
-                    None => sim
-                        .errors
-                        .push(format!("balance phase ends_at {ends:?} matches no balance")),
-                }
+            ScheduleActionKind::RedeemReset => self.redeem(phase, starts, ledger),
+            ScheduleActionKind::SpendBalance => self.spend(phase, starts, ledger),
+        }
+    }
+
+    fn redeem(&mut self, phase: &SchedulePhase, starts: i64, ledger: &mut Ledger) {
+        for credit in &phase.reset_credits {
+            *ledger.listed.entry(credit.number).or_default() += credit.count;
+        }
+        let spare = phase.summary.starts_with("Spare reset")
+            || phase
+                .reset_credits
+                .iter()
+                .all(|credit| self.is_session(credit.number));
+        if spare {
+            return;
+        }
+        self.drain();
+        self.wait(starts);
+        for credit in &phase.reset_credits {
+            let Some(expires) = self.expiry_of(credit.number) else {
+                self.errors
+                    .push(format!("phase names unknown reset {}", credit.number));
+                continue;
+            };
+            for _ in 0..credit.count {
+                self.pending.push_back((credit.number, expires));
             }
         }
+        if self.strict && !self.blocked && self.left_secs > 0 {
+            self.errors
+                .push("a claim is made before the window is spent".to_owned());
+        }
+        self.claim_next();
+    }
+
+    fn spend(&mut self, phase: &SchedulePhase, starts: i64, ledger: &mut Ledger) {
+        self.drain();
+        self.wait(starts);
+        self.t += DAY;
+        let ends = phase.ends_at.map(|at| at.0 - SCHEDULE_NOW.0);
+        let Some(expires) = ends.filter(|ends| self.case.balances.contains(ends)) else {
+            self.errors
+                .push(format!("balance phase ends_at {ends:?} matches no balance"));
+            return;
+        };
+        ledger.spent.push(expires);
+        if self.t > expires + TOLERANCE {
+            self.errors
+                .push(format!("balance due {expires} is spent by {}", self.t));
+        }
+    }
+
+    fn check_coverage(&mut self, ledger: &Ledger) {
+        for credit in self
+            .case
+            .credits
+            .iter()
+            .filter(|credit| credit.expires <= HORIZON)
+        {
+            let number = credit.index + 1;
+            let seen = ledger.listed.get(&number).copied().unwrap_or(0);
+            if seen != credit.remaining {
+                self.errors.push(format!(
+                    "reset {number} expires {} with {} credits and the plan lists {seen}",
+                    credit.expires, credit.remaining
+                ));
+            }
+        }
+        for expires in self
+            .case
+            .balances
+            .iter()
+            .filter(|expires| **expires <= HORIZON)
+        {
+            if !ledger.spent.contains(expires) {
+                self.errors
+                    .push(format!("balance due {expires} has no phase"));
+            }
+        }
+    }
+}
+
+fn follow(case: &Scenario, start: i64, phases: &[SchedulePhase], strict: bool) -> Vec<String> {
+    let mut sim = Sim::new(case, start, strict);
+    let mut ledger = Ledger {
+        listed: BTreeMap::new(),
+        spent: Vec::new(),
+    };
+    for phase in phases {
+        sim.phase(phase, &mut ledger);
     }
     sim.drain();
-    for credit in case
-        .credits
-        .iter()
-        .filter(|credit| credit.expires <= HORIZON)
-    {
-        let number = credit.index + 1;
-        let seen = listed.get(&number).copied().unwrap_or(0);
-        if seen != credit.remaining {
-            sim.errors.push(format!(
-                "reset {number} expires {} with {} credits and the plan lists {seen}",
-                credit.expires, credit.remaining
-            ));
-        }
-    }
-    for expires in case.balances.iter().filter(|expires| **expires <= HORIZON) {
-        if !spent.contains(expires) {
-            sim.errors
-                .push(format!("balance due {expires} has no phase"));
-        }
-    }
+    sim.check_coverage(&ledger);
     sim.errors
 }
 

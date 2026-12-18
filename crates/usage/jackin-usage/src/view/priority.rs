@@ -411,8 +411,9 @@ impl Quota<'_> {
     fn claims<'r>(
         &self,
         budget: &mut Budget,
-        resets: Vec<ReadyReset<'r>>,
+        mut resets: Vec<ReadyReset<'r>>,
     ) -> (Vec<Claim<'r>>, Vec<ReadyReset<'r>>) {
+        resets.sort_by_key(|reset| reset.expires_at);
         let full = self.full();
         let mut claims = Vec::new();
         let mut spare = Vec::new();
