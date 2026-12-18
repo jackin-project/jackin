@@ -44,7 +44,7 @@ Run these tasks from the repository root:
 
 ## Install, open, check, and uninstall with the CLI
 
-On macOS, `jackin usage app` manages `Jackin Usage.app`. `install` writes to `~/Applications` unless you pass `--dir <DIR>`. `open`, bare `jackin usage app`, `status`, and `uninstall` look for the app in `~/Applications` and then in `/Applications`, where a Homebrew cask installs it. When both folders hold a copy, `~/Applications` wins, because `install` writes there. `uninstall` accepts `--dir <DIR>` to pick a folder. On non-macOS hosts, every `jackin usage app` subcommand exits with status 1 and prints `Jackin Usage is a macOS app`.
+On macOS, `jackin usage app` manages `Jackin Usage.app`. `install` and `uninstall` use `~/Applications` unless you pass `--dir <DIR>`. `open`, bare `jackin usage app`, and `status` look for the app in `~/Applications` and then in `/Applications`, where a Homebrew cask installs it. When both folders hold an entry named `Jackin Usage.app`, the one in `~/Applications` wins, because `install` writes there. That holds even when the `~/Applications` entry is not Jackin Usage: `open` and `status` report it as not Jackin Usage and do not fall back to `/Applications`. An `/Applications` folder that jackin cannot read counts as having no copy. On non-macOS hosts, every `jackin usage app` subcommand exits with status 1 and prints `Jackin Usage is a macOS app`.
 
 ### Install from a bundle or zip archive
 
@@ -86,7 +86,7 @@ Remove the installed bundle:
 jackin usage app uninstall
 ```
 
-`uninstall` removes the copy it finds in `~/Applications` or `/Applications`. If both folders hold a copy, it exits with a usage error and removes nothing; run it again with `--dir ~/Applications` or `--dir /Applications` to choose. It checks `CFBundleIdentifier` before deleting so an unrelated bundle is left in place. Pass `--dir <DIR>` to `install` or `uninstall` to target a folder outside those two. A copy that Homebrew installed is better removed with `brew uninstall --cask`, so that Homebrew's record stays correct.
+`uninstall` removes only the copy in `~/Applications`, the one `install` created, and it never writes to `/Applications`. If nothing is in `~/Applications` but `/Applications` holds a copy, `uninstall` exits with an error and removes nothing: that copy belongs to Homebrew, so remove it with `brew uninstall --cask jackin-preview`. If both folders hold a copy, `uninstall` removes the `~/Applications` one and leaves `/Applications` alone. `uninstall` checks `CFBundleIdentifier` before deleting so an unrelated bundle is left in place. Pass `--dir <DIR>` to `install` or `uninstall` to target another folder.
 
 ## App version format
 

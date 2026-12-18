@@ -64,32 +64,27 @@ impl Search {
 
 enum Located {
     Absent(Search),
-    Present(PathBuf),
-    Both(Search),
+    User(Search),
+    System(Search),
 }
 
 impl Located {
-    fn dir(&self) -> &Path {
-        match self {
-            Located::Absent(search) | Located::Both(search) => &search.user,
-            Located::Present(dir) => dir,
-        }
-    }
-
     fn bundle(&self) -> PathBuf {
-        self.dir().join(BUNDLE_NAME)
+        match self {
+            Located::Absent(search) | Located::User(search) => search.user.join(BUNDLE_NAME),
+            Located::System(search) => search.system.join(BUNDLE_NAME),
+        }
     }
 }
 
 fn locate_in(search: Search) -> Result<Located, CommandError> {
-    let in_user = entry_exists(&search.user.join(BUNDLE_NAME))?;
-    let in_system = search.system != search.user && entry_exists(&search.system.join(BUNDLE_NAME))?;
-    Ok(match (in_user, in_system) {
-        (true, true) => Located::Both(search),
-        (true, false) => Located::Present(search.user),
-        (false, true) => Located::Present(search.system),
-        (false, false) => Located::Absent(search),
-    })
+    if entry_exists(&search.user.join(BUNDLE_NAME))? {
+        return Ok(Located::User(search));
+    }
+    if entry_exists(&search.system.join(BUNDLE_NAME)).unwrap_or(false) {
+        return Ok(Located::System(search));
+    }
+    Ok(Located::Absent(search))
 }
 
 async fn locate(app: &App) -> Result<Located, CommandError> {

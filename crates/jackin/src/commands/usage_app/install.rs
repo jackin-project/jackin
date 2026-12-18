@@ -637,29 +637,9 @@ fn remove_installed(dir: &Path, target: &Path) -> Result<bool, CommandError> {
 
 pub(super) async fn uninstall(app: &mut App, dir: Option<PathBuf>) -> Result<(), CommandError> {
     check_cancelled(&app.cancel, "cancelled before uninstalling Jackin Usage")?;
-    let (dir, searched) = match dir {
-        Some(dir) => {
-            let dir = target_dir(app, Some(dir))?;
-            let searched = dir.display().to_string();
-            (dir, searched)
-        }
-        None => match locate(app).await? {
-            Located::Both(search) => {
-                return Err(CommandError::Argument(format!(
-                    "Jackin Usage is installed in {}; pass --dir to choose which one to remove",
-                    search.names()
-                )));
-            }
-            Located::Absent(search) => {
-                let searched = search.names();
-                (search.user, searched)
-            }
-            Located::Present(dir) => {
-                let searched = dir.display().to_string();
-                (dir, searched)
-            }
-        },
-    };
+    let explicit = dir.is_some();
+    let dir = target_dir(app, dir)?;
+    let mut searched = dir.display().to_string();
     let check_dir = dir.clone();
     let dir_exists = tokio::task::spawn_blocking(move || entry_exists(&check_dir))
         .await
@@ -696,6 +676,18 @@ pub(super) async fn uninstall(app: &mut App, dir: Option<PathBuf>) -> Result<(),
     } else {
         false
     };
+    if !removed && !explicit {
+        match locate(app).await? {
+            Located::System(search) => {
+                return Err(CommandError::Environment(format!(
+                    "{} is managed outside jackin; run `brew uninstall --cask jackin-preview` to remove it",
+                    search.system.join(BUNDLE_NAME).display()
+                )));
+            }
+            Located::Absent(search) => searched = search.names(),
+            Located::User(_) => {}
+        }
+    }
     app.io.note(&if removed {
         format!("Removed {}", plain(target.display()))
     } else {
