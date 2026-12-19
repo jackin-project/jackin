@@ -1885,6 +1885,7 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
         notes: Vec::new(),
         facts: Vec::new(),
         matched_profiles: Vec::new(),
+        expected: None,
     };
     assert_eq!(
         jackin_usage::view::text::failure_recovery_command(

@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::Timestamp;
+use jackin_core::{HintId, HintKind, HintTime, Timestamp};
 use uuid::Uuid;
 
+use super::expected::ExpectedReset;
 use crate::accounts::{EmailSource, UsageProvider, format_account_display};
 use crate::local::{LocalProfile, LocalTool};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
@@ -20,6 +21,7 @@ pub struct UsageView {
     pub critical_at: UsedFraction,
     pub groups: Vec<ProviderGroup>,
     pub attention: Vec<Attention>,
+    pub expected_resets: Vec<ExpectedReset>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +70,7 @@ pub struct AccountQuota {
     pub notes: Vec<Note>,
     pub facts: Vec<Fact>,
     pub matched_profiles: Vec<MatchedLocalProfile>,
+    pub expected: Option<ExpectedDeadline>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +82,15 @@ pub struct Meter {
     pub resets_at: Option<Timestamp>,
     pub used: Used,
     pub rolled_over: bool,
+    pub expected: Option<ExpectedDeadline>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpectedDeadline {
+    pub hint: HintId,
+    pub kind: HintKind,
+    pub time: HintTime,
+    pub at: Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -307,6 +319,13 @@ impl Meter {
 
     pub fn live(&self, now: Timestamp) -> bool {
         self.resets_at.is_none_or(|at| at > now)
+    }
+
+    pub fn deadline(&self) -> Option<Timestamp> {
+        match (self.resets_at, self.expected.as_ref()) {
+            (Some(resets_at), Some(expected)) => Some(resets_at.min(expected.at)),
+            (resets_at, expected) => resets_at.or_else(|| expected.map(|expected| expected.at)),
+        }
     }
 }
 

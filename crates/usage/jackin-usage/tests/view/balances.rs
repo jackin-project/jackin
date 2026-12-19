@@ -165,6 +165,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         }],
         facts: Vec::new(),
         matched_profiles: Vec::new(),
+        expected: None,
     }
 }
 
@@ -511,6 +512,7 @@ fn openrouter_multi_meter_and_spend_only_accounts_render_completely_under_balanc
                     unit: Unit::Money(Currency::USD),
                 },
                 rolled_over: false,
+                expected: None,
             },
             children: Vec::new(),
         },
@@ -523,6 +525,7 @@ fn openrouter_multi_meter_and_spend_only_accounts_render_completely_under_balanc
                 resets_at: Some(Timestamp(NOW.0 + 36_000)),
                 used: Used::Fraction(UsedFraction::new(0.25)),
                 rolled_over: false,
+                expected: None,
             },
             children: Vec::new(),
         },
@@ -611,6 +614,7 @@ fn openrouter_single_key_limit_subrows_do_not_truncate_at_wide_width() -> Result
                 unit: Unit::Money(Currency::USD),
             },
             rolled_over: false,
+            expected: None,
         },
         children: Vec::new(),
     }];

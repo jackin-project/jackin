@@ -16,6 +16,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         resets_at: None,
         used: Used::Fraction(UsedFraction::new(percent / 100.0)),
         rolled_over: false,
+        expected: None,
     };
     let account = AccountQuota {
         id: Uuid::nil(),
@@ -37,6 +38,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         notes: Vec::new(),
         facts: Vec::new(),
         matched_profiles: Vec::new(),
+        expected: None,
     };
     let view = UsageView {
         organization: None,
@@ -46,6 +48,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         critical_at: UsedFraction::new(0.95),
         groups: Vec::new(),
         attention: Vec::new(),
+        expected_resets: Vec::new(),
     };
     presentation::meter_reading(&view, &account, &meter)
 }

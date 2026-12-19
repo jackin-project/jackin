@@ -103,6 +103,7 @@ pub(super) fn s_view(groups: Vec<ProviderGroup>) -> UsageView {
         critical_at: UsedFraction::new(0.95),
         groups,
         attention: Vec::new(),
+        expected_resets: Vec::new(),
     }
 }
 
