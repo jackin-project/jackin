@@ -237,16 +237,19 @@ final class ManualSlideClock: SlideClock {
         try await Task.sleep(for: .seconds(3600))
     }
 
+    func waitForSlide(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await wait(for: "no slide started", file: file, line: line) { current != nil }
+    }
+
+    func waitForSleep(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await wait(for: "nothing slept on the clock", file: file, line: line) { !sleeps.isEmpty }
+    }
+
     func step(to fraction: CGFloat, file: StaticString = #filePath, line: UInt = #line) async throws {
         let slide = try XCTUnwrap(current, "no slide is running", file: file, line: line)
         slide.progress.wrappedValue = fraction
-        let deadline = ContinuousClock.now + .seconds(30)
-        while abs(PanelHeightModifier.presented.progress - fraction) > 0.001 {
-            guard ContinuousClock.now < deadline else {
-                XCTFail("the slide never presented \(fraction)", file: file, line: line)
-                return
-            }
-            try await Task.sleep(for: .milliseconds(5))
+        try await wait(for: "the slide never presented \(fraction)", file: file, line: line) {
+            abs(PanelHeightModifier.presented.progress - fraction) <= 0.001
         }
         await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
     }
@@ -256,6 +259,17 @@ final class ManualSlideClock: SlideClock {
         let slide = current
         current = nil
         slide?.completion?()
+    }
+
+    private func wait(for failure: String, file: StaticString, line: UInt, _ happened: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !happened() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail(failure, file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 }
 

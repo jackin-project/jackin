@@ -102,7 +102,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await waitUntil { self.fitsContent(hosted) }
 
         hosted.popover.toggle(.accounts)
-        try await waitUntil { clock.current != nil }
+        try await clock.waitForSlide()
         XCTAssertTrue(clock.current?.animation == Motion.navigation)
         try await clock.step(to: 0.5)
         try await waitUntil { scrollViews(in: hosted.host).count == 2 }
@@ -122,7 +122,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         let start = hosted.panel.frame.height
         let log = HeightLog(hosted.panel)
         hosted.popover.toggle(.accounts)
-        try await waitUntil { clock.current != nil }
+        try await clock.waitForSlide()
         try await clock.step(to: 0.3)
         try await waitUntil { scrollViews(in: hosted.host).count == 2 }
         let pages = pageHeights(hosted)
@@ -138,12 +138,13 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         let clock = ManualSlideClock()
         let hosted = try await openWithController(accounts: ["Personal", "Work"], clock: clock)
         try await waitUntil { abs(hosted.panel.frame.height - PanelHeightController.defaultHeight) > 1 }
+        try await clock.waitForSleep()
         XCTAssertEqual(clock.sleeps, [.milliseconds(300)])
 
         let start = hosted.panel.frame.height
         let log = HeightLog(hosted.panel)
         hosted.popover.toggle(.accounts)
-        try await waitUntil { clock.current != nil }
+        try await clock.waitForSlide()
         try await clock.step(to: 0.05)
         try await waitUntil { scrollViews(in: hosted.host).count == 2 }
         let pages = pageHeights(hosted)
@@ -222,7 +223,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     }
 
     private func finishSlide(_ clock: ManualSlideClock, _ hosted: HostedPopover) async throws {
-        try await waitUntil { clock.current != nil }
+        try await clock.waitForSlide()
         try await clock.finish()
         try await waitUntil { scrollViews(in: hosted.host).count == 1 && self.fitsContent(hosted) }
     }
