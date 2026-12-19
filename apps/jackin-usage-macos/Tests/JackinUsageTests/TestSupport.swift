@@ -217,6 +217,10 @@ func scrollViews(in view: NSView) -> [NSScrollView] {
     [view as? NSScrollView].compactMap { $0 } + view.subviews.flatMap(scrollViews)
 }
 
+extension Duration {
+    static let hangGuard = Duration.seconds(30)
+}
+
 final class SlideDial: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: (fraction: 0.0, sampled: -1.0))
 
@@ -257,25 +261,30 @@ final class ManualSlideClock: SlideClock {
     private(set) var requested: Animation?
     private(set) var sleeps: [Duration] = []
     private var running: [SlideDial] = []
-    private var parked: [Task<Void, any Error>] = []
+    private var sleepers: [CheckedContinuation<Void, Never>] = []
+    private var woken = 0
 
     func run(_ progress: Binding<CGFloat>, to target: CGFloat, animation: Animation, completion: (@MainActor () -> Void)?) {
         let dial = SlideDial()
         running.append(dial)
         requested = animation
-        SystemSlideClock().run(progress, to: target, animation: Animation(SteppedAnimation(dial: dial)), completion: completion)
+        SystemSlideClock.shared.run(progress, to: target, animation: Animation(SteppedAnimation(dial: dial)), completion: completion)
     }
 
     func sleep(for duration: Duration) async throws {
         sleeps.append(duration)
-        let park = Task { try await Task.sleep(for: .seconds(3600)) }
-        parked.append(park)
-        try await park.value
+        await withCheckedContinuation { sleepers.append($0) }
+        woken += 1
+    }
+
+    func releaseSleeps(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await waitForSleep(file: file, line: line)
+        resumeSleepers()
+        try await wait(for: "a released sleep never returned", file: file, line: line) { woken == sleeps.count }
     }
 
     func tearDown() {
-        parked.forEach { $0.cancel() }
-        parked = []
+        resumeSleepers()
         running.forEach { $0.advance(to: 1) }
         running = []
     }
@@ -307,8 +316,14 @@ final class ManualSlideClock: SlideClock {
         requested = nil
     }
 
+    private func resumeSleepers() {
+        let released = sleepers
+        sleepers = []
+        released.forEach { $0.resume() }
+    }
+
     private func wait(for failure: String, file: StaticString, line: UInt, _ happened: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(30)
+        let deadline = ContinuousClock.now + .hangGuard
         while !happened() {
             guard ContinuousClock.now < deadline else {
                 XCTFail(failure, file: file, line: line)
@@ -364,7 +379,7 @@ extension QuietWindowTestCase {
             DashboardView()
                 .defaultAppStorage(defaults)
                 .environment(\.reduceAnimations, false)
-                .environment(\.slideClock, slideClock ?? SystemSlideClock())
+                .environment(\.slideClock, slideClock ?? SystemSlideClock.shared)
                 .jackinUsageEnvironment(container)
                 .environment(\.colorScheme, .light)
         ))

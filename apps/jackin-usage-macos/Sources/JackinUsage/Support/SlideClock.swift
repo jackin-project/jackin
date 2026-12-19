@@ -11,7 +11,9 @@ protocol SlideClock: AnyObject {
 
 @MainActor
 final class SystemSlideClock: SlideClock {
-    nonisolated init() {}
+    nonisolated static let shared = SystemSlideClock()
+
+    private nonisolated init() {}
 
     func run(_ progress: Binding<CGFloat>, to target: CGFloat, animation: Animation, completion: (@MainActor () -> Void)?) {
         if let completion {
@@ -31,5 +33,5 @@ final class SystemSlideClock: SlideClock {
 }
 
 extension EnvironmentValues {
-    @Entry var slideClock: any SlideClock = SystemSlideClock()
+    @Entry var slideClock: any SlideClock = SystemSlideClock.shared
 }
