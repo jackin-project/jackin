@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 
-use jackin_core::Timestamp;
+use jackin_core::{HintForm, Timestamp};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -12,9 +12,10 @@ use crate::accounts::UsageProvider;
 use crate::state::LastOutcome;
 
 use super::balances::{expiry_text, short_amount};
+use super::expected::{self, ExpectedMark};
 use super::model::{
-    AccountQuota, Currency, Fact, Meter, Note, ProviderGroup, ResetStatus, Role, SHORT_ID, Unit,
-    UsageView, UsedFraction,
+    AccountQuota, Currency, Fact, Meter, MeterTree, Note, ProviderGroup, ResetStatus, Role,
+    SHORT_ID, Unit, UsageView, UsedFraction,
 };
 use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
 use super::resets::reset_credits;
@@ -24,6 +25,7 @@ use super::timing::{self, Claims, Job, StartState, Timeline, Timing, Work};
 const ORDER_NOTE: &str =
     "Ordered by latest safe start: deadline minus burn time, if a full weekly window takes 24h.";
 const PARALLEL_NOTE: &str = "Rows with the same # can run in parallel; higher numbers come next.";
+const EXPECTED_NOTE: &str = "An expected reset you recorded counts as the deadline.";
 
 pub(super) const DAY: i64 = 86_400;
 const SPEND_HORIZON: i64 = 14 * DAY;
@@ -102,6 +104,7 @@ pub struct SpendPriorityRow {
     pub required_pct_per_hour: Option<f64>,
     pub spare: bool,
     pub steps: Vec<SpendPriorityStep>,
+    pub expected: Option<ExpectedMark>,
 }
 
 pub(super) struct Candidate {
@@ -189,6 +192,7 @@ pub(super) struct Step {
     refill: bool,
     after_refill: Option<Timestamp>,
     shadow: Option<Job>,
+    pub(super) expected: Option<ExpectedMark>,
 }
 
 impl Step {
@@ -584,16 +588,31 @@ fn account_candidate(
                 pool_balances,
                 pool_unmatched,
             );
-            if let Some(candidate) =
-                build_candidate(view, group, account, SpendRoute::RunningClient, steps)
-            {
+            let scope = account
+                .meter_trees
+                .iter()
+                .find(|tree| {
+                    tree.meters()
+                        .any(|meter| std::ptr::eq(meter, quotas[pool_idx].meter))
+                })
+                .into_iter()
+                .flat_map(MeterTree::meters)
+                .collect::<Vec<_>>();
+            if let Some(candidate) = build_candidate(
+                view,
+                group,
+                account,
+                SpendRoute::RunningClient,
+                steps,
+                &scope,
+            ) {
                 candidates.push(candidate);
             }
         }
         if extras_target.is_none() && (!running_balances.is_empty() || !unmatched.is_empty()) {
             let steps = standalone_steps(view, account, &running_balances, &unmatched);
             if let Some(candidate) =
-                build_candidate(view, group, account, SpendRoute::RunningClient, steps)
+                build_candidate(view, group, account, SpendRoute::RunningClient, steps, &[])
             {
                 candidates.push(candidate);
             }
@@ -609,6 +628,7 @@ fn account_candidate(
             account,
             SpendRoute::RunningClient,
             running_steps,
+            &account.meters().collect::<Vec<_>>(),
         ) {
             candidates.push(candidate);
         }
@@ -621,7 +641,7 @@ fn account_candidate(
             continue;
         }
         let steps = standalone_steps(view, account, &route_balances, &[]);
-        if let Some(candidate) = build_candidate(view, group, account, route, steps) {
+        if let Some(candidate) = build_candidate(view, group, account, route, steps, &[]) {
             candidates.push(candidate);
         }
     }
@@ -841,6 +861,7 @@ fn build_candidate(
     account: &AccountQuota,
     route: SpendRoute,
     steps: Vec<Step>,
+    scope: &[&Meter],
 ) -> Option<Candidate> {
     let available_at = steps
         .iter()
@@ -850,10 +871,23 @@ fn build_candidate(
         .unwrap_or(view.now);
     let spare = !steps.iter().any(Step::is_obligation);
     let (mut steps, timeline) = arrange(view.now, steps);
+    let has_window = steps.iter().any(|step| step.kind == SpendKind::QuotaWindow);
     let start_by = match timeline {
+        _ if has_window && may_land_now(view, scope) => view.now,
         Some(timeline) if !spare => timeline.start_by,
         _ => steps.iter().map(|step| step.deadline_at).min()?,
     };
+    let expected = steps
+        .iter()
+        .find_map(|step| step.expected.clone())
+        .or_else(|| {
+            let projected = scope
+                .iter()
+                .copied()
+                .filter(|meter| meter.expected.is_some())
+                .min_by_key(|meter| meter.deadline())?;
+            mark_of(projected).filter(|_| has_window)
+        });
     let timing = Timing {
         available_at,
         start_by,
@@ -934,6 +968,7 @@ fn build_candidate(
             required_pct_per_hour,
             spare,
             steps: exported_steps,
+            expected,
         },
         account_spans,
         is_duplicate: account.is_duplicate(),
@@ -1162,7 +1197,7 @@ fn uncapped_blockers<'a>(
         .chain(&account.hidden_meters)
         .filter(|&other| {
             is_same_scope_exhausted_blocker(candidate, other, now)
-                && other.resets_at.is_none_or(|block_at| at <= block_at)
+                && other.deadline().is_none_or(|block_at| at <= block_at)
         })
         .collect()
 }
@@ -1206,7 +1241,7 @@ fn max_blocker_reset_before(
         })
         .filter_map(|other| {
             other
-                .resets_at
+                .deadline()
                 .filter(|&block_at| block_at > now && block_at < earliest.expires_at)
         })
         .max()
@@ -1226,15 +1261,15 @@ fn capped_blocked_by_limit(
         }
         match earliest_matching {
             Some(earliest) if at < earliest.expires_at => {
-                other.resets_at.is_none_or(|block_at| at < block_at)
+                other.deadline().is_none_or(|block_at| at < block_at)
             }
             Some(earliest) => {
                 !reset_matches_meter(earliest.kind, other)
                     && other
-                        .resets_at
+                        .deadline()
                         .is_none_or(|block_at| earliest.expires_at <= block_at)
             }
-            None => other.resets_at.is_none_or(|block_at| at <= block_at),
+            None => other.deadline().is_none_or(|block_at| at <= block_at),
         }
     })
 }
@@ -1284,7 +1319,7 @@ fn capped_budget(
     Budget {
         limits: limiting_meters(account, pool, now, resets)
             .map(|other| Limit {
-                resets_at: other.resets_at,
+                resets_at: other.deadline(),
                 room: 1.0 - other.fraction().get(),
             })
             .collect(),
@@ -1307,7 +1342,7 @@ fn cover(
     };
     for other in limiting_meters(account, pool, now, resets) {
         let exhausted = other.fraction().get() >= 1.0 - EPSILON;
-        let refill = timing::refill(resets_at, other.resets_at, full);
+        let refill = timing::refill(resets_at, other.deadline(), full);
         let headroom = 1.0 - other.fraction().get() + refill;
         cover.left = cover.left.min(headroom);
         cover.ceiling = Some(
@@ -1317,7 +1352,7 @@ fn cover(
         );
         if exhausted {
             cover.hard_blocked |= refill == 0.0;
-            if let Some(at) = other.resets_at.filter(|&at| at > now && at < resets_at)
+            if let Some(at) = other.deadline().filter(|&at| at > now && at < resets_at)
                 && cover.unlock.as_ref().is_none_or(|unlock| unlock.at < at)
             {
                 cover.unlock = Some(Unlock {
@@ -1341,7 +1376,7 @@ fn quota_windows<'a>(
         .filter_map(|tree| {
             tree.meters()
                 .filter_map(|meter| {
-                    let resets_at = meter.resets_at?;
+                    let resets_at = meter.deadline()?;
                     let used = meter.fraction().get();
                     if !(is_long_window(meter)
                         && !meter.rolled_over
@@ -1480,9 +1515,9 @@ fn reset_use(account: &AccountQuota, reset: &ReadyReset<'_>, now: Timestamp) -> 
     long.iter()
         .filter_map(|target| {
             let blockers = blockers(target);
-            let last = blockers.iter().max_by_key(|other| other.resets_at)?;
-            let at = if blockers.iter().all(|other| other.resets_at.is_some()) {
-                last.resets_at
+            let last = blockers.iter().max_by_key(|other| other.deadline())?;
+            let at = if blockers.iter().all(|other| other.deadline().is_some()) {
+                last.deadline()
             } else {
                 None
             };
@@ -1500,7 +1535,62 @@ fn reset_use(account: &AccountQuota, reset: &ReadyReset<'_>, now: Timestamp) -> 
         })
 }
 
+fn mark_of(meter: &Meter) -> Option<ExpectedMark> {
+    meter.expected.as_ref().map(|expected| ExpectedMark {
+        hint: expected.hint.clone(),
+        kind: expected.kind,
+        time: expected.time,
+        provider_resets_at: meter.resets_at,
+    })
+}
+
+fn may_land_now(view: &UsageView, scope: &[&Meter]) -> bool {
+    scope.iter().any(|meter| {
+        meter.expected.as_ref().is_some_and(|expected| {
+            expected.time.form() != HintForm::At
+                && seconds_left(view, expected.time.start())
+                    <= timing::full_burn_secs(meter.window_secs)
+        })
+    })
+}
+
+fn held_mark(account: &AccountQuota, reset: &ReadyReset<'_>) -> Option<ExpectedMark> {
+    let expected = account.expected.as_ref()?;
+    account
+        .meters()
+        .chain(&account.hidden_meters)
+        .find(|meter| {
+            expected::covers(meter, expected.at)
+                && reset_matches_meter(reset.kind, meter)
+                && reset.expires_at.0
+                    >= expected
+                        .at
+                        .0
+                        .saturating_add(timing::full_burn_secs(meter.window_secs))
+        })
+        .map(|meter| ExpectedMark {
+            hint: expected.hint.clone(),
+            kind: expected.kind,
+            time: expected.time,
+            provider_resets_at: meter.resets_at,
+        })
+}
+
+fn held_reset_step(view: &UsageView, reset: &ReadyReset<'_>, mark: ExpectedMark) -> Step {
+    let plan = format!(
+        "Keep until after the expected reset; claim at cap, before {}",
+        deadline_date(view, reset.expires_at)
+    );
+    Step {
+        expected: Some(mark),
+        ..reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+    }
+}
+
 fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyReset<'_>) -> Step {
+    if let Some(mark) = held_mark(account, reset) {
+        return held_reset_step(view, reset, mark);
+    }
     match reset_use(account, reset, view.now) {
         ResetUse::Spare => buffer_reset_step(view, reset),
         ResetUse::Blocked { name, at, full } => {
@@ -2046,6 +2136,30 @@ fn pool_steps(
     balances: &[Balance<'_>],
     unmatched_resets: &[&ReadyReset<'_>],
 ) -> Vec<Step> {
+    let mut held = Vec::new();
+    let mut usable = Vec::new();
+    for reset in pool_resets {
+        match held_mark(account, &reset) {
+            Some(mark) => held.push((reset, mark)),
+            None => usable.push(reset),
+        }
+    }
+    let mut steps = claimable_pool_steps(view, account, quota, usable, balances, unmatched_resets);
+    steps.extend(
+        held.into_iter()
+            .map(|(reset, mark)| held_reset_step(view, &reset, mark)),
+    );
+    steps
+}
+
+fn claimable_pool_steps(
+    view: &UsageView,
+    account: &AccountQuota,
+    quota: &Quota<'_>,
+    pool_resets: Vec<ReadyReset<'_>>,
+    balances: &[Balance<'_>],
+    unmatched_resets: &[&ReadyReset<'_>],
+) -> Vec<Step> {
     let name = quota_name(account, quota.meter);
     if quota.used >= 1.0 - EPSILON {
         if pool_resets.is_empty() {
@@ -2195,6 +2309,7 @@ fn quota_step(
         refill: false,
         after_refill: None,
         shadow: None,
+        expected: mark_of(quota.meter),
     }
 }
 
@@ -2241,6 +2356,7 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
         refill: false,
         after_refill: None,
         shadow: None,
+        expected: None,
     }
 }
 
@@ -2277,6 +2393,7 @@ fn reset_step(
         refill: false,
         after_refill: None,
         shadow: None,
+        expected: None,
     }
 }
 
@@ -2353,17 +2470,25 @@ fn section_lines(
 pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     let candidates = spend_priority_candidates(view);
     let Some(last) = candidates.last() else {
-        return Vec::new();
+        return expected::expected_lines(view, ctx.columns());
     };
     let rank_width = last.row.rank.to_string().len();
     let mut lines = vec![Line::of(vec![Span::strong(format!(
         "Spend first ({})",
         candidates.len()
     ))])];
+    let order_note = if candidates
+        .iter()
+        .any(|candidate| candidate.row.expected.is_some())
+    {
+        format!("{ORDER_NOTE} {EXPECTED_NOTE}")
+    } else {
+        ORDER_NOTE.to_owned()
+    };
     lines.extend(text::wrap(
         Vec::new(),
         0,
-        &[Part::new(ORDER_NOTE, Tone::Dim)],
+        &[Part::new(order_note, Tone::Dim)],
         ctx.columns(),
     ));
     lines.extend(text::wrap(
@@ -2373,7 +2498,16 @@ pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         ctx.columns(),
     ));
     lines.extend(section_lines(view, &candidates, rank_width, *ctx));
+    let expected = expected::expected_lines(view, ctx.columns());
+    if !expected.is_empty() {
+        lines.push(Line::blank());
+        lines.extend(expected);
+    }
     lines
+}
+
+fn branches(candidate: &Candidate) -> usize {
+    candidate.steps.len() + usize::from(candidate.row.expected.is_some())
 }
 
 struct Deadline {
@@ -2502,7 +2636,7 @@ fn narrow_lines(
                 let deadline = Deadline::new(view, step);
                 let single = vec![
                     Span::plain(&indent),
-                    tree_connector(index, candidate.steps.len()),
+                    tree_connector(index, branches(candidate)),
                     Span::plain(&step.plain_label),
                     Span::plain(" · "),
                     Span::new(format!("in {}", deadline.relative), deadline.relative_tone),
@@ -2520,7 +2654,7 @@ fn narrow_lines(
                     text::wrap(
                         vec![
                             Span::plain(&indent),
-                            tree_connector(index, candidate.steps.len()),
+                            tree_connector(index, branches(candidate)),
                         ],
                         indent_width + 3,
                         &[
@@ -2536,6 +2670,15 @@ fn narrow_lines(
                 }
             }),
     );
+    if let Some(mark) = &row.expected {
+        let count = branches(candidate);
+        lines.extend(text::wrap(
+            vec![Span::plain(&indent), tree_connector(count - 1, count)],
+            indent_width + 3,
+            &[Part::new(expected::mark_text(view, mark), Tone::Warn)],
+            columns,
+        ));
+    }
     lines
 }
 
@@ -2616,7 +2759,7 @@ fn step_rows(
         start,
         provider,
         account,
-        spendable_cell(step, index, candidate.steps.len()),
+        spendable_cell(step, index, branches(candidate)),
         Cell::styled(deadline.relative, deadline.relative_tone),
         Cell::styled(deadline.date, deadline.date_tone),
         first_plan,
@@ -2627,6 +2770,39 @@ fn step_rows(
         data_row(cells)
     }));
     rows
+}
+
+fn mark_rows(
+    view: &UsageView,
+    candidate: &Candidate,
+    mark: &ExpectedMark,
+    plan_width: usize,
+) -> Vec<RowKind> {
+    let count = branches(candidate);
+    let detail = format!("your hint · {}", expected::provider_text(view, mark));
+    let lines = if text::width(&detail) <= plan_width {
+        vec![Cell::styled(detail, Tone::Dim)]
+    } else {
+        text::wrap(Vec::new(), 0, &[Part::new(&detail, Tone::Dim)], plan_width)
+            .into_iter()
+            .map(|line| Cell::from_spans(line.0))
+            .collect()
+    };
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(line, plan)| {
+            let mut cells: [Cell; 8] = std::array::from_fn(|_| Cell::plain(""));
+            if line == 0 {
+                cells[SPENDABLE] = Cell::from_spans(vec![
+                    tree_connector(count - 1, count),
+                    Span::new(format!("expected reset {}", mark.hint), Tone::Warn),
+                ]);
+            }
+            cells[PLAN] = plan;
+            data_row(cells)
+        })
+        .collect()
 }
 
 fn priority_table_rows(
@@ -2651,6 +2827,9 @@ fn priority_table_rows(
         }
         for index in 0..candidate.steps.len() {
             rows.extend(step_rows(view, candidate, index, account_width, plan_width));
+        }
+        if let Some(mark) = &candidate.row.expected {
+            rows.extend(mark_rows(view, candidate, mark, plan_width));
         }
     }
     (rows, spendable_min)

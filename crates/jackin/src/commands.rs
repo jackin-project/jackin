@@ -74,6 +74,15 @@ async fn usage_command(app: &mut App, arg: UsageArgs) -> Result<(), CommandError
             )
             .await
         }
+        Some(UsageCommand::Hint(mut hint)) => {
+            reject_org(org.as_ref())?;
+            match &mut hint {
+                HintCommand::Add(args) => args.json = args.json || json,
+                HintCommand::Ls(args) => args.json = args.json || json,
+                HintCommand::Rm(args) => args.json = args.json || json,
+            }
+            connections::hints(app, hint).await
+        }
         Some(UsageCommand::Share { org: inner }) => {
             connections::usage(
                 app,

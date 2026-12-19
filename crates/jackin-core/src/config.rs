@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod edit;
+mod hint;
 mod organization;
 mod parse;
 mod render;
@@ -19,14 +20,15 @@ use crate::boundary::FsError;
 use crate::display::plain;
 use crate::docker::EngineConfig;
 use crate::ids::{
-    AccountName, BuilderName, ChatgptAccountId, EnvName, GatewayName, OpAccountId, OpReference,
-    OpenShellWorkspace, OrganizationName, RoleName, RoleRev, RoleUrl, WorkspaceName,
+    AccountName, BuilderName, ChatgptAccountId, EnvName, GatewayName, HintId, OpAccountId,
+    OpReference, OpenShellWorkspace, OrganizationName, RoleName, RoleRev, RoleUrl, WorkspaceName,
 };
 use crate::paths::HostPath;
 use crate::platform::Platform;
 use crate::provider::Provider;
 use crate::tomlkit::Finding;
 
+pub use hint::*;
 pub use organization::*;
 pub use select::*;
 pub use store::*;
@@ -36,6 +38,7 @@ pub(crate) const KIND_ACCOUNT: &str = "account";
 pub(crate) const KIND_ROLE: &str = "role";
 pub(crate) const KIND_WORKSPACE: &str = "workspace";
 pub(crate) const KIND_ORGANIZATION: &str = "organization";
+pub(crate) const KIND_HINT: &str = "hint";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
@@ -47,6 +50,7 @@ pub struct Config {
     roles: BTreeMap<RoleName, RoleEntry>,
     workspaces: BTreeMap<WorkspaceName, Workspace>,
     organizations: Organizations,
+    hints: Hints,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,6 +356,11 @@ pub enum ConfigEdit {
         organization: OrganizationName,
         members: Vec<OrganizationMember>,
     },
+    AddHint {
+        id: HintId,
+        hint: Box<Hint>,
+    },
+    RemoveHint(HintId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -693,6 +702,10 @@ impl Config {
 
     pub fn organizations(&self) -> &Organizations {
         &self.organizations
+    }
+
+    pub fn hints(&self) -> &Hints {
+        &self.hints
     }
 
     pub fn default_account(&self, provider: Provider) -> Option<&AccountName> {

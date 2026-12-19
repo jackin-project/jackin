@@ -6,14 +6,16 @@ use std::num::NonZeroU16;
 use std::path::Path;
 
 use super::{
-    Account, AllowedRoles, Config, ConfigError, CredentialSource, EnvTable, GatewayEntry,
+    Account, AllowedRoles, Config, ConfigError, CredentialSource, EnvTable, GatewayEntry, Hint,
+    HintBaseline, HintKind, HintNote, HintRange, HintTime, HintUrl, HintZone, Hints,
     OrganizationMember, Organizations, PlainEnvValue, RoleEntry, RoleSet, RoleSource,
-    ScopedEnvName, Workspace,
+    ScopedEnvName, WindowBaseline, Workspace,
 };
 use crate::agent::Agent;
+use crate::boundary::Timestamp;
 use crate::docker::EngineConfig;
 use crate::ids::{
-    AccountName, BuilderName, ChatgptAccountId, EnvName, GatewayName, IdError, OpAccountId,
+    AccountName, BuilderName, ChatgptAccountId, EnvName, GatewayName, HintId, IdError, OpAccountId,
     OpReference, OpenShellWorkspace, OrganizationName, RoleName, RoleRev, RoleUrl, WorkspaceName,
 };
 use crate::paths::{HostPath, PathError};
@@ -21,6 +23,7 @@ use crate::platform::Platform;
 use crate::provider::Provider;
 use crate::tomlkit::{Reader, parse_table};
 use toml::Value;
+use uuid::Uuid;
 
 const HOST_PATH: &str = "expected an absolute path";
 const PARENT_SEGMENT: &str = "expected a path without .. segments";
@@ -88,6 +91,7 @@ impl Config {
         }
         read_workspaces(&mut root, &mut config.workspaces);
         read_organizations(&mut root, &mut config.organizations, &mut deferred);
+        read_hints(&mut root, &mut config.hints, &mut deferred);
         root.finish();
         if let Some(first) = findings.into_iter().next() {
             return Err(first.into());
@@ -411,6 +415,185 @@ fn read_members(entry: &mut Reader<'_, '_>) -> BTreeSet<OrganizationMember> {
         }
     }
     members
+}
+
+const TIME_EXPECTED: &str = "expected a UTC time like 2026-12-20T00:00:00Z";
+
+fn stored_time(text: &str) -> Result<Timestamp, &'static str> {
+    Timestamp::parse_rfc3339_utc(text).ok_or(TIME_EXPECTED)
+}
+
+fn stored_account(text: &str) -> Result<Uuid, &'static str> {
+    Uuid::try_parse(text).map_err(|_| "expected a usage account ID")
+}
+
+fn read_hints(root: &mut Reader<'_, '_>, out: &mut Hints, deferred: &mut Option<ConfigError>) {
+    let Some(mut hints) = root.table("hints") else {
+        return;
+    };
+    for (key, value) in hints.entries() {
+        let id = match HintId::parse(key) {
+            Ok(id) => id,
+            Err(error) => {
+                hints.report_invalid(key, &error.to_string());
+                continue;
+            }
+        };
+        let Some(mut entry) = hints.entry_table(key, value) else {
+            continue;
+        };
+        let hint = read_hint(&mut entry);
+        entry.finish();
+        if let Some(hint) = hint
+            && let Err(error) = out.add(id, hint)
+        {
+            deferred.get_or_insert(error);
+        }
+    }
+}
+
+fn read_hint(entry: &mut Reader<'_, '_>) -> Option<Hint> {
+    let provider = entry.required_parsed("provider", provider_value, |message| message);
+    let accounts = read_hint_accounts(entry);
+    let time = read_hint_time(entry);
+    let zone = entry.parsed("zone", HintZone::parse, |error| error.to_string());
+    let kind = entry.required_parsed(
+        "kind",
+        |text| HintKind::parse(text).ok_or("expected refill, credit, or unknown"),
+        static_message,
+    );
+    let note = entry.parsed("note", HintNote::parse, |error| error.to_string());
+    let url = entry.parsed("url", HintUrl::parse, |error| error.to_string());
+    let created_at = entry.required_parsed("created_at", stored_time, static_message);
+    let observed = read_observed(entry);
+    Some(Hint {
+        provider: provider?,
+        accounts: accounts?,
+        time: time?,
+        zone,
+        kind: kind?,
+        note,
+        url,
+        created_at: created_at?,
+        observed,
+    })
+}
+
+fn read_hint_accounts(entry: &mut Reader<'_, '_>) -> Option<BTreeSet<Uuid>> {
+    const EXPECTED: &str = "expected a list of usage account IDs";
+    if !entry.contains("accounts") {
+        entry.report_missing("accounts");
+        return None;
+    }
+    let Value::Array(items) = entry.value("accounts")? else {
+        entry.report_invalid("accounts", EXPECTED);
+        return None;
+    };
+    let mut accounts = BTreeSet::new();
+    for item in items {
+        let Some(Ok(account)) = item.as_str().map(stored_account) else {
+            entry.report_invalid("accounts", EXPECTED);
+            return None;
+        };
+        accounts.insert(account);
+    }
+    if accounts.is_empty() {
+        entry.report_invalid("accounts", "expected at least one usage account ID");
+        return None;
+    }
+    Some(accounts)
+}
+
+fn read_hint_time(entry: &mut Reader<'_, '_>) -> Option<HintTime> {
+    let present = ["at", "by", "between", "around"]
+        .into_iter()
+        .filter(|key| entry.contains(key))
+        .count();
+    let at = entry.parsed("at", stored_time, static_message);
+    let by = entry.parsed("by", stored_time, static_message);
+    let around = entry.parsed("around", stored_time, static_message);
+    let between = entry.value("between").and_then(|value| {
+        let range = value.as_array().and_then(|items| match items.as_slice() {
+            [from, until] => {
+                let from = stored_time(from.as_str()?).ok()?;
+                let until = stored_time(until.as_str()?).ok()?;
+                HintRange::new(from, until)
+            }
+            _ => None,
+        });
+        if range.is_none() {
+            entry.report_invalid("between", "expected two UTC times, the earlier one first");
+        }
+        range
+    });
+    if present != 1 {
+        entry.report_invalid_here("expected exactly one of at, by, between, and around");
+        return None;
+    }
+    at.map(HintTime::At)
+        .or_else(|| by.map(HintTime::By))
+        .or_else(|| around.map(HintTime::Around))
+        .or_else(|| between.map(HintTime::Between))
+}
+
+fn read_observed(entry: &mut Reader<'_, '_>) -> BTreeMap<Uuid, HintBaseline> {
+    let mut out = BTreeMap::new();
+    let Some(mut observed) = entry.table("observed") else {
+        return out;
+    };
+    for (key, value) in observed.entries() {
+        let account = match stored_account(key) {
+            Ok(account) => account,
+            Err(message) => {
+                observed.report_invalid(key, message);
+                continue;
+            }
+        };
+        let Some(mut table) = observed.entry_table(key, value) else {
+            continue;
+        };
+        let baseline = read_baseline(&mut table);
+        table.finish();
+        out.insert(account, baseline);
+    }
+    out
+}
+
+fn read_baseline(table: &mut Reader<'_, '_>) -> HintBaseline {
+    let mut baseline = HintBaseline::default();
+    if let Some(mut resets) = table.table("ready_resets") {
+        for (key, value) in resets.entries() {
+            let count = value.as_integer().and_then(|n| u64::try_from(n).ok());
+            match (stored_time(key), count) {
+                (Ok(expires), Some(count)) => {
+                    baseline.ready_resets.insert(expires, count);
+                }
+                _ => resets.report_invalid(key, "expected a UTC time and a reset count"),
+            }
+        }
+    }
+    if let Some(mut windows) = table.table("windows") {
+        for (key, value) in windows.entries() {
+            let Some(mut window) = windows.entry_table(key, value) else {
+                continue;
+            };
+            let used_bp = window.required_integer("used_bp").and_then(|number| {
+                let used = u16::try_from(number).ok().filter(|used| *used <= 10_000);
+                if used.is_none() {
+                    window.report_invalid("used_bp", "expected an integer from 0 to 10000");
+                }
+                used
+            });
+            let resets_at = window.parsed("resets_at", stored_time, static_message);
+            window.finish();
+            if let Some(used_bp) = used_bp {
+                baseline
+                    .windows
+                    .insert(key.to_owned(), WindowBaseline::new(used_bp, resets_at));
+            }
+        }
+    }
+    baseline
 }
 
 fn read_env(table: &mut Reader<'_, '_>) -> EnvTable {

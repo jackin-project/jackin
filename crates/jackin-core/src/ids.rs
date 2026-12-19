@@ -602,6 +602,7 @@ macro_rules! string_id {
 
 string_id!(WorkspaceName, "workspace name", rule LABEL_VALUE);
 string_id!(OrganizationName, "organization name", rule LABEL_VALUE);
+string_id!(HintId, "hint ID", rule LABEL_VALUE);
 string_id!(RoleName, "role name", rule LABEL_VALUE);
 string_id!(LaunchId, "launch ID", rule LABEL_VALUE);
 string_id!(ImageLabel, "image label", rule LABEL_VALUE);

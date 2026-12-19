@@ -933,10 +933,16 @@ pub enum ConfigEdit {
     RenameOrganization { from: OrganizationName, to: OrganizationName },
     AssignOrganizationMembers { organization: OrganizationName, members: Vec<OrganizationMember> },   // moves a member out of the organization that held it
     UnassignOrganizationMembers { organization: OrganizationName, members: Vec<OrganizationMember> },
+    AddHint { id: HintId, hint: Box<Hint> },
+    RemoveHint(HintId),
 }
 pub enum OrganizationMember { Email(AccountEmail), Account(Uuid) }   // [organizations.<n>] accounts = ["a@example.com", "<usage account id>"]; a member belongs to one organization; an Account member wins over an Email member
 pub struct Organizations { }                       // owner_of(id, email) -> Option<&OrganizationName>; scope(&name) -> Option<OrganizationScope>
 pub struct OrganizationScope { }                   // admits(id, email) -> bool: the usage account belongs to this organization
+pub enum HintKind { Refill, Credit, Unknown }       // refill | credit | unknown (default); credit moves no deadline
+pub enum HintTime { At(Timestamp), By(Timestamp), Between(HintRange), Around(Timestamp) }   // stored as UTC `at` | `by` | `between = [a, b]` | `around`
+pub struct Hint { provider: Provider, accounts: BTreeSet<Uuid>, time: HintTime, zone: Option<HintZone>, kind: HintKind, note: Option<HintNote>, url: Option<HintUrl>, created_at: Timestamp, observed: BTreeMap<Uuid, HintBaseline> }   // [hints.<id>]; accounts are frozen at add; observed holds the local readings at add
+pub struct Hints { }                               // get(&id) -> Option<&Hint>; iter(); is_empty()
 
 impl Config {
     pub fn empty() -> Config;

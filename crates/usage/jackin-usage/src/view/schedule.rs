@@ -5,6 +5,7 @@ use jackin_core::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::expected::{self, ExpectedMark};
 use super::model::UsageView;
 use super::priority::{
     Candidate, SpendKind, SpendRoute, Step, clock_at, spend_priority_candidates, start_text,
@@ -49,6 +50,7 @@ pub struct AccountSpendPlan {
     pub available_at: Timestamp,
     pub current_action: String,
     pub phases: Vec<SchedulePhase>,
+    pub expected: Option<ExpectedMark>,
 }
 
 pub fn spend_plan(view: &UsageView) -> Vec<AccountSpendPlan> {
@@ -61,13 +63,18 @@ pub fn spend_plan(view: &UsageView) -> Vec<AccountSpendPlan> {
 pub fn spend_plan_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     let plans = spend_plan(view);
     if plans.is_empty() {
-        return Vec::new();
+        return expected::expected_lines(view, ctx.columns());
     }
     let columns = ctx.columns();
     let mut lines = vec![Line::of(vec![Span::strong("Spend when")])];
     for plan in &plans {
         lines.push(Line::blank());
         lines.extend(plan_lines(view, plan, columns));
+    }
+    let expected = expected::expected_lines(view, columns);
+    if !expected.is_empty() {
+        lines.push(Line::blank());
+        lines.extend(expected);
     }
     lines
 }
@@ -101,6 +108,7 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
         available_at: row.available_at,
         current_action,
         phases,
+        expected: row.expected.clone(),
     }
 }
 
@@ -189,6 +197,14 @@ fn plan_lines(view: &UsageView, plan: &AccountSpendPlan, columns: usize) -> Vec<
             vec![Span::plain("      "), Span::dim(number)],
             indent,
             &[Part::new(&phase.summary, Tone::Plain)],
+            columns,
+        ));
+    }
+    if let Some(mark) = &plan.expected {
+        lines.extend(text::wrap(
+            vec![Span::plain("      ")],
+            6,
+            &[Part::new(expected::mark_text(view, mark), Tone::Warn)],
             columns,
         ));
     }

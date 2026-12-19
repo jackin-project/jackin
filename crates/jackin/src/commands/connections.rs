@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod details;
+mod hint_time;
+mod hints;
 mod local;
 mod ls;
 mod overview;
 mod providers;
 mod refresh_live;
 
+pub(super) use hints::run as hints;
 pub(super) use overview::overview;
 pub(super) use providers::show as providers;
 
@@ -104,6 +107,19 @@ pub(super) async fn view_filter(
         account: filter.account,
         ..organization_filter(app, filter.org.as_ref()).await?
     })
+}
+
+async fn hinted(app: &mut App, filter: ViewFilter) -> ViewFilter {
+    match app.store.load().await {
+        Ok(config) => ViewFilter {
+            hints: config.hints().clone(),
+            ..filter
+        },
+        Err(error) => {
+            overview::note(app, &format!("reset hints are not applied: {error}"), &[]);
+            filter
+        }
+    }
 }
 
 struct NonblockingStdin {
@@ -509,10 +525,14 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
             scheduled,
         } => refresh(app, filter, json, scheduled).await,
         UsageCommand::Snapshot { filter, json } => {
-            overview::snapshot(app, &view_filter(app, &filter).await?, json).await
+            let filter = view_filter(app, &filter).await?;
+            let filter = hinted(app, filter).await;
+            overview::snapshot(app, &filter, json).await
         }
         UsageCommand::Plan { filter, json } => {
-            overview::plan(app, &view_filter(app, &filter).await?, json)
+            let filter = view_filter(app, &filter).await?;
+            let filter = hinted(app, filter).await;
+            overview::plan(app, &filter, json)
         }
         UsageCommand::Details { filter, json } => {
             details::show(app, &view_filter(app, &filter).await?, json).await
@@ -521,6 +541,7 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
         UsageCommand::Providers { .. }
         | UsageCommand::Host(_)
         | UsageCommand::Share { .. }
+        | UsageCommand::Hint(_)
         | UsageCommand::Proxy { .. } => Err(CommandError::Argument("choose a usage filter".into())),
         UsageCommand::Redeem { .. } => Err(CommandError::Argument("invalid reset action".into())),
     }
@@ -662,6 +683,7 @@ async fn refresh(
     scheduled: bool,
 ) -> Result<(), CommandError> {
     let filter = view_filter(app, &filter).await?;
+    let filter = hinted(app, filter).await;
     let db = service(app)?.with_registry(Ok).await.map_err(failure)?;
     let (outcome, streamed) = refresh_selected(app, &db, &filter, json, scheduled).await?;
     if json {
