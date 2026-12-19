@@ -97,46 +97,61 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     }
 
     func testAScreenSlideEndsAtTheNavigationPace() async throws {
-        let hosted = try await openWithController(accounts: ["Personal"])
+        let clock = ManualSlideClock()
+        let hosted = try await openWithController(accounts: ["Personal"], clock: clock)
         try await waitUntil { self.fitsContent(hosted) }
 
-        let started = ContinuousClock.now
         hosted.popover.toggle(.accounts)
+        try await waitUntil { clock.current != nil }
+        XCTAssertTrue(clock.current?.animation == Motion.navigation)
+        try await clock.step(to: 0.5)
         try await waitUntil { scrollViews(in: hosted.host).count == 2 }
+        try await clock.finish()
         try await waitUntil { scrollViews(in: hosted.host).count == 1 }
-
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(550))
     }
 
     func testAHeightCorrectedMidSlideNeverOvershoots() async throws {
-        let hosted = try await openWithController(accounts: ["Personal", "Work"])
+        let clock = ManualSlideClock()
+        let hosted = try await openWithController(accounts: ["Personal", "Work"], clock: clock)
         try await waitUntil { self.fitsContent(hosted) }
         for _ in 1...2 {
             hosted.popover.toggle(.accounts)
-            try await settle(hosted)
+            try await finishSlide(clock, hosted)
         }
 
         let start = hosted.panel.frame.height
         let log = HeightLog(hosted.panel)
         hosted.popover.toggle(.accounts)
+        try await waitUntil { clock.current != nil }
+        try await clock.step(to: 0.3)
+        try await waitUntil { scrollViews(in: hosted.host).count == 2 }
+        let pages = pageHeights(hosted)
         hosted.addAccount("Team")
-        try await settle(hosted)
+        try await waitUntil { self.pageHeights(hosted) != pages }
+        try await clock.step(to: 0.6)
+        try await finishSlide(clock, hosted)
 
         assertMovesOnce(log.heights, from: start, to: hosted.panel.frame.height)
     }
 
     func testASlideStartedRightAfterOpeningAnimates() async throws {
-        let hosted = try await openWithController(accounts: ["Personal", "Work"])
-        let opened = ContinuousClock.now
+        let clock = ManualSlideClock()
+        let hosted = try await openWithController(accounts: ["Personal", "Work"], clock: clock)
         try await waitUntil { abs(hosted.panel.frame.height - PanelHeightController.defaultHeight) > 1 }
+        XCTAssertEqual(clock.sleeps, [.milliseconds(300)])
 
         let start = hosted.panel.frame.height
         let log = HeightLog(hosted.panel)
         hosted.popover.toggle(.accounts)
-        let corrected = log.heights.count
+        try await waitUntil { clock.current != nil }
+        try await clock.step(to: 0.05)
+        try await waitUntil { scrollViews(in: hosted.host).count == 2 }
+        let pages = pageHeights(hosted)
         hosted.addAccount("Team")
-        XCTAssertLessThan(ContinuousClock.now - opened, .milliseconds(300))
-        try await settle(hosted)
+        try await waitUntil { self.pageHeights(hosted) != pages }
+        let corrected = log.heights.count
+        for step in 1..<10 { try await clock.step(to: CGFloat(step) / 10) }
+        try await finishSlide(clock, hosted)
 
         XCTAssertGreaterThan(log.heights.count - corrected, 3, "the panel jumped: \(log.heights)")
         assertMovesOnce(log.heights, from: start, to: hosted.panel.frame.height)
@@ -206,6 +221,16 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await waitUntil { scrollViews(in: hosted.host).count == 1 && self.fitsContent(hosted) }
     }
 
+    private func finishSlide(_ clock: ManualSlideClock, _ hosted: HostedPopover) async throws {
+        try await waitUntil { clock.current != nil }
+        try await clock.finish()
+        try await waitUntil { scrollViews(in: hosted.host).count == 1 && self.fitsContent(hosted) }
+    }
+
+    private func pageHeights(_ hosted: HostedPopover) -> [CGFloat] {
+        scrollViews(in: hosted.host).map { $0.documentView?.frame.height ?? 0 }
+    }
+
     private func assertMovesOnce(_ heights: [CGFloat], from start: CGFloat, to end: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
         let path = [start] + heights
         let direction: CGFloat = end >= start ? 1 : -1
@@ -228,8 +253,8 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         return (document.frame.height + page.contentInsets.top + page.contentInsets.bottom).rounded()
     }
 
-    private func openWithController(accounts: [String], screen: PopoverScreen? = nil, log: HeightLog? = nil) async throws -> HostedPopover {
-        let hosted = try await hostPopover(accounts: accounts)
+    private func openWithController(accounts: [String], screen: PopoverScreen? = nil, log: HeightLog? = nil, clock: (any SlideClock)? = nil) async throws -> HostedPopover {
+        let hosted = try await hostPopover(accounts: accounts, slideClock: clock)
         let popover = hosted.popover
         let controller = PanelHeightController(
             panel: hosted.panel, defaults: hosted.defaults, currentPage: { PanelPage(popover.screen, tab: popover.dashboardTab) }

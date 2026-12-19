@@ -217,6 +217,48 @@ func scrollViews(in view: NSView) -> [NSScrollView] {
     [view as? NSScrollView].compactMap { $0 } + view.subviews.flatMap(scrollViews)
 }
 
+@MainActor
+final class ManualSlideClock: SlideClock {
+    struct Slide {
+        let animation: Animation
+        let progress: Binding<CGFloat>
+        let completion: (@MainActor () -> Void)?
+    }
+
+    private(set) var current: Slide?
+    private(set) var sleeps: [Duration] = []
+
+    func run(_ progress: Binding<CGFloat>, to target: CGFloat, animation: Animation, completion: (@MainActor () -> Void)?) {
+        current = Slide(animation: animation, progress: progress, completion: completion)
+    }
+
+    func sleep(for duration: Duration) async throws {
+        sleeps.append(duration)
+        try await Task.sleep(for: .seconds(3600))
+    }
+
+    func step(to fraction: CGFloat, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let slide = try XCTUnwrap(current, "no slide is running", file: file, line: line)
+        slide.progress.wrappedValue = fraction
+        let deadline = ContinuousClock.now + .seconds(30)
+        while abs(PanelHeightModifier.presented.progress - fraction) > 0.001 {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("the slide never presented \(fraction)", file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    }
+
+    func finish(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await step(to: 1, file: file, line: line)
+        let slide = current
+        current = nil
+        slide?.completion?()
+    }
+}
+
 struct HostedPopover {
     let panel: QuietMenuBarPanel
     let host: NSView
@@ -241,7 +283,7 @@ struct HostedPopover {
 }
 
 extension QuietWindowTestCase {
-    func hostPopover(accounts labels: [String]) async throws -> HostedPopover {
+    func hostPopover(accounts labels: [String], slideClock: (any SlideClock)? = nil) async throws -> HostedPopover {
         let defaults = isolatedDefaults()
         let accounts = labels.map { Account(kind: .claude, label: $0) }
         let source = StubUsageSource.percentLimits(accounts: accounts, plan: "Ultra")
@@ -253,6 +295,7 @@ extension QuietWindowTestCase {
             DashboardView()
                 .defaultAppStorage(defaults)
                 .environment(\.reduceAnimations, false)
+                .environment(\.slideClock, slideClock ?? SystemSlideClock())
                 .jackinUsageEnvironment(container)
                 .environment(\.colorScheme, .light)
         ))
