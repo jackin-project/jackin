@@ -10,9 +10,10 @@ use crate::state::{
 };
 use crate::view::priority::round2;
 use crate::view::{
-    AccountSpendPlan, ScheduleActionKind, SchedulePhase, SpendKind, SpendPriorityRow,
-    SpendPriorityStep, SpendRoute, StartState,
+    AccountSpendPlan, ExpectedMark, ExpectedReset, ScheduleActionKind, SchedulePhase, SpendKind,
+    SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState,
 };
+use jackin_core::HintTime;
 use jackin_usage_provider_core::Decimal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -29,10 +30,85 @@ pub struct UsageExportReport {
     pub spend_priority: Vec<SpendPriorityExport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spend_plan: Vec<SpendPlanExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_resets: Vec<ExpectedResetExport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub providers: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<RefreshSummaryExport>,
+}
+
+fn bounds(time: HintTime) -> (i64, Option<i64>) {
+    match time {
+        HintTime::At(at) | HintTime::By(at) | HintTime::Around(at) => (at.0, None),
+        HintTime::Between(range) => (range.from().0, Some(range.until().0)),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExpectedMarkExport {
+    pub id: String,
+    pub kind: &'static str,
+    pub form: &'static str,
+    pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_resets_at: Option<i64>,
+}
+
+impl From<ExpectedMark> for ExpectedMarkExport {
+    fn from(mark: ExpectedMark) -> Self {
+        let (at, until) = bounds(mark.time);
+        Self {
+            id: mark.hint.as_str().to_owned(),
+            kind: mark.kind.as_str(),
+            form: mark.time.form().as_str(),
+            at,
+            until,
+            provider_resets_at: mark.provider_resets_at.map(|ts| ts.0),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExpectedResetExport {
+    pub id: String,
+    pub provider: String,
+    pub accounts: Vec<String>,
+    pub kind: &'static str,
+    pub form: &'static str,
+    pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+}
+
+impl From<ExpectedReset> for ExpectedResetExport {
+    fn from(reset: ExpectedReset) -> Self {
+        let (at, until) = bounds(reset.time);
+        Self {
+            id: reset.id.as_str().to_owned(),
+            provider: reset.provider.as_str().to_owned(),
+            accounts: reset.accounts,
+            kind: reset.kind.as_str(),
+            form: reset.time.form().as_str(),
+            at,
+            until,
+            status: reset.status.as_str(),
+            note: reset.note,
+            url: reset.url,
+            created_at: reset.created_at.0,
+            zone: reset.zone,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -79,6 +155,8 @@ pub struct SpendPriorityExport {
     pub spare: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<SpendPriorityStepExport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_reset: Option<ExpectedMarkExport>,
 }
 
 impl From<SpendPriorityRow> for SpendPriorityExport {
@@ -110,6 +188,7 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             required_pct_per_hour: row.required_pct_per_hour.map(round2),
             spare: row.spare,
             steps,
+            expected_reset: row.expected.map(ExpectedMarkExport::from),
         }
     }
 }
@@ -165,6 +244,8 @@ pub struct SpendPlanExport {
     pub available_at: i64,
     pub current_action: String,
     pub phases: Vec<SchedulePhaseExport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_reset: Option<ExpectedMarkExport>,
 }
 
 impl From<AccountSpendPlan> for SpendPlanExport {
@@ -184,6 +265,7 @@ impl From<AccountSpendPlan> for SpendPlanExport {
                 .into_iter()
                 .map(SchedulePhaseExport::from)
                 .collect(),
+            expected_reset: plan.expected.map(ExpectedMarkExport::from),
         }
     }
 }
@@ -193,6 +275,8 @@ pub struct UsagePlanExport {
     pub schema: u32,
     pub generated_at: i64,
     pub spend_plan: Vec<SpendPlanExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_resets: Vec<ExpectedResetExport>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

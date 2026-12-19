@@ -197,6 +197,11 @@ pub enum UsageCommand {
     Local(UsageLocalArgs),
     #[command(about = "Install, open, check or remove the Jackin Usage macOS app")]
     App(UsageAppArgs),
+    #[command(
+        subcommand,
+        about = "Record resets that a provider announced but does not report yet"
+    )]
+    Hint(HintCommand),
     #[command(about = "Print a redacted usage report for sharing")]
     Share {
         #[arg(long, value_name = "NAME", help = "Share only one organization")]
@@ -251,6 +256,99 @@ pub enum UsageCommand {
         #[arg(help = "Reset number from the account inventory, starting at 1")]
         reset: std::num::NonZeroUsize,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HintCommand {
+    #[command(
+        about = "Record an announced reset so that Spend first can use it",
+        long_about = "Record a reset that a provider announced. Spend first treats the announced time as a deadline until the provider reports the reset, the time passes, or you remove the hint. Nothing contacts a provider and no saved reset is claimed."
+    )]
+    Add(HintAddArgs),
+    #[command(about = "List the recorded reset hints")]
+    Ls(JsonArg),
+    #[command(about = "Remove a recorded reset hint")]
+    Rm(HintRmArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct HintAddArgs {
+    #[arg(help = "Usage provider ID, for example codex or claude")]
+    pub provider: String,
+    #[command(flatten)]
+    pub when: HintWhen,
+    #[arg(
+        long,
+        value_name = "ZONE",
+        help = "IANA time zone of times without an offset, for example America/Los_Angeles"
+    )]
+    pub tz: Option<String>,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "KIND",
+        help = "What the reset does (default unknown, which counts as a refill)"
+    )]
+    pub kind: Option<HintKindArg>,
+    #[arg(
+        long = "account",
+        value_name = "ID|EMAIL",
+        help = "Account the hint applies to (repeatable, default all subscription accounts of the provider)"
+    )]
+    pub accounts: Vec<OrganizationMember>,
+    #[arg(long, value_name = "TEXT", help = "Note that is shown with the hint")]
+    pub note: Option<String>,
+    #[arg(long, value_name = "URL", help = "Link to the announcement")]
+    pub url: Option<String>,
+    #[arg(long, help = "Print JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct HintWhen {
+    #[arg(long, value_name = "TIME", help = "The reset happens at this time")]
+    pub at: Option<String>,
+    #[arg(
+        long,
+        value_name = "TIME",
+        help = "The reset happens no later than this time"
+    )]
+    pub by: Option<String>,
+    #[arg(long, value_name = "TIME", help = "The reset happens around this time")]
+    pub around: Option<String>,
+    #[arg(
+        long,
+        num_args = 2,
+        value_names = ["FROM", "UNTIL"],
+        help = "The reset happens between these two times"
+    )]
+    pub between: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum HintKindArg {
+    Refill,
+    Credit,
+    Unknown,
+}
+
+impl From<HintKindArg> for HintKind {
+    fn from(arg: HintKindArg) -> HintKind {
+        match arg {
+            HintKindArg::Refill => HintKind::Refill,
+            HintKindArg::Credit => HintKind::Credit,
+            HintKindArg::Unknown => HintKind::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct HintRmArgs {
+    #[arg(help = "Hint ID from jackin usage hint ls")]
+    pub id: HintId,
+    #[arg(long, help = "Print JSON")]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
