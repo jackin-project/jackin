@@ -10,21 +10,23 @@ import XCTest
 @MainActor
 final class PanelContentHeightTests: QuietWindowTestCase {
     func testThePanelFitsAccountsAndGrowsWithTheSlideBackToTheDashboard() async throws {
-        let hosted = try await openWithController(accounts: ["Personal"])
+        let clock = manualSlideClock()
+        let hosted = try await openWithController(accounts: ["Personal"], clock: clock)
         try await waitUntil { self.fitsContent(hosted) }
         let dashboard = try XCTUnwrap(scrollViews(in: hosted.host).first)
         let top = hosted.panel.frame.maxY
 
         withAnimation(Motion.modeSwitch) { hosted.popover.screen = .accounts }
-        try await waitUntil {
-            self.fitsContent(hosted) && scrollViews(in: hosted.host).first !== dashboard
-        }
+        try await finishSlide(clock, hosted)
         let accounts = try XCTUnwrap(scrollViews(in: hosted.host).first)
+        XCTAssertFalse(accounts === dashboard)
         let resting = hosted.panel.frame.height
         let barHeight = accounts.contentInsets.top
         XCTAssertGreaterThan(barHeight, 0)
 
         withAnimation(Motion.modeSwitch) { hosted.popover.screen = .dashboard }
+        try await clock.waitForSlide()
+        try await clock.step(to: 0.5)
         try await waitUntil {
             guard accounts.isDescendant(of: hosted.host) else { return false }
             let frame = hosted.host.convert(accounts.bounds, from: accounts)
@@ -32,34 +34,39 @@ final class PanelContentHeightTests: QuietWindowTestCase {
                 && accounts.contentInsets.top == barHeight
                 && hosted.panel.frame.height > resting + 1
         }
-        try await waitUntil { !accounts.isDescendant(of: hosted.host) && self.fitsContent(hosted) }
+        try await finishSlide(clock, hosted)
+        XCTAssertFalse(accounts.isDescendant(of: hosted.host))
         XCTAssertEqual(hosted.panel.frame.maxY, top)
     }
 
     func testCustomizeKeepsTheDashboardAndItsFooterInPlace() async throws {
+        useAccessibilityTree()
         let hosted = try await openWithController(accounts: ["Personal", "Work"])
         try await waitUntil(timeout: .seconds(10)) { hosted.dataStore.refreshingProviderIDs.isEmpty && self.fitsContent(hosted) }
         let dashboard = try XCTUnwrap(scrollViews(in: hosted.host).first)
         let frame = hosted.panel.frame
+        let content = contentHeight(hosted.host)
         let log = HeightLog(hosted.panel)
         let slideID = hosted.popover.screenSlideID
         for editing in [true, false] {
             hosted.popover.isCustomizingMenuBar = editing
-            try await settle(hosted)
+            try await waitForCustomizeButton(editing: editing, hosted)
             XCTAssertEqual(hosted.popover.screenSlideID, slideID)
             XCTAssertTrue(scrollViews(in: hosted.host).first === dashboard)
             XCTAssertGreaterThan(dashboard.contentInsets.bottom, 0)
+            XCTAssertEqual(contentHeight(hosted.host), content)
             XCTAssertEqual(hosted.panel.frame, frame)
             XCTAssertTrue(log.heights.isEmpty, "The footer moved through \(log.heights)")
         }
     }
 
     func testSwitchingToPriorityEndsCustomizationAndRestoresTheNormalTabHeight() async throws {
+        useAccessibilityTree()
         let hosted = try await openWithController(accounts: ["Personal", "Work"])
         try await waitUntil(timeout: .seconds(10)) { hosted.dataStore.refreshingProviderIDs.isEmpty && self.fitsContent(hosted) }
         let allUsage = hosted.panel.frame
         hosted.popover.isCustomizingMenuBar = true
-        try await settle(hosted)
+        try await waitForCustomizeButton(editing: true, hosted)
         hosted.popover.dashboardTab = .priority
         try await waitUntil { hosted.panel.frame != allUsage && self.fitsContent(hosted) }
         XCTAssertFalse(hosted.popover.isCustomizingMenuBar)
@@ -79,7 +86,8 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     }
 
     func testATabSwitchResizesThePanelInOneStep() async throws {
-        let hosted = try await openWithController(accounts: ["Personal", "Work", "Team"])
+        let clock = manualSlideClock()
+        let hosted = try await openWithController(accounts: ["Personal", "Work", "Team"], clock: clock)
         try await waitUntil(timeout: .seconds(10)) { hosted.dataStore.refreshingProviderIDs.isEmpty && self.fitsContent(hosted) }
         let from = hosted.popover.dashboardTab
         let to: DashboardTab = from == .priority ? .allUsage : .priority
@@ -89,21 +97,20 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         let segmentWidth = (PanelMetrics.width - 2 * PanelMetrics.margin) / 2
         let index = CGFloat(DashboardTab.allCases.firstIndex(of: to) ?? 0)
         click(CGPoint(x: PanelMetrics.margin + segmentWidth * (index + 0.5), y: PanelMetrics.margin + 14), hosted.panel, hosted.host)
-        try await waitUntil { hosted.popover.dashboardTab == to && abs(hosted.panel.frame.height - start) > 1 }
-        try await Task.sleep(for: .milliseconds(700))
-        try await waitUntil { self.fitsContent(hosted) }
+        try await waitUntil { hosted.popover.dashboardTab == to && abs(hosted.panel.frame.height - start) > 1 && self.fitsContent(hosted) }
 
+        XCTAssertNil(clock.requested, "a tab switch started a slide")
         XCTAssertEqual(log.heights.count, 1, "the panel animated through \(log.heights)")
     }
 
     func testAScreenSlideEndsAtTheNavigationPace() async throws {
-        let clock = ManualSlideClock()
+        let clock = manualSlideClock()
         let hosted = try await openWithController(accounts: ["Personal"], clock: clock)
         try await waitUntil { self.fitsContent(hosted) }
 
         hosted.popover.toggle(.accounts)
         try await clock.waitForSlide()
-        XCTAssertTrue(clock.current?.animation == Motion.navigation)
+        XCTAssertTrue(clock.requested == Motion.navigation)
         try await clock.step(to: 0.5)
         try await waitUntil { scrollViews(in: hosted.host).count == 2 }
         try await clock.finish()
@@ -111,7 +118,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     }
 
     func testAHeightCorrectedMidSlideNeverOvershoots() async throws {
-        let clock = ManualSlideClock()
+        let clock = manualSlideClock()
         let hosted = try await openWithController(accounts: ["Personal", "Work"], clock: clock)
         try await waitUntil { self.fitsContent(hosted) }
         for _ in 1...2 {
@@ -124,10 +131,9 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         hosted.popover.toggle(.accounts)
         try await clock.waitForSlide()
         try await clock.step(to: 0.3)
-        try await waitUntil { scrollViews(in: hosted.host).count == 2 }
-        let pages = pageHeights(hosted)
+        let target = PanelHeightModifier.presented.target
         hosted.addAccount("Team")
-        try await waitUntil { self.pageHeights(hosted) != pages }
+        try await waitUntil { PanelHeightModifier.presented.target != target }
         try await clock.step(to: 0.6)
         try await finishSlide(clock, hosted)
 
@@ -135,7 +141,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     }
 
     func testASlideStartedRightAfterOpeningAnimates() async throws {
-        let clock = ManualSlideClock()
+        let clock = manualSlideClock()
         let hosted = try await openWithController(accounts: ["Personal", "Work"], clock: clock)
         try await waitUntil { abs(hosted.panel.frame.height - PanelHeightController.defaultHeight) > 1 }
         try await clock.waitForSleep()
@@ -143,15 +149,16 @@ final class PanelContentHeightTests: QuietWindowTestCase {
 
         let start = hosted.panel.frame.height
         let log = HeightLog(hosted.panel)
+        let dashboard = PanelHeightModifier.presented.target
         hosted.popover.toggle(.accounts)
         try await clock.waitForSlide()
         try await clock.step(to: 0.05)
-        try await waitUntil { scrollViews(in: hosted.host).count == 2 }
-        let pages = pageHeights(hosted)
+        try await waitUntil { PanelHeightModifier.presented.target != dashboard }
+        let accounts = PanelHeightModifier.presented.target
         hosted.addAccount("Team")
-        try await waitUntil { self.pageHeights(hosted) != pages }
+        try await waitUntil { PanelHeightModifier.presented.target != accounts }
         let corrected = log.heights.count
-        for step in 1..<10 { try await clock.step(to: CGFloat(step) / 10) }
+        for step in 1..<10 { try await clock.step(to: Double(step) / 10) }
         try await finishSlide(clock, hosted)
 
         XCTAssertGreaterThan(log.heights.count - corrected, 3, "the panel jumped: \(log.heights)")
@@ -159,10 +166,11 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     }
 
     func testOpeningAnAccountNeverReversesDirection() async throws {
-        let hosted = try await openWithController(accounts: ["Personal"])
+        let clock = manualSlideClock()
+        let hosted = try await openWithController(accounts: ["Personal"], clock: clock)
         try await waitUntil { self.fitsContent(hosted) }
         hosted.popover.toggle(.accounts)
-        try await settle(hosted)
+        try await finishSlide(clock, hosted)
         let page = try XCTUnwrap(scrollViews(in: hosted.host).first)
         let footer = page.contentInsets.bottom
         XCTAssertGreaterThan(footer, 0)
@@ -170,37 +178,57 @@ final class PanelContentHeightTests: QuietWindowTestCase {
 
         let list = hosted.panel.frame.height
         var log = HeightLog(hosted.panel)
+        var insets = BottomInsetLog(page)
+        var target = PanelHeightModifier.presented.target
         hosted.popover.customizeProviderID = id
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(page.contentInsets.bottom, 0, "the footer's space is still animating away")
-        try await settle(hosted)
+        try await clock.waitForSlide()
+        try await waitUntil { PanelHeightModifier.presented.target != target && !insets.values.isEmpty }
+        XCTAssertEqual(page.contentInsets.bottom, 0, "the footer's space is waiting for the slide")
+        try await runSlide(clock, hosted)
         let account = hosted.panel.frame.height
         XCTAssertGreaterThan(abs(account - list), 20)
+        XCTAssertEqual(insets.values, [0], "the footer's space animated away")
         assertMovesOnce(log.heights, from: list, to: account)
 
         log = HeightLog(hosted.panel)
+        insets = BottomInsetLog(page)
+        target = PanelHeightModifier.presented.target
         hosted.popover.back()
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(page.contentInsets.bottom, footer, "the footer's space is still animating in")
-        try await settle(hosted)
+        try await clock.waitForSlide()
+        try await waitUntil { PanelHeightModifier.presented.target != target && !insets.values.isEmpty }
+        XCTAssertEqual(page.contentInsets.bottom, footer, "the footer's space is waiting for the slide")
+        try await runSlide(clock, hosted)
         XCTAssertEqual(hosted.panel.frame.height, list, accuracy: 1)
+        XCTAssertEqual(insets.values, [footer], "the footer's space animated in")
         assertMovesOnce(log.heights, from: account, to: hosted.panel.frame.height)
     }
 
     func testGoingBackMidPushTurnsAroundWhereThePanelIs() async throws {
-        let hosted = try await openWithController(accounts: ["Personal"])
+        let clock = manualSlideClock()
+        let hosted = try await openWithController(accounts: ["Personal"], clock: clock)
         try await waitUntil { self.fitsContent(hosted) }
         hosted.popover.toggle(.accounts)
-        try await settle(hosted)
+        try await finishSlide(clock, hosted)
         let list = hosted.panel.frame.height
         let id = try XCTUnwrap(hosted.accounts.first).cardID
 
+        let listTarget = PanelHeightModifier.presented.target
         hosted.popover.customizeProviderID = id
+        try await clock.waitForSlide()
+        try await waitUntil { PanelHeightModifier.presented.target != listTarget }
+        let accountTarget = PanelHeightModifier.presented.target
+        try await clock.step(to: 0.5)
         try await waitUntil { hosted.panel.frame.height > list + 40 }
         let turn = hosted.panel.frame.height
+        XCTAssertLessThan(turn, accountTarget - 1, "the push had already landed")
         let log = HeightLog(hosted.panel)
+        clock.forgetRequest()
         hosted.popover.back()
-        try await settle(hosted)
+        try await clock.waitForSlide()
+        try await waitUntil { PanelHeightModifier.presented.target != accountTarget }
+        try await clock.step(to: 0)
+        XCTAssertEqual(hosted.panel.frame.height, turn, accuracy: 1, "the panel jumped as it turned around")
+        try await runSlide(clock, hosted)
 
         let first = try XCTUnwrap(log.heights.first)
         XCTAssertLessThan(first - turn, 20, "the panel jumped from \(turn) to \(first)")
@@ -209,17 +237,18 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     }
 
     func testOpeningOnAnotherScreenTakesItsHeightInOneStep() async throws {
+        let clock = manualSlideClock()
         let log = HeightLog(nil)
-        let hosted = try await openWithController(accounts: ["Personal", "Work"], screen: .accounts, log: log)
+        let hosted = try await openWithController(accounts: ["Personal", "Work"], screen: .accounts, log: log, clock: clock)
+        try await clock.waitForSleep()
+        try await clock.waitForSlide()
+        let target = PanelHeightModifier.presented.target
         hosted.addAccount("Team")
-        try await settle(hosted)
+        try await waitUntil { PanelHeightModifier.presented.target != target }
+        try await runSlide(clock, hosted)
 
+        XCTAssertEqual(hosted.accounts.count, 3)
         XCTAssertLessThanOrEqual(log.heights.count, 2, "the panel animated open: \(log.heights)")
-    }
-
-    private func settle(_ hosted: HostedPopover) async throws {
-        try await Task.sleep(for: .milliseconds(400))
-        try await waitUntil { scrollViews(in: hosted.host).count == 1 && self.fitsContent(hosted) }
     }
 
     private func finishSlide(_ clock: ManualSlideClock, _ hosted: HostedPopover) async throws {
@@ -228,8 +257,17 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await waitUntil { scrollViews(in: hosted.host).count == 1 && self.fitsContent(hosted) }
     }
 
-    private func pageHeights(_ hosted: HostedPopover) -> [CGFloat] {
-        scrollViews(in: hosted.host).map { $0.documentView?.frame.height ?? 0 }
+    private func runSlide(_ clock: ManualSlideClock, _ hosted: HostedPopover) async throws {
+        for fraction in [0.25, 0.5, 0.75] { try await clock.step(to: fraction) }
+        try await finishSlide(clock, hosted)
+    }
+
+    private func waitForCustomizeButton(editing: Bool, _ hosted: HostedPopover) async throws {
+        let label = editing ? "Done" : "Customize Menu Bar"
+        try await waitUntil {
+            hosted.host.layoutSubtreeIfNeeded()
+            return self.accessibilityTexts(in: hosted.host).contains(label)
+        }
     }
 
     private func assertMovesOnce(_ heights: [CGFloat], from start: CGFloat, to end: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
@@ -272,6 +310,26 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         XCTAssertEqual(hosted.panel.frame.maxY, (button.minY - PanelGeometry.topGap).rounded(.down))
         XCTAssertFalse(NSScreen.screens.contains { $0.frame.intersects(hosted.panel.frame) })
         return hosted
+    }
+}
+
+@MainActor
+private final class BottomInsetLog {
+    private(set) var values: [CGFloat] = []
+    private var last: CGFloat
+    private var observation: NSKeyValueObservation?
+
+    init(_ scroll: NSScrollView) {
+        last = scroll.contentInsets.bottom
+        observation = scroll.observe(\.contentInsets) { [weak self] scroll, _ in
+            MainActor.assumeIsolated { self?.record(scroll.contentInsets.bottom) }
+        }
+    }
+
+    private func record(_ inset: CGFloat) {
+        guard inset != last else { return }
+        last = inset
+        values.append(inset)
     }
 }
 

@@ -217,48 +217,94 @@ func scrollViews(in view: NSView) -> [NSScrollView] {
     [view as? NSScrollView].compactMap { $0 } + view.subviews.flatMap(scrollViews)
 }
 
-@MainActor
-final class ManualSlideClock: SlideClock {
-    struct Slide {
-        let animation: Animation
-        let progress: Binding<CGFloat>
-        let completion: (@MainActor () -> Void)?
+final class SlideDial: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (fraction: 0.0, sampled: -1.0))
+
+    var isSampled: Bool { state.withLock { $0.sampled == $0.fraction } }
+
+    func advance(to fraction: Double) {
+        state.withLock { $0.fraction = max($0.fraction, fraction) }
     }
 
-    private(set) var current: Slide?
+    func sample() -> Double {
+        state.withLock {
+            $0.sampled = $0.fraction
+            return $0.fraction
+        }
+    }
+}
+
+struct SteppedAnimation: CustomAnimation {
+    let dial: SlideDial
+
+    static func == (lhs: SteppedAnimation, rhs: SteppedAnimation) -> Bool { lhs.dial === rhs.dial }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(dial))
+    }
+
+    func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
+        let fraction = dial.sample()
+        guard fraction < 1 else { return nil }
+        var result = value
+        result.scale(by: fraction)
+        return result
+    }
+}
+
+@MainActor
+final class ManualSlideClock: SlideClock {
+    private(set) var requested: Animation?
     private(set) var sleeps: [Duration] = []
+    private var running: [SlideDial] = []
+    private var parked: [Task<Void, any Error>] = []
 
     func run(_ progress: Binding<CGFloat>, to target: CGFloat, animation: Animation, completion: (@MainActor () -> Void)?) {
-        current = Slide(animation: animation, progress: progress, completion: completion)
+        let dial = SlideDial()
+        running.append(dial)
+        requested = animation
+        SystemSlideClock().run(progress, to: target, animation: Animation(SteppedAnimation(dial: dial)), completion: completion)
     }
 
     func sleep(for duration: Duration) async throws {
         sleeps.append(duration)
-        try await Task.sleep(for: .seconds(3600))
+        let park = Task { try await Task.sleep(for: .seconds(3600)) }
+        parked.append(park)
+        try await park.value
+    }
+
+    func tearDown() {
+        parked.forEach { $0.cancel() }
+        parked = []
+        running.forEach { $0.advance(to: 1) }
+        running = []
+    }
+
+    func forgetRequest() {
+        requested = nil
     }
 
     func waitForSlide(file: StaticString = #filePath, line: UInt = #line) async throws {
-        try await wait(for: "no slide started", file: file, line: line) { current != nil }
+        try await wait(for: "no slide started", file: file, line: line) { requested != nil }
     }
 
     func waitForSleep(file: StaticString = #filePath, line: UInt = #line) async throws {
         try await wait(for: "nothing slept on the clock", file: file, line: line) { !sleeps.isEmpty }
     }
 
-    func step(to fraction: CGFloat, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let slide = try XCTUnwrap(current, "no slide is running", file: file, line: line)
-        slide.progress.wrappedValue = fraction
-        try await wait(for: "the slide never presented \(fraction)", file: file, line: line) {
-            abs(PanelHeightModifier.presented.progress - fraction) <= 0.001
+    func step(to fraction: Double, file: StaticString = #filePath, line: UInt = #line) async throws {
+        XCTAssertFalse(running.isEmpty, "no slide is running", file: file, line: line)
+        running.forEach { $0.advance(to: fraction) }
+        try await wait(for: "the slide never reached \(fraction)", file: file, line: line) {
+            running.allSatisfy(\.isSampled) && (fraction < 1 || PanelHeightModifier.presented.progress == 1)
         }
         await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
     }
 
     func finish(file: StaticString = #filePath, line: UInt = #line) async throws {
         try await step(to: 1, file: file, line: line)
-        let slide = current
-        current = nil
-        slide?.completion?()
+        running = []
+        requested = nil
     }
 
     private func wait(for failure: String, file: StaticString, line: UInt, _ happened: () -> Bool) async throws {
@@ -270,6 +316,15 @@ final class ManualSlideClock: SlideClock {
             }
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+}
+
+extension XCTestCase {
+    @MainActor
+    func manualSlideClock() -> ManualSlideClock {
+        let clock = ManualSlideClock()
+        addTeardownBlock { @MainActor in clock.tearDown() }
+        return clock
     }
 }
 
