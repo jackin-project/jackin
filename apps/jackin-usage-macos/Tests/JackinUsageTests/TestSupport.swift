@@ -217,6 +217,132 @@ func scrollViews(in view: NSView) -> [NSScrollView] {
     [view as? NSScrollView].compactMap { $0 } + view.subviews.flatMap(scrollViews)
 }
 
+extension Duration {
+    static let hangGuard = Duration.seconds(30)
+}
+
+final class SlideDial: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (fraction: 0.0, sampled: -1.0))
+
+    var isSampled: Bool { state.withLock { $0.sampled == $0.fraction } }
+
+    func advance(to fraction: Double) {
+        state.withLock { $0.fraction = max($0.fraction, fraction) }
+    }
+
+    func sample() -> Double {
+        state.withLock {
+            $0.sampled = $0.fraction
+            return $0.fraction
+        }
+    }
+}
+
+struct SteppedAnimation: CustomAnimation {
+    let dial: SlideDial
+
+    static func == (lhs: SteppedAnimation, rhs: SteppedAnimation) -> Bool { lhs.dial === rhs.dial }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(dial))
+    }
+
+    func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
+        let fraction = dial.sample()
+        guard fraction < 1 else { return nil }
+        var result = value
+        result.scale(by: fraction)
+        return result
+    }
+}
+
+@MainActor
+final class ManualSlideClock: SlideClock {
+    private(set) var requested: Animation?
+    private(set) var sleeps: [Duration] = []
+    private var running: [SlideDial] = []
+    private var sleepers: [CheckedContinuation<Void, Never>] = []
+    private var woken = 0
+
+    func run(_ progress: Binding<CGFloat>, to target: CGFloat, animation: Animation, completion: (@MainActor () -> Void)?) {
+        let dial = SlideDial()
+        running.append(dial)
+        requested = animation
+        SystemSlideClock.shared.run(progress, to: target, animation: Animation(SteppedAnimation(dial: dial)), completion: completion)
+    }
+
+    func sleep(for duration: Duration) async throws {
+        sleeps.append(duration)
+        await withCheckedContinuation { sleepers.append($0) }
+        woken += 1
+    }
+
+    func releaseSleeps(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await waitForSleep(file: file, line: line)
+        resumeSleepers()
+        try await wait(for: "a released sleep never returned", file: file, line: line) { woken == sleeps.count }
+    }
+
+    func tearDown() {
+        resumeSleepers()
+        running.forEach { $0.advance(to: 1) }
+        running = []
+    }
+
+    func forgetRequest() {
+        requested = nil
+    }
+
+    func waitForSlide(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await wait(for: "no slide started", file: file, line: line) { requested != nil }
+    }
+
+    func waitForSleep(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await wait(for: "nothing slept on the clock", file: file, line: line) { !sleeps.isEmpty }
+    }
+
+    func step(to fraction: Double, file: StaticString = #filePath, line: UInt = #line) async throws {
+        XCTAssertFalse(running.isEmpty, "no slide is running", file: file, line: line)
+        running.forEach { $0.advance(to: fraction) }
+        try await wait(for: "the slide never reached \(fraction)", file: file, line: line) {
+            running.allSatisfy(\.isSampled) && (fraction < 1 || PanelHeightModifier.presented.progress == 1)
+        }
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    }
+
+    func finish(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await step(to: 1, file: file, line: line)
+        running = []
+        requested = nil
+    }
+
+    private func resumeSleepers() {
+        let released = sleepers
+        sleepers = []
+        released.forEach { $0.resume() }
+    }
+
+    private func wait(for failure: String, file: StaticString, line: UInt, _ happened: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .hangGuard
+        while !happened() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail(failure, file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+}
+
+extension XCTestCase {
+    @MainActor
+    func manualSlideClock() -> ManualSlideClock {
+        let clock = ManualSlideClock()
+        addTeardownBlock { @MainActor in clock.tearDown() }
+        return clock
+    }
+}
+
 struct HostedPopover {
     let panel: QuietMenuBarPanel
     let host: NSView
@@ -241,7 +367,7 @@ struct HostedPopover {
 }
 
 extension QuietWindowTestCase {
-    func hostPopover(accounts labels: [String]) async throws -> HostedPopover {
+    func hostPopover(accounts labels: [String], slideClock: (any SlideClock)? = nil) async throws -> HostedPopover {
         let defaults = isolatedDefaults()
         let accounts = labels.map { Account(kind: .claude, label: $0) }
         let source = StubUsageSource.percentLimits(accounts: accounts, plan: "Ultra")
@@ -253,6 +379,7 @@ extension QuietWindowTestCase {
             DashboardView()
                 .defaultAppStorage(defaults)
                 .environment(\.reduceAnimations, false)
+                .environment(\.slideClock, slideClock ?? SystemSlideClock.shared)
                 .jackinUsageEnvironment(container)
                 .environment(\.colorScheme, .light)
         ))

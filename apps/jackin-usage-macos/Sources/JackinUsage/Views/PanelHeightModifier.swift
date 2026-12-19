@@ -9,6 +9,7 @@ struct PanelHeightModifier: GeometryEffect {
     struct Presented: Sendable {
         var height: CGFloat = 0
         var progress: CGFloat = 1
+        var target: CGFloat = 0
     }
 
     nonisolated static var presented: Presented {
@@ -38,7 +39,7 @@ struct PanelHeightModifier: GeometryEffect {
     }
 
     private func present() {
-        Self.presented = Presented(height: height, progress: progress)
+        Self.presented = Presented(height: height, progress: progress, target: to)
         PanelHeightBridge.push(height)
     }
 }
