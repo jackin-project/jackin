@@ -26,6 +26,32 @@ const SECONDS_PER_DAY: i64 = 86_400;
 pub struct Timestamp(pub i64);
 
 impl Timestamp {
+    pub fn parse_rfc3339_utc(text: &str) -> Option<Timestamp> {
+        let bytes = text.as_bytes();
+        if bytes.len() != 20 {
+            return None;
+        }
+        let field = |from: usize, to: usize| -> Option<i64> {
+            let digits = bytes.get(from..to)?;
+            digits.iter().all(u8::is_ascii_digit).then(|| {
+                digits
+                    .iter()
+                    .fold(0, |total, digit| total * 10 + i64::from(digit - b'0'))
+            })
+        };
+        let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
+        let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
+        let shifted_year = year - i64::from(month <= 2);
+        let era = shifted_year.div_euclid(400);
+        let year_of_era = shifted_year - era * 400;
+        let month_index = if month > 2 { month - 3 } else { month + 9 };
+        let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        let days = era * 146_097 + day_of_era - 719_468;
+        let parsed = Timestamp(days * SECONDS_PER_DAY + hour * 3_600 + minute * 60 + second);
+        (parsed.rfc3339() == text).then_some(parsed)
+    }
+
     pub fn rfc3339(self) -> String {
         let days = self.0.div_euclid(SECONDS_PER_DAY);
         let seconds = self.0.rem_euclid(SECONDS_PER_DAY);
