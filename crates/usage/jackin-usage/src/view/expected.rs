@@ -320,8 +320,12 @@ fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
         .chain(&account.hidden_meters)
         .filter(long)
         .collect();
-    let decisive = account
-        .absent_windows
+    let absent = if windows.is_empty() {
+        &account.last_windows
+    } else {
+        &account.absent_windows
+    };
+    let decisive = absent
         .iter()
         .find(|(_, absent)| absent.decides)
         .map(|(window, _)| window)
@@ -332,15 +336,10 @@ fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
     let mut watched = windows
         .into_iter()
         .map(|meter| &meter.key)
-        .chain(account.absent_windows.keys())
+        .chain(absent.keys())
         .peekable();
-    if watched.peek().is_none() {
-        return account
-            .provider_resets
-            .values()
-            .any(|reset_at| *reset_at > created_at);
-    }
-    watched.all(|window| was_reset(&account.provider_resets, window, created_at))
+    watched.peek().is_some()
+        && watched.all(|window| was_reset(&account.provider_resets, window, created_at))
 }
 
 pub(super) fn when_text(time: HintTime, now: Timestamp, utc_offset_secs: i32) -> String {

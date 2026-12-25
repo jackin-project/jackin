@@ -322,6 +322,7 @@ fn quota(
         }),
         provider_resets: body.map_or_default(observed::provider_resets),
         absent_windows: body.map_or_default(|body| observed::absent_windows(body, now)),
+        last_windows: body.map_or_default(observed::last_windows),
     }
 }
 

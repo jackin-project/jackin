@@ -842,3 +842,31 @@ fn a_plan_confirmed_after_the_fall_is_used_when_the_level_returns() -> Result<()
     assert_eq!(status(&story, &filter, EMPTY + 1_260)?, HintStatus::Landed);
     Ok(())
 }
+
+#[test]
+fn a_hint_waits_for_each_window_also_when_only_a_balance_is_left() -> Result<()> {
+    let both = |gemini: f64, other: f64| {
+        let mut reading = Reading::weekly(0.0, END).all_read();
+        reading.0["resources"] = json!({"gemini-weekly": window(gemini, END),
+            "3p-weekly": window(other, END)});
+        reading
+    };
+    let balance = json!({"plan": "Pro", "resources": {"credits":
+        {"kind": "balance", "currency": "USD", "available": 5.0}}});
+    for (left, expected) in [(80.0, HintStatus::Active), (0.0, HintStatus::Landed)] {
+        let story = Story::begin(UsageProvider::Antigravity, FULL, &both(80.0, 80.0))?;
+        let filter = hinted_for(
+            Provider::Antigravity,
+            &[story.id],
+            RECORDED,
+            END + 10 * HOUR,
+        )?;
+        story.then(EMPTY, &both(0.0, left))?;
+        assert_eq!(status(&story, &filter, EMPTY + 60)?, expected, "{left}");
+        for at in [EMPTY + HOUR, END + HOUR] {
+            story.then(at, &Reading(balance.clone()))?;
+            assert_eq!(status(&story, &filter, at + 60)?, expected, "{left}");
+        }
+    }
+    Ok(())
+}

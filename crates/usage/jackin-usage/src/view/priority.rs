@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use jackin_core::{HintForm, Timestamp};
 use serde::Serialize;
@@ -1574,20 +1574,9 @@ fn held_mark(
         .meters()
         .chain(&account.hidden_meters)
         .find(|meter| {
-            let burn = timing::full_burn_secs(meter.window_secs);
-            let first = expected.time.end().0.saturating_add(burn);
-            let waiting: u128 = ready
-                .iter()
-                .filter(|other| {
-                    reset_matches_meter(other.kind, meter)
-                        && (first..=reset.expires_at.0).contains(&other.expires_at.0)
-                })
-                .map(ReadyReset::count)
-                .sum();
-            let work = burn.saturating_mul(i64::try_from(waiting).unwrap_or(i64::MAX));
             expected::covers(meter, expected.at)
                 && reset_matches_meter(reset.kind, meter)
-                && reset.expires_at.0 >= first.max(expected.time.end().0.saturating_add(work))
+                && held_ends(&ready, meter, expected.time.end()).contains(&reset.expires_at)
         })
         .map(|meter| ExpectedMark {
             hint: expected.hint.clone(),
@@ -1595,6 +1584,24 @@ fn held_mark(
             time: expected.time,
             provider_resets_at: meter.resets_at,
         })
+}
+
+fn held_ends(ready: &[ReadyReset<'_>], meter: &Meter, reset_at: Timestamp) -> BTreeSet<Timestamp> {
+    let burn = timing::full_burn_secs(meter.window_secs);
+    let mut free_at = reset_at.0;
+    let mut held = BTreeSet::new();
+    for reset in ready {
+        if !reset_matches_meter(reset.kind, meter) {
+            continue;
+        }
+        let count = i64::try_from(reset.count()).unwrap_or(i64::MAX);
+        let done_at = free_at.saturating_add(burn.saturating_mul(count));
+        if done_at <= reset.expires_at.0 {
+            free_at = done_at;
+            held.insert(reset.expires_at);
+        }
+    }
+    held
 }
 
 fn held_reset_step(view: &UsageView, reset: &ReadyReset<'_>, mark: ExpectedMark) -> Step {

@@ -128,6 +128,7 @@ pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter
         observed: Vec::new(),
         provider_resets: std::collections::BTreeMap::new(),
         absent_windows: std::collections::BTreeMap::new(),
+        last_windows: std::collections::BTreeMap::new(),
         meter_trees,
         hidden_meters: Vec::new(),
         notes,

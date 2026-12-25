@@ -859,28 +859,44 @@ async fn a_reset_claimed_here_is_no_gift_while_the_provider_still_lists_it() -> 
             .await?,
         ClaimOutcome::Spent
     );
+    let cause = |db: &AccountRegistry, id| -> Result<Value> {
+        for (account, fetched_at, snapshot) in db.snapshots()? {
+            if account.id == id {
+                let exported = jackin_usage::export::snapshot_account(
+                    &account,
+                    fetched_at,
+                    snapshot.as_ref(),
+                    now.0 + 120,
+                );
+                return Ok(exported["observed_resets"][0]["cause"].clone());
+            }
+        }
+        Err("no such account".into())
+    };
+    assert_eq!(cause(&db, id)?, "unknown");
+    let late = db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::ChatGpt,
+        None,
+        "added after the claim",
+        &CandidateIdentity::OAuth(Some("late".into())),
+        &bytes,
+        (now.0, &before),
+    )?;
+    store.execute(
+        "UPDATE accounts SET email='one@example.com' WHERE id=?1",
+        [late.to_string()],
+    )?;
+    mirrors.push((late, "added after the claim", "unknown"));
+    db.remove(id)?;
     let mut after = before.clone();
     after["resources"]["weekly"]["used"] = json!(0.0);
     after["confirmed"] = json!({"plan": true, "saved_resets": true});
     for (mirror, _, _) in &mirrors {
         db.put_snapshot(*mirror, db.version(*mirror)?, now.0 + 60, &after)?;
     }
-    for (account, fetched_at, snapshot) in db.snapshots()? {
-        let expected = mirrors
-            .iter()
-            .find(|(mirror, _, _)| *mirror == account.id)
-            .map_or("unknown", |(_, _, cause)| *cause);
-        let exported = jackin_usage::export::snapshot_account(
-            &account,
-            fetched_at,
-            snapshot.as_ref(),
-            now.0 + 120,
-        );
-        assert_eq!(
-            exported["observed_resets"][0]["cause"], expected,
-            "{}",
-            account.label
-        );
+    for (mirror, name, expected) in mirrors {
+        assert_eq!(cause(&db, mirror)?, expected, "{name}");
     }
     Ok(())
 }

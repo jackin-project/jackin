@@ -235,15 +235,18 @@ fn advance(
         records.extend(fresh);
     }
     track_entitlement(provider, prior, at, snapshot);
-    let mut absent = absent_windows(prior, Timestamp(at));
+    let mut absent = last_windows(prior);
     let known = long_windows(provider, prior, at);
     let decisive = decisive_window(known.values()).map(|meter| meter.key.clone());
     absent.extend(known.into_iter().filter_map(|(window, meter)| {
         let latest = at.saturating_add(i64::from(meter.window_secs?));
         let ends_at = meter.resets_at.map_or(latest, |end| end.0);
         let decides = decisive.as_ref() == Some(&window);
-        (ends_at > at).then_some((window, AbsentWindow { ends_at, decides }))
+        Some((window, AbsentWindow { ends_at, decides }))
     }));
+    if !new.is_empty() {
+        absent.retain(|_, window| window.ends_at > at);
+    }
     absent.retain(|window, _| !new.contains_key(window));
     if !absent.is_empty() {
         snapshot[ABSENT] = json!(absent);
@@ -728,10 +731,13 @@ pub(super) fn decisive_window<'a>(
 }
 
 pub(crate) fn absent_windows(snapshot: &Value, now: Timestamp) -> BTreeMap<String, AbsentWindow> {
-    let mut absent: BTreeMap<String, AbsentWindow> =
-        BTreeMap::deserialize(&snapshot[ABSENT]).unwrap_or_default();
+    let mut absent = last_windows(snapshot);
     absent.retain(|_, window| window.ends_at > now.0);
     absent
+}
+
+pub(crate) fn last_windows(snapshot: &Value) -> BTreeMap<String, AbsentWindow> {
+    BTreeMap::deserialize(&snapshot[ABSENT]).unwrap_or_default()
 }
 
 fn tone(reset: &ObservedReset) -> Tone {

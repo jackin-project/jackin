@@ -525,13 +525,21 @@ fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first
         let held = row.steps.iter().any(|step| kept(&step.recommendation));
         assert_eq!(held, waits, "two resets, {expires}");
     }
-    let readings = [Reading::codex(ONE, "one@example.com", 100.0)
-        .reset(T + 25 * HOUR)
-        .reset(T + 26 * HOUR)];
-    let view = view_of(&readings, Recorded::by_t().hints()?, ANNOUNCED)?;
-    let steps = row(&view, ONE)?.steps;
-    let held = steps.iter().filter(|step| kept(&step.recommendation));
-    assert_eq!(held.count(), 1, "only one fits: {steps:?}");
+    for (ends, fitting) in [
+        (&[25, 26][..], 1),
+        (&[26, 70], 2),
+        (&[25, 26, 70], 2),
+        (&[25, 26, 27, 49], 2),
+    ] {
+        let reading = ends.iter().fold(
+            Reading::codex(ONE, "one@example.com", 100.0),
+            |reading, end| reading.reset(T + end * HOUR),
+        );
+        let view = view_of(&[reading], Recorded::by_t().hints()?, ANNOUNCED)?;
+        let steps = row(&view, ONE)?.steps;
+        let held = steps.iter().filter(|step| kept(&step.recommendation));
+        assert_eq!(held.count(), fitting, "{ends:?}: {steps:?}");
+    }
     let (deadline, hinted) = plans(T + DAY, 20.0, true)?;
     assert_eq!(deadline, Timestamp(T));
     assert!(hinted.iter().any(kept), "{hinted:?}");
