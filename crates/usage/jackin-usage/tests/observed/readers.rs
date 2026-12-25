@@ -536,3 +536,49 @@ async fn claude_keeps_the_known_saved_resets_over_a_reply_without_a_list() -> Re
     assert_eq!(claude.cause(fallen + 60)?, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn claude_reads_the_week_from_the_list_of_limits_when_its_own_field_is_empty() -> Result<()> {
+    let mut claude = Reader::new(UsageProvider::Claude, Provider::Claude).await?;
+    claude.get("/api/oauth/organizations", Route::status(403));
+    claude.get(CLAUDE_USAGE, claude_week(90));
+    claude.get(CLAUDE_RESETS, claude_resets(&[]));
+    claude.get(CLAUDE_PROFILE, claude_plan("claude_max"));
+    claude.read(FULL).await?;
+    let limits = json!({"seven_day": null, "limits": [
+        {"kind": "weekly_all", "percent": 0, "resets_at": utc(END)}]});
+    claude.get(CLAUDE_USAGE, ok(&limits));
+    claude.read(FULL + DAY).await?;
+    assert_eq!(claude.cause(FULL + DAY + 60)?.as_deref(), PROVIDER);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disputed_list_of_saved_resets_is_no_ground_for_a_gift() -> Result<()> {
+    let empty = || Some(openai_resets(&[], 0));
+    let mut openai = Reader::new(UsageProvider::ChatGpt, Provider::Codex).await?;
+    openai.get(OPENAI_USAGE, openai_week(90, empty()));
+    openai.get(OPENAI_RESETS, ok(&openai_resets(&[EXPIRES], 1)));
+    openai.read(FULL).await?;
+    let due = FULL + 2 * HOUR;
+    openai.get(OPENAI_USAGE, openai_week(0, empty()));
+    openai.get(OPENAI_RESETS, ok(&openai_resets(&[], 0)));
+    openai.read(due).await?;
+    assert_eq!(openai.cause(due + 60)?.as_deref(), UNKNOWN);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_grant_in_the_usage_confirms_against_an_undisputed_older_list() -> Result<()> {
+    let three = [EXPIRES, EXPIRES + DAY, EXPIRES + 2 * DAY];
+    let due = FULL + 2 * HOUR;
+    let mut openai = Reader::new(UsageProvider::ChatGpt, Provider::Codex).await?;
+    openai.get(OPENAI_USAGE, openai_week(90, None));
+    openai.get(OPENAI_RESETS, ok(&openai_resets(&three[..2], 2)));
+    openai.read(FULL).await?;
+    openai.get(OPENAI_USAGE, openai_week(0, Some(openai_resets(&three, 3))));
+    openai.get(OPENAI_RESETS, failed());
+    openai.read(due).await?;
+    assert_eq!(openai.cause(due + 60)?.as_deref(), PROVIDER);
+    Ok(())
+}

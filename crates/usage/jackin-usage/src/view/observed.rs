@@ -311,7 +311,7 @@ fn restarts(
         .iter()
         .filter(|(window, meter)| {
             old.get(*window).is_some_and(|before| {
-                is_emptied(before.used_bp(), meter.used_bp())
+                meter.used_bp() == 0
                     && before.resets_at.is_some_and(|end| {
                         end.0 > at.saturating_add(CLOCK_SKEW_SECS)
                             && is_same_or_later(point(meter, at), end.0)

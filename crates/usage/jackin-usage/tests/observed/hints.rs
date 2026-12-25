@@ -364,6 +364,7 @@ fn a_reset_of_one_window_leaves_the_hint_for_the_other() -> Result<()> {
     for (gemini, later, expected) in [
         (5.0, 5.0, HintStatus::Active),
         (4.9, 4.9, HintStatus::Active),
+        (4.9, 4.8, HintStatus::Active),
         (4.9, 0.0, HintStatus::Landed),
         (0.0, 0.0, HintStatus::Landed),
     ] {

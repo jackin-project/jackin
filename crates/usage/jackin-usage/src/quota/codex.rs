@@ -6,7 +6,7 @@ use super::{INVALID, Read, SESSION, WEEK, blank, consumption, history, percent, 
 use jackin_usage_provider_core::{Auth, JsonReply, ProviderError, json_epoch, json_number};
 use serde_json::{Value, json};
 
-use crate::view::observed::{Fact, confirm};
+use crate::view::observed::{DOUBT, Fact, confirm};
 
 pub(crate) const RESET_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 
@@ -149,6 +149,8 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         out["resets"] = rows;
         if confirmed {
             confirm(&mut out, Fact::SavedResets);
+        } else if out["resetDetail"]["disputed"] == true {
+            out[DOUBT] = json!(true);
         }
     }
     history::read(ctx, &headers, raw, &mut out).await;
