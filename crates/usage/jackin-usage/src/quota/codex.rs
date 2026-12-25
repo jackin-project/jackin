@@ -128,10 +128,15 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         };
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":count});
-        let just_read = (detail_is_fresh && detail_is_shown)
-            || embedded.as_ref().is_some_and(|entry| {
-                lists_all(&entry["items"], count) && same_grants(&entry["items"], &rows)
-            });
+        let embedded_list = embedded
+            .as_ref()
+            .map(|entry| &entry["items"])
+            .filter(|items| lists_all(items, count));
+        let just_read = match embedded_list {
+            Some(items) if same_grants(items, &rows) => true,
+            Some(items) if is_named(items) => false,
+            _ => detail_is_fresh && detail_is_shown,
+        };
         let confirmed = just_read && lists_all(&rows, count);
         out["resets"] = rows;
         if confirmed {
@@ -155,6 +160,10 @@ fn grants(rows: &Value) -> Vec<(Option<i64>, Option<&str>)> {
 
 fn lists_all(rows: &Value, count: u64) -> bool {
     u64::try_from(grants(rows).len()).is_ok_and(|listed| listed == count)
+}
+
+fn is_named(rows: &Value) -> bool {
+    grants(rows).iter().all(|(_, id)| id.is_some())
 }
 
 fn same_grants(left: &Value, right: &Value) -> bool {

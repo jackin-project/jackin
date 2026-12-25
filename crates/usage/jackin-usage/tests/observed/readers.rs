@@ -225,6 +225,12 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
             PROVIDER,
         ),
         (
+            "two complete lists that disagree",
+            Some(replaced.clone()),
+            list(&kept),
+            UNKNOWN,
+        ),
+        (
             "another grant with the same end in the usage",
             Some(replaced),
             failed(),
@@ -417,6 +423,10 @@ async fn claude_confirms_only_a_reply_that_lists_the_saved_resets() -> Result<()
         (json!({"eligible": true, "grants": []}), PROVIDER),
         (json!({"eligible": false}), PROVIDER),
         (json!({"eligible": true}), UNKNOWN),
+        (
+            json!({"eligible": false, "grants": [{"id": "one", "resets_left": 1}]}),
+            UNKNOWN,
+        ),
         (json!({"grants": []}), UNKNOWN),
     ] {
         let due = FULL + DAY;
@@ -453,5 +463,26 @@ async fn grok_without_a_used_share_leaves_the_cause_open() -> Result<()> {
     grok.get("/v1/billing?format=credits", ok(&json!({"config": config})));
     grok.read(due).await?;
     assert_eq!(grok.cause(due + 60)?.as_deref(), UNKNOWN);
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_keeps_the_known_saved_resets_over_a_reply_without_a_list() -> Result<()> {
+    let (partial, fallen) = (FULL + 3 * HOUR, FULL + DAY);
+    let mut claude = Reader::new(UsageProvider::Claude, Provider::Claude).await?;
+    claude.get("/api/oauth/organizations", Route::status(403));
+    claude.get(CLAUDE_USAGE, claude_week(90));
+    claude.get(CLAUDE_RESETS, claude_resets(&[("one", EXPIRES)]));
+    claude.get(CLAUDE_PROFILE, claude_plan("claude_max"));
+    claude.read(FULL).await?;
+    claude.get(
+        CLAUDE_RESETS,
+        ok(&json!({"cedar_ember": {"eligible": true}})),
+    );
+    claude.read(partial).await?;
+    claude.get(CLAUDE_USAGE, claude_week(0));
+    claude.get(CLAUDE_RESETS, claude_resets(&[]));
+    claude.read(fallen).await?;
+    assert_eq!(claude.cause(fallen + 60)?, None);
     Ok(())
 }

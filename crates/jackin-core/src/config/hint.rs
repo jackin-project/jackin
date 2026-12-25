@@ -125,7 +125,9 @@ impl HintTime {
 pub enum HintTextError {
     #[error("expected 1 to {NOTE_MAX} characters without control or invisible characters")]
     Note,
-    #[error("expected an http or https URL without spaces, at most {URL_MAX} characters")]
+    #[error(
+        "expected an http or https URL without spaces or a login, at most {URL_MAX} characters"
+    )]
     Url,
     #[error("expected an IANA time zone name")]
     Zone,
@@ -163,7 +165,9 @@ impl HintUrl {
             .strip_prefix("https://")
             .or_else(|| trimmed.strip_prefix("http://"))
             .ok_or(HintTextError::Url)?;
-        if rest.is_empty()
+        let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+        if authority.is_empty()
+            || authority.contains('@')
             || trimmed.len() > URL_MAX
             || trimmed.chars().any(is_invisible_or_separator)
         {

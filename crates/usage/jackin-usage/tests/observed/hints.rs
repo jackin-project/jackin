@@ -33,15 +33,26 @@ pub(super) fn hinted_for(
     created_at: i64,
     by: i64,
 ) -> Result<ViewFilter> {
+    let time = HintTime::By(Timestamp(by));
+    hinted_as(provider, accounts, created_at, time, HintKind::Unknown)
+}
+
+fn hinted_as(
+    provider: Provider,
+    accounts: &[Uuid],
+    created_at: i64,
+    time: HintTime,
+    kind: HintKind,
+) -> Result<ViewFilter> {
     let mut config = Config::empty();
     config.apply(ConfigEdit::AddHint {
         id: HintId::parse("3f9a1c2e")?,
         hint: Box::new(Hint {
             provider,
             accounts: accounts.iter().copied().collect::<BTreeSet<_>>(),
-            time: HintTime::By(Timestamp(by)),
+            time,
             zone: None,
-            kind: HintKind::Unknown,
+            kind,
             note: None,
             url: None,
             created_at: Timestamp(created_at),
@@ -455,15 +466,20 @@ fn a_window_that_ended_or_is_new_inherits_no_landing() -> Result<()> {
         }
         reading
     };
-    let ended = EMPTY - 60;
-    for before in [Some(window(80.0, ended)), None] {
+    let soon = EMPTY + 1_800;
+    for (before, next) in [
+        (Some(window(80.0, EMPTY - 60)), EMPTY - 60 + WEEK),
+        (Some(window(80.0, FULL + 60)), FULL + 60 + WEEK + 5 * HOUR),
+        (Some(window(80.0, soon)), soon + WEEK),
+        (None, EMPTY + WEEK),
+    ] {
         let story = Story::begin(
             UsageProvider::Antigravity,
             FULL,
             &reading(before.clone(), 60.0),
         )?;
         let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
-        story.then(EMPTY, &reading(Some(window(0.0, ended + 7 * DAY)), 0.0))?;
+        story.then(EMPTY, &reading(Some(window(0.0, next)), 0.0))?;
         assert_eq!(
             status(&story, &filter, EMPTY + 60)?,
             HintStatus::Active,
@@ -477,7 +493,9 @@ fn a_window_that_ended_or_is_new_inherits_no_landing() -> Result<()> {
 fn a_moved_end_without_a_refill_does_not_land_a_hint() -> Result<()> {
     let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
     let filter = hinted(&[story.id], RECORDED)?;
-    let moved = Reading::weekly(80.0, END + 2 * HOUR).saved(&[]).all_read();
+    let moved = Reading::weekly(80.0, END + 2 * HOUR)
+        .saved(&[EXPIRES])
+        .all_read();
     story.then(EMPTY, &moved)?;
     assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
     Ok(())
@@ -507,7 +525,7 @@ fn a_login_that_reads_the_old_use_takes_the_landing_back() -> Result<()> {
 #[test]
 fn a_hint_still_lands_when_only_a_balance_is_visible() -> Result<()> {
     let reading = |percent| {
-        used(percent).with(
+        used(percent).saved(&[]).with(
             "credits",
             json!({"kind": "balance", "currency": "USD", "available": 5.0}),
         )
@@ -547,5 +565,83 @@ fn an_account_whose_week_was_reset_no_longer_waits_with_the_others() -> Result<(
     let deadlines = deadlines(&view);
     assert!(deadlines.contains(&(other, BY)), "{deadlines:?}");
     assert!(!deadlines.contains(&(story.id, BY)), "{deadlines:?}");
+    Ok(())
+}
+
+#[test]
+fn only_a_refill_near_the_announced_time_ends_a_hint() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    story.then(EMPTY, &used(0.0))?;
+    let on = |time, kind| {
+        let filter = hinted_as(Provider::Codex, &[story.id], RECORDED, time, kind)?;
+        status(&story, &filter, EMPTY + 60)
+    };
+    let near = Timestamp(EMPTY + DAY - 1);
+    let far = Timestamp(EMPTY + DAY);
+    for (time, expected) in [
+        (HintTime::At(near), HintStatus::Landed),
+        (HintTime::At(far), HintStatus::Active),
+        (HintTime::Around(far), HintStatus::Active),
+        (HintTime::By(far), HintStatus::Landed),
+    ] {
+        assert_eq!(on(time, HintKind::Refill)?, expected, "{time:?}");
+        assert_eq!(on(time, HintKind::Unknown)?, expected, "{time:?}");
+        assert_eq!(on(time, HintKind::Credit)?, HintStatus::Active, "{time:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_empty_week_whose_end_moves_a_little_does_not_land_a_hint() -> Result<()> {
+    for (end, expected) in [
+        (END + 2 * HOUR, HintStatus::Active),
+        (EMPTY + WEEK, HintStatus::Landed),
+    ] {
+        let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(0.0))?;
+        let filter = hinted(&[story.id], RECORDED)?;
+        let moved = Reading::weekly(0.0, end).saved(&[EXPIRES]).all_read();
+        story.then(EMPTY, &moved)?;
+        assert_eq!(status(&story, &filter, EMPTY + 60)?, expected, "{end}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_window_whose_end_came_closer_inherits_no_landing() -> Result<()> {
+    let story = Story::begin(UsageProvider::Antigravity, FULL, &google(80.0, 60.0))?;
+    let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
+    let mut after = google(0.0, 0.0);
+    after.0["resources"]["gemini-weekly"] = window(0.0, END - 120);
+    story.then(EMPTY, &after)?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
+    Ok(())
+}
+
+#[test]
+fn a_missing_window_holds_the_hint_until_its_week_ends() -> Result<()> {
+    let end = EMPTY + 2 * HOUR;
+    let mut both = google(80.0, 60.0);
+    both.0["resources"]["gemini-weekly"] = window(80.0, end);
+    let story = Story::begin(UsageProvider::Antigravity, FULL, &both)?;
+    let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
+    let only_claude = Reading(json!({"plan": "Google AI Ultra",
+        "resources": {"3p-weekly": window(0.0, END)}}))
+    .plan_read();
+    story.then(EMPTY, &only_claude)?;
+    assert_eq!(status(&story, &filter, end - 1)?, HintStatus::Active);
+    assert_eq!(status(&story, &filter, end)?, HintStatus::Landed);
+    Ok(())
+}
+
+#[test]
+fn use_in_the_next_week_does_not_take_the_landing_back() -> Result<()> {
+    let end = EMPTY + 1_800;
+    let reading = |percent, end| Reading::weekly(percent, end).saved(&[EXPIRES]).all_read();
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &reading(25.0, end))?;
+    let filter = hinted(&[story.id], RECORDED)?;
+    story.then(EMPTY, &reading(0.0, end))?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Landed);
+    story.then(EMPTY + 3_000, &reading(25.0, end + WEEK))?;
+    assert_eq!(status(&story, &filter, EMPTY + 3_060)?, HintStatus::Landed);
     Ok(())
 }

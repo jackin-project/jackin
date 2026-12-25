@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jackin_core::{Hint, HintId, HintKind, HintTime, Hints, Provider, Timestamp};
+use jackin_core::{Hint, HintForm, HintId, HintKind, HintTime, Hints, Provider, Timestamp};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -14,6 +14,7 @@ use super::text::{self, Part};
 use crate::accounts::UsageProvider;
 
 const EPSILON: f64 = 1e-12;
+const EARLY_SECS: i64 = 86_400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +81,7 @@ pub(super) fn evaluate<'h>(
                     continue;
                 }
                 targets.insert(account.id);
-                if has_landed(account, hint.created_at) {
+                if hint.kind != HintKind::Credit && has_landed(account, landing_starts(hint)) {
                     landed.insert(account.id);
                     landed.extend(&account.duplicates);
                 }
@@ -282,6 +283,17 @@ fn project(
     }
 }
 
+pub fn takes_hints(account: &AccountQuota, provider: UsageProvider) -> bool {
+    account.is_subscription_account(provider) || account.hidden_meters.iter().any(is_long_window)
+}
+
+fn landing_starts(hint: &Hint) -> Timestamp {
+    if hint.time.form() == HintForm::By {
+        return hint.created_at;
+    }
+    Timestamp(hint.time.start().0.saturating_sub(EARLY_SECS)).max(hint.created_at)
+}
+
 fn targeted(
     hint: &Hint,
     provider: UsageProvider,
@@ -289,8 +301,7 @@ fn targeted(
     account: &AccountQuota,
 ) -> bool {
     group.provider == provider
-        && (account.is_subscription_account(provider)
-            || account.hidden_meters.iter().any(is_long_window))
+        && takes_hints(account, provider)
         && std::iter::once(&account.id)
             .chain(&account.duplicates)
             .any(|id| hint.accounts.contains(id))

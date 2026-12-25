@@ -94,6 +94,9 @@ fn an_earlier_or_missing_week_end_leaves_the_cause_open() -> Result<()> {
     let mut endless = used(0.0);
     endless.0["resources"]["weekly"]["resets_at"] = Value::Null;
     assert_eq!(openai(&used(90.0), &endless)?.as_deref(), UNKNOWN);
+    let mut endless = used(90.0);
+    endless.0["resources"]["weekly"]["resets_at"] = Value::Null;
+    assert_eq!(openai(&endless, &used(0.0))?.as_deref(), UNKNOWN);
     Ok(())
 }
 

@@ -9,8 +9,8 @@ use jackin::ExitClass;
 use jackin_core::{Clock, CriticalWrite, SecretBytes};
 use jackin_testkit::{MemoryVault, TestResult, World, guard};
 use jackin_usage::accounts::{
-    AccountRegistry, CandidateIdentity, CredentialVault, DATABASE_PATH, Email, EmailSource,
-    UsageProvider,
+    AccountPreferences, AccountRegistry, CandidateIdentity, CredentialVault, DATABASE_PATH, Email,
+    EmailSource, UsageProvider,
 };
 use jackin_usage::dashboard::DashboardSettings;
 use serde_json::{Value, json};
@@ -536,6 +536,26 @@ async fn note_and_link_stay_private() -> TestResult {
             let text = desk.run(args).await?.stdout;
             assert!(hidden(&text), "{args:?}: {text}");
         }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_account_with_a_hidden_week_still_takes_a_hint() -> TestResult {
+    guard(async {
+        let desk = Desk::at(ANNOUNCED)?;
+        let mut reading = weekly(20.0, TUESDAY);
+        reading["resources"]["credits"] =
+            json!({"kind": "balance", "currency": "USD", "available": 5.0});
+        let id = desk.connect(UsageProvider::ChatGpt, "one", &reading)?;
+        let mut preferences = AccountPreferences::default();
+        preferences.hidden.insert("weekly".to_owned());
+        desk.db()?.set_preferences(id, &preferences)?;
+        let added = desk
+            .hint(&["codex", "--by", "2026-12-19T16:00:00-08:00"])
+            .await?;
+        added.ok()?;
         Ok(())
     })
     .await

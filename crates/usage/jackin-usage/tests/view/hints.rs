@@ -536,6 +536,26 @@ fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first
 }
 
 #[test]
+fn a_model_window_is_not_marked_by_the_hint_of_another_one() -> Result<()> {
+    let readings = vec![
+        Reading::new(ONE, UsageProvider::Antigravity, "one@example.com")
+            .with("gemini-weekly", weekly(95.0, TUESDAY))
+            .with("3p-weekly", weekly(20.0, T - HOUR)),
+    ];
+    let mut recorded = Recorded::by_t();
+    recorded.provider = Provider::Antigravity;
+    recorded.accounts = vec![ONE];
+    let view = view_of(&readings, recorded.hints()?, ANNOUNCED)?;
+    let claude: Vec<_> = spend_priority_rows(&view)
+        .into_iter()
+        .filter(|row| row.deadline_at == Timestamp(T - HOUR))
+        .collect();
+    assert_eq!(claude.len(), 1, "{claude:?}");
+    assert!(claude[0].expected.is_none(), "{claude:?}");
+    Ok(())
+}
+
+#[test]
 fn a_saved_reset_waits_for_the_end_of_a_hinted_range() -> Result<()> {
     let until = T + 2 * DAY;
     let range = HintRange::new(Timestamp(T), Timestamp(until)).ok_or("range")?;

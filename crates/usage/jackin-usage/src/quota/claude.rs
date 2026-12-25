@@ -62,10 +62,11 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     if ctx.due("resetsReadAt", 7200, 1800) {
         match ctx.get(GRANTS, &HEADERS).await {
             Ok(v) => {
-                if let Some((rows, next)) = inventory(&v["cedar_ember"]) {
-                    out["resets"] = Value::Array(rows);
-                    out["nextGrantId"] = next;
-                    if lists_grants(&v["cedar_ember"]) {
+                let block = &v["cedar_ember"];
+                if let Some((rows, next)) = inventory(block) {
+                    if lists_grants(block) {
+                        out["resets"] = Value::Array(rows);
+                        out["nextGrantId"] = next;
                         confirm(&mut out, Fact::SavedResets);
                     }
                 } else if let Some(obj) = out.as_object_mut() {

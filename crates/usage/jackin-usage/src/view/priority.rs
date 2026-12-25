@@ -588,16 +588,7 @@ fn account_candidate(
                 pool_balances,
                 pool_unmatched,
             );
-            let scope = account
-                .meter_trees
-                .iter()
-                .find(|tree| {
-                    tree.meters()
-                        .any(|meter| std::ptr::eq(meter, quotas[pool_idx].meter))
-                })
-                .into_iter()
-                .flat_map(MeterTree::meters)
-                .collect::<Vec<_>>();
+            let scope = pool_meters(account, &quotas[pool_idx]);
             if let Some(candidate) = build_candidate(
                 view,
                 group,
@@ -622,13 +613,17 @@ fn account_candidate(
             Some(quota) => quota_steps(view, account, quota, &running_balances, &resets),
             None => standalone_steps(view, account, &running_balances, &resets),
         };
+        let scope: Vec<&Meter> = match quotas.first() {
+            Some(quota) if quota.meter.role != Role::Overall => pool_meters(account, quota),
+            _ => account.meters().collect(),
+        };
         if let Some(candidate) = build_candidate(
             view,
             group,
             account,
             SpendRoute::RunningClient,
             running_steps,
-            &account.meters().collect::<Vec<_>>(),
+            &scope,
         ) {
             candidates.push(candidate);
         }
@@ -646,6 +641,16 @@ fn account_candidate(
         }
     }
     candidates
+}
+
+fn pool_meters<'a>(account: &'a AccountQuota, quota: &Quota<'_>) -> Vec<&'a Meter> {
+    account
+        .meter_trees
+        .iter()
+        .find(|tree| tree.meters().any(|meter| std::ptr::eq(meter, quota.meter)))
+        .into_iter()
+        .flat_map(MeterTree::meters)
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

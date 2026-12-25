@@ -14,7 +14,7 @@ use jackin_usage::export::ExpectedResetExport;
 use jackin_usage::view::text::account_identity_spans;
 use jackin_usage::view::{
     ExpectedReset, HintStatus, UsageView, ViewFilter, build_from_bundle, expected_summary,
-    hint_provider_name, recorded_hints,
+    hint_provider_name, recorded_hints, takes_hints,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -131,9 +131,7 @@ fn targets(
 ) -> Result<BTreeSet<Uuid>, CommandError> {
     let subscriptions: BTreeSet<Uuid> = view
         .accounts()
-        .filter(|(group, account)| {
-            group.provider == provider && account.is_subscription_account(provider)
-        })
+        .filter(|(group, account)| group.provider == provider && takes_hints(account, provider))
         .map(|(_, account)| account.id)
         .collect();
     let picked = if members.is_empty() {

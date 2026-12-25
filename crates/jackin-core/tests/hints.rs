@@ -159,3 +159,17 @@ fn hint_edits_refuse_a_duplicate_or_unknown_id_and_keep_other_tables() -> TestRe
     );
     Ok(())
 }
+
+#[test]
+fn a_url_with_a_login_is_refused() -> TestResult {
+    for refused in [
+        "https://user:secret@example.com/post",
+        "https://token@example.com",
+        "https:///post",
+    ] {
+        assert!(HintUrl::parse(refused).is_err(), "{refused}");
+    }
+    let plain = "https://example.com/@provider/post?by=a@b";
+    assert_eq!(HintUrl::parse(plain)?.as_str(), plain);
+    Ok(())
+}

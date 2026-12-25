@@ -297,6 +297,7 @@ fn restarts(
                 is_emptied(before.used_bp(), meter.used_bp())
                     && before.resets_at.is_none_or(|end| {
                         end.0 > at.saturating_add(CLOCK_SKEW_SECS)
+                            && is_same_or_later(point(meter, at), end.0)
                             && !is_normal_end(before, point(meter, at), end.0)
                     })
             })
@@ -309,7 +310,16 @@ fn restarts(
             let carried = prior[CARRIED][&window].as_i64();
             let before = point(&meter, carried.unwrap_or(prior_at));
             let after = point(current, at);
-            let end = before.ends_at?;
+            let Some(end) = before.ends_at else {
+                return is_clear_fall(before, after).then(|| Record {
+                    window,
+                    before,
+                    after,
+                    unused: BTreeSet::new(),
+                    returned: false,
+                    verdict: Verdict::Unknown,
+                });
+            };
             if end <= at.saturating_add(CLOCK_SKEW_SECS)
                 || !(is_clear_fall(before, after) || was_restarted(&meter, before, after, end))
             {
@@ -331,9 +341,7 @@ fn restarts(
                 && prior["period_start"] == snapshot["period_start"]
                 && saved.as_ref().is_none_or(SavedResets::is_complete)
                 && same_limit(&meter.used, &current.used)
-                && after
-                    .ends_at
-                    .is_some_and(|later| later >= end.saturating_sub(END_JITTER_SECS));
+                && is_same_or_later(after, end);
             Some(Record {
                 window,
                 before,
@@ -348,6 +356,12 @@ fn restarts(
             })
         })
         .collect()
+}
+
+fn is_same_or_later(after: WindowPoint, end: i64) -> bool {
+    after
+        .ends_at
+        .is_some_and(|later| later >= end.saturating_sub(END_JITTER_SECS))
 }
 
 fn is_emptied(before: u16, after: u16) -> bool {
@@ -378,8 +392,11 @@ fn was_restarted(meter: &Meter, before: WindowPoint, after: WindowPoint, end: i6
         return false;
     };
     let floating = before.at.saturating_add(i64::from(window));
-    let unstarted = before.used_bp == 0 && end.abs_diff(floating) <= MOVED_SECS.unsigned_abs();
-    !unstarted
+    let unstarted = end.abs_diff(floating) <= MOVED_SECS.unsigned_abs();
+    let began_anew = after
+        .ends_at
+        .is_some_and(|later| later >= floating.saturating_sub(MOVED_SECS));
+    (before.used_bp > 0 || (!unstarted && began_anew))
         && is_emptied(before.used_bp, after.used_bp)
         && after
             .ends_at
