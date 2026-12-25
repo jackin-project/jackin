@@ -3,7 +3,7 @@
 
 use super::{
     AccountRegistry, ConnectionError, CredentialVault, CredentialVersion, Email, EmailSource,
-    UsageProvider, changed, replace_slot, uuid, with_history, with_observed_resets,
+    UsageProvider, changed, replace_slot, track_reading, uuid, with_history, with_observed_resets,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
@@ -202,6 +202,7 @@ impl AccountRegistry {
                  FROM accounts",
                     params![id.to_string(), email_value, email_source, email, fetched, snapshot],
                 )?;
+                track_reading(&tx, id, fetched)?;
                 id
             }
         };

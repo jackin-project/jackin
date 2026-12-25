@@ -42,6 +42,15 @@ impl AccountRegistry {
         changed(self.db.execute("INSERT INTO reset_claims(account,target,request) SELECT id,?3,?4 FROM accounts WHERE id=?1 AND slot=?2",params![id.to_string(),version.0.to_string(),target,request.to_string()])?)
     }
 
+    pub(crate) fn note_claim_time(&self, id: Uuid, at: i64) -> Result<(), ConnectionError> {
+        self.db.execute(
+            "INSERT INTO reset_facts(account,claimed_at) VALUES (?1,?2)
+             ON CONFLICT(account) DO UPDATE SET claimed_at=excluded.claimed_at",
+            params![id.to_string(), at],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn settle_claim(
         &self,
         id: Uuid,

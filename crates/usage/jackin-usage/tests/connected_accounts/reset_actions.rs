@@ -757,3 +757,83 @@ async fn a_minimax_row_without_an_out_biz_no_is_not_selectable_and_a_missing_car
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_reset_claimed_here_is_no_gift_while_the_provider_still_lists_it() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let vault = Arc::new(Vault::default());
+    let mut db = AccountRegistry::with_vault(&path, Arc::<Vault>::clone(&vault))?;
+    let server = UsageServer::start().await?;
+    let clock = Arc::new(FakeClock::new());
+    let now = clock.now();
+    let login = OwnedLogin::new(path, server.endpoints(), clock, vault);
+    let bytes = SecretBytes::new(serde_json::to_vec(&(
+        "scoped",
+        Option::<String>::None,
+        Option::<i64>::None,
+        "workspace",
+    ))?);
+    let expiry = now.0 + 10 * 86_400;
+    let week_ends = now.0 + 3 * 86_400;
+    let before = json!({"plan": "Pro 200",
+        "resets": [{"kind": "full", "id": "credit", "remaining": 1, "expiresAt": expiry, "usable": true}],
+        "resources": {
+            "weekly": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 90.0,
+                "resets_at": week_ends, "window_seconds": 604_800},
+            "rateLimitResets": {"kind": "balance", "unit": "resets", "available": 1}}});
+    let id = db.add_with_snapshot(
+        &jackin_core::CriticalWrite::begin(),
+        UsageProvider::ChatGpt,
+        None,
+        "work",
+        &CandidateIdentity::OAuth(Some("workspace/member".into())),
+        &bytes,
+        (now.0 - 600, &before),
+    )?;
+    let selection = ResetSelection::from_snapshot(id, UsageProvider::ChatGpt, &before, 0, now)?;
+    let p = Provider::Codex;
+    let list = "/backend-api/wham/rate-limit-reset-credits";
+    let still_listed = json!({"available_count": 1, "credits": [{"id": "credit",
+        "status": "available", "expires_at": expiry}]});
+    server.serve(
+        p,
+        Method::Get,
+        list,
+        Route::json(200, &still_listed.to_string()),
+    );
+    server.serve(
+        p,
+        Method::Post,
+        &format!("{list}/consume"),
+        Route::json(200, r#"{"code":"already_redeemed"}"#),
+    );
+    let usage = json!({"plan_type": "pro", "rate_limit_reset_credits": still_listed,
+        "rate_limit": {"primary_window": {"limit_window_seconds": 604_800, "used_percent": 0,
+            "reset_at": week_ends}}});
+    server.serve(
+        p,
+        Method::Get,
+        "/backend-api/wham/usage",
+        Route::json(200, &usage.to_string()),
+    );
+    for start in ["2025-12-03", "2025-12-31"] {
+        server.serve(
+            p,
+            Method::Get,
+            &format!("/backend-api/wham/analytics/daily-workspace-usage-counts?start_date={start}&end_date=2026-01-01&group_by=day&workspace_user=true"),
+            Route::json(200, r#"{"data":[]}"#),
+        );
+    }
+    assert_eq!(
+        login
+            .redeem_reset(selection, &CancellationToken::new())
+            .await?,
+        ClaimOutcome::Spent
+    );
+    let (account, fetched_at, snapshot) = db.snapshots()?.pop().ok_or("no account")?;
+    let exported =
+        jackin_usage::export::snapshot_account(&account, fetched_at, snapshot.as_ref(), now.0 + 60);
+    assert_eq!(exported["observed_resets"][0]["cause"], "unknown");
+    Ok(())
+}

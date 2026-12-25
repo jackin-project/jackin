@@ -285,7 +285,9 @@ fn project(
 }
 
 pub fn takes_hints(account: &AccountQuota, provider: UsageProvider) -> bool {
-    account.is_subscription_account(provider) || account.hidden_meters.iter().any(is_long_window)
+    account.is_subscription_account(provider)
+        || account.hidden_meters.iter().any(is_long_window)
+        || !account.absent_windows.is_empty()
 }
 
 fn landing_starts(hint: &Hint) -> Timestamp {

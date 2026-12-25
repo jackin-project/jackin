@@ -189,6 +189,7 @@ impl OwnedLogin {
                 (key, request, confirmed)
             }
         };
+        db.note_claim_time(selection.account, self.clock.now().0)?;
         let outcome = confirmed.submit(http, access, org, request).await?;
         if outcome != ClaimOutcome::Unconfirmed {
             db.settle_claim(selection.account, &key, outcome == ClaimOutcome::Spent)?;

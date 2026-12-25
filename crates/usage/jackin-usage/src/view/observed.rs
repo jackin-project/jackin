@@ -20,11 +20,13 @@ const CONFIRMED: &str = "confirmed";
 const CARRIED: &str = "carried_windows";
 pub(crate) const DOUBT: &str = "reset_doubt";
 const ABSENT: &str = "absent_windows";
+const CHANGED: &str = "entitlement_changed_at";
 const PROVIDER_RESETS: &str = "provider_resets";
 const CLEAR_FALL_BP: u16 = 500;
 const CLOCK_SKEW_SECS: i64 = 300;
 const MOVED_SECS: i64 = 3_600;
 const RETURN_SECS: i64 = 3_600;
+const LAG_SECS: i64 = 3_600;
 const RETURN_BP: u16 = 2_000;
 const END_JITTER_SECS: i64 = 60;
 const DAY_SECS: i64 = 86_400;
@@ -166,6 +168,19 @@ pub(crate) fn carry(
     advance(provider, Some(prior_at), prior, at, snapshot);
 }
 
+pub(crate) fn doubt(prior: &mut Value) {
+    if prior.is_object() {
+        prior[DOUBT] = json!(true);
+    }
+}
+
+pub(crate) fn note_claim(prior: &mut Value, claimed_at: i64) {
+    if prior.is_object() {
+        let known = prior[CHANGED].as_i64().unwrap_or(claimed_at);
+        prior[CHANGED] = json!(known.max(claimed_at));
+    }
+}
+
 pub(crate) fn keep_history(provider: UsageProvider, prior: &Value, at: i64, snapshot: &mut Value) {
     advance(provider, None, prior, at, snapshot);
 }
@@ -212,6 +227,11 @@ fn advance(
     if let Some(prior_at) = compared_at {
         let fresh = restarts(provider, prior_at, prior, at, snapshot, &new, &records);
         records.extend(fresh);
+    }
+    if has_other_entitlement(provider, prior, at, snapshot) {
+        snapshot[CHANGED] = json!(at);
+    } else if let Some(changed_at) = prior[CHANGED].as_i64() {
+        snapshot[CHANGED] = json!(changed_at);
     }
     let mut absent = absent_windows(prior, Timestamp(at));
     let known = long_windows(provider, prior, at);
@@ -345,6 +365,9 @@ fn restarts(
             let comparable = prior[FAILED_SINCE] != true
                 && prior[DOUBT] != true
                 && snapshot[DOUBT] != true
+                && prior[CHANGED]
+                    .as_i64()
+                    .is_none_or(|changed_at| prior_at.saturating_sub(changed_at) >= LAG_SECS)
                 && carried.is_none()
                 && !unsteady
                 && before.ends_at.is_some_and(|end| {
@@ -505,6 +528,24 @@ fn saved_resets(snapshot: &Value) -> SavedResets {
         by_expiry,
         by_id,
     }
+}
+
+fn has_other_entitlement(
+    provider: UsageProvider,
+    prior: &Value,
+    at: i64,
+    snapshot: &Value,
+) -> bool {
+    let other_plan = prior["plan"]
+        .as_str()
+        .zip(snapshot["plan"].as_str())
+        .is_some_and(|(before, now)| before != now);
+    other_plan
+        || (keeps_saved_resets(provider)
+            && matches!(
+                compare_saved(&saved_resets(prior), &saved_resets(snapshot), at),
+                Finding::Explained
+            ))
 }
 
 enum Finding {

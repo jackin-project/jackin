@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS reset_claims (
 CREATE TRIGGER IF NOT EXISTS clear_removed_claims AFTER DELETE ON accounts BEGIN
     DELETE FROM reset_claims WHERE account=OLD.id;
 END;
+CREATE TABLE IF NOT EXISTS reset_facts (
+    account TEXT PRIMARY KEY, tracked_at INTEGER, claimed_at INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS clear_reset_facts AFTER DELETE ON accounts BEGIN
+    DELETE FROM reset_facts WHERE account=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS dashboard_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage_proxy(id INTEGER PRIMARY KEY CHECK(id=1),slot TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hubs(id TEXT PRIMARY KEY,address TEXT UNIQUE NOT NULL,slot TEXT NOT NULL,refused INTEGER NOT NULL DEFAULT 0);
@@ -1130,22 +1136,31 @@ fn with_observed_resets(
     let mut payload = payload.clone();
     let stored = db
         .query_row(
-            "SELECT provider,fetched_at,snapshot
-             FROM accounts WHERE id=?1 AND fetched_at IS NOT NULL AND snapshot IS NOT NULL",
+            "SELECT provider,fetched_at,snapshot,tracked_at IS fetched_at,claimed_at
+             FROM accounts LEFT JOIN reset_facts ON account=id WHERE id=?1 AND fetched_at IS NOT NULL AND snapshot IS NOT NULL",
             [id.to_string()],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, bool>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((provider, fetched_at, snapshot)) = stored {
-        let snapshot: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
+    if let Some((provider, fetched_at, snapshot, is_tracked, claimed_at)) = stored {
+        let mut snapshot: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
+        if let Some(claimed_at) = claimed_at {
+            observed::note_claim(&mut snapshot, claimed_at);
+        }
+        if !is_tracked {
+            observed::doubt(&mut snapshot);
+        }
         observed::carry(provider.parse()?, fetched_at, &snapshot, at, &mut payload);
     }
+    track_reading(db, id, at)?;
     Ok(payload)
 }
 
@@ -1169,7 +1184,17 @@ fn with_history(
         let stored: Value = serde_json::from_str(&stored).unwrap_or(Value::Null);
         observed::keep_history(provider, &stored, at, &mut payload);
     }
+    track_reading(db, id, at)?;
     Ok(payload)
+}
+
+fn track_reading(db: &Connection, id: Uuid, at: i64) -> Result<(), ConnectionError> {
+    db.execute(
+        "INSERT INTO reset_facts(account,tracked_at) VALUES (?1,?2)
+         ON CONFLICT(account) DO UPDATE SET tracked_at=excluded.tracked_at",
+        params![id.to_string(), at],
+    )?;
+    Ok(())
 }
 
 fn write_snapshot(

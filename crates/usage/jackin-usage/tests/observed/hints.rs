@@ -769,3 +769,15 @@ fn a_missing_window_without_an_end_holds_for_one_week_at_most() -> Result<()> {
     assert_eq!(status(&story, &filter, later + 60)?, HintStatus::Landed);
     Ok(())
 }
+
+#[test]
+fn a_target_that_shows_only_a_balance_for_a_while_keeps_the_hint() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    let filter = hinted(&[story.id], RECORDED)?;
+    let mut partial = used(80.0);
+    partial.0["resources"] = json!({"credits":
+        {"kind": "balance", "currency": "USD", "available": 5.0}});
+    story.then(EMPTY, &partial)?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
+    Ok(())
+}

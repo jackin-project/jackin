@@ -23,25 +23,17 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         .await?;
     body.as_object().ok_or(INVALID)?;
     let mut out = blank();
-    let limits = || body["limits"].as_array().into_iter().flatten();
-    for (key, kind, id, period) in [
-        ("five_hour", Some("session"), "session", SESSION),
-        ("seven_day", Some("weekly_all"), "weekly", WEEK),
-        ("seven_day_sonnet", None, "sonnet", WEEK),
+    for (key, id, period) in [
+        ("five_hour", "session", SESSION),
+        ("seven_day", "weekly", WEEK),
+        ("seven_day_sonnet", "sonnet", WEEK),
     ] {
-        let named = &body[key];
-        let read = json_number(&named["utilization"])
-            .map(|used| (used, named))
-            .or_else(|| {
-                let kind = kind?;
-                let limit = limits().find(|limit| limit["kind"] == kind)?;
-                Some((json_number(&limit["percent"])?, limit))
-            });
-        if let Some((used, window)) = read {
+        let window = &body[key];
+        if let Some(used) = json_number(&window["utilization"]) {
             out["resources"][id] = percent(used, json_epoch(&window["resets_at"]), period);
         }
     }
-    if let Some(fable) = limits().find(|w| {
+    if let Some(fable) = body["limits"].as_array().into_iter().flatten().find(|w| {
         w["kind"] == "weekly_scoped"
             && w.pointer("/scope/model/display_name")
                 .and_then(Value::as_str)

@@ -522,3 +522,47 @@ fn use_that_jumps_after_a_window_without_an_end_is_never_a_gift() -> Result<()> 
     assert_eq!(story.cause(EMPTY + 1_260)?.as_deref(), UNKNOWN);
     Ok(())
 }
+
+#[test]
+fn a_fall_right_after_a_claim_or_a_plan_change_is_never_a_gift() -> Result<()> {
+    let full = |plan, expiries: &[i64]| {
+        Reading::weekly(90.0, END)
+            .saved(expiries)
+            .plan(json!(plan))
+            .all_read()
+    };
+    for (name, changed) in [
+        ("claimed", full("Pro", &[])),
+        ("other plan", full("Plus", &[EXPIRES])),
+    ] {
+        let mut fallen = changed.clone();
+        fallen.0["resources"]["weekly"] = window(0.0, END);
+        for (wait, expected) in [(0, UNKNOWN), (HOUR, PROVIDER)] {
+            let story = Story::begin(UsageProvider::ChatGpt, FULL, &full("Pro", &[EXPIRES]))?;
+            story.then(EMPTY, &changed)?;
+            if wait > 0 {
+                story.then(EMPTY + wait, &changed)?;
+            }
+            let fell_at = EMPTY + wait + 600;
+            story.then(fell_at, &fallen)?;
+            assert_eq!(
+                story.cause(fell_at + 60)?.as_deref(),
+                expected,
+                "{name}, {wait} s"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reading_of_an_older_version_is_no_ground_for_a_gift() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    rusqlite::Connection::open(story.path())?.execute(
+        "UPDATE accounts SET snapshot=?1,fetched_at=?2",
+        rusqlite::params![used(90.0).0.to_string(), FULL + 60],
+    )?;
+    story.then(EMPTY, &used(0.0))?;
+    assert_eq!(story.cause(EMPTY + 60)?.as_deref(), UNKNOWN);
+    Ok(())
+}
