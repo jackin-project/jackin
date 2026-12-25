@@ -27,11 +27,11 @@ pub fn receive_antigravity_statusline(
     else {
         return Ok(false);
     };
-    let mut db = if existing.needs_schema_migration()? {
+    let mut db = if existing.can_store_readings()? {
+        existing
+    } else {
         drop(existing);
         AccountRegistry::open_statusline(path, vault)?
-    } else {
-        existing
     };
     Ok(db.receive_statusline(&reading.email, &reading.snapshot.to_string(), now)?)
 }

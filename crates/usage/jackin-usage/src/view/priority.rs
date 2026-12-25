@@ -1572,11 +1572,10 @@ fn held_mark(account: &AccountQuota, reset: &ReadyReset<'_>) -> Option<ExpectedM
             expected::covers(meter, expected.at)
                 && reset_matches_meter(reset.kind, meter)
                 && reset.expires_at.0
-                    >= expected
-                        .time
-                        .end()
-                        .0
-                        .saturating_add(timing::full_burn_secs(meter.window_secs))
+                    >= expected.time.end().0.saturating_add(
+                        timing::full_burn_secs(meter.window_secs)
+                            .saturating_mul(i64::try_from(reset.count()).unwrap_or(i64::MAX)),
+                    )
         })
         .map(|meter| ExpectedMark {
             hint: expected.hint.clone(),

@@ -246,6 +246,15 @@ impl AccountRegistry {
         )?)
     }
 
+    pub(crate) fn can_store_readings(&self) -> Result<bool, ConnectionError> {
+        let has_reset_facts: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('reset_facts'))",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(has_reset_facts && !self.needs_schema_migration()?)
+    }
+
     pub(crate) fn open_existing(
         path: &Path,
         mode: OpenFlags,
@@ -1136,8 +1145,13 @@ fn with_observed_resets(
     let mut payload = payload.clone();
     let stored = db
         .query_row(
-            "SELECT provider,fetched_at,snapshot,tracked_at IS fetched_at,claimed_at
-             FROM accounts LEFT JOIN reset_facts ON account=id WHERE id=?1 AND fetched_at IS NOT NULL AND snapshot IS NOT NULL",
+            "SELECT provider,fetched_at,snapshot,
+                EXISTS(SELECT 1 FROM reset_facts WHERE account=own.id AND tracked_at=own.fetched_at),
+                (SELECT MAX(claimed_at) FROM reset_facts JOIN accounts AS login ON login.id=account
+                 WHERE login.id=own.id
+                    OR (login.provider=own.provider AND lower(login.email)=lower(own.email)))
+             FROM accounts AS own
+             WHERE id=?1 AND fetched_at IS NOT NULL AND snapshot IS NOT NULL",
             [id.to_string()],
             |row| {
                 Ok((

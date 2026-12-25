@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::story::{
-    DAY, EMPTY, END, FULL, HOUR, Reading, Result, Story, UNKNOWN, WEEK, secret, window,
+    DAY, EMPTY, END, FULL, HOUR, PROVIDER, Reading, Result, Story, UNKNOWN, WEEK, secret, window,
 };
 
 const RECORDED: i64 = FULL + 600;
@@ -771,13 +771,30 @@ fn a_missing_window_without_an_end_holds_for_one_week_at_most() -> Result<()> {
 }
 
 #[test]
-fn a_target_that_shows_only_a_balance_for_a_while_keeps_the_hint() -> Result<()> {
-    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
-    let filter = hinted(&[story.id], RECORDED)?;
-    let mut partial = used(80.0);
-    partial.0["resources"] = json!({"credits":
-        {"kind": "balance", "currency": "USD", "available": 5.0}});
-    story.then(EMPTY, &partial)?;
-    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
+fn a_target_that_shows_only_a_balance_keeps_the_hint_past_its_old_week() -> Result<()> {
+    let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    let soon = EMPTY + HOUR;
+    let other = story.db.add_with_snapshot(
+        &CriticalWrite::begin(),
+        UsageProvider::ChatGpt,
+        None,
+        "two@example.com",
+        &CandidateIdentity::OAuth(Some("subject-two".into())),
+        &secret(),
+        (FULL, &Reading::weekly(80.0, soon).0),
+    )?;
+    let filter = hinted(&[story.id, other], RECORDED)?;
+    let balance = json!({"plan": "Pro", "resources": {"credits":
+        {"kind": "balance", "currency": "USD", "available": 5.0}}});
+    let version = story.db.version(other)?;
+    for at in [EMPTY, soon + HOUR] {
+        story.db.put_snapshot(other, version, at, &balance)?;
+    }
+    story.then(EMPTY, &used(0.0))?;
+    assert_eq!(story.cause(soon + HOUR + 60)?.as_deref(), PROVIDER);
+    assert_eq!(
+        status(&story, &filter, soon + HOUR + 60)?,
+        HintStatus::Active
+    );
     Ok(())
 }

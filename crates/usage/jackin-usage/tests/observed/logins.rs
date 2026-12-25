@@ -255,6 +255,10 @@ async fn a_status_line_report_is_compared_like_any_other_reading() -> Result<()>
     assert_eq!(google.cause()?.as_deref(), UNKNOWN);
     assert!(report(0.99, Some("ultra"), google.start + 2 * HOUR)?);
     assert_eq!(google.cause()?.as_deref(), PROVIDER);
+
+    rusqlite::Connection::open(google.login.database())?
+        .execute_batch("DROP TRIGGER clear_reset_facts; DROP TABLE reset_facts;")?;
+    assert!(report(0.98, Some("ultra"), google.start + 3 * HOUR)?);
     Ok(())
 }
 

@@ -285,9 +285,7 @@ fn project(
 }
 
 pub fn takes_hints(account: &AccountQuota, provider: UsageProvider) -> bool {
-    account.is_subscription_account(provider)
-        || account.hidden_meters.iter().any(is_long_window)
-        || !account.absent_windows.is_empty()
+    account.is_subscription_account(provider) || account.hidden_meters.iter().any(is_long_window)
 }
 
 fn landing_starts(hint: &Hint) -> Timestamp {
@@ -304,7 +302,6 @@ fn targeted(
     account: &AccountQuota,
 ) -> bool {
     group.provider == provider
-        && takes_hints(account, provider)
         && std::iter::once(&account.id)
             .chain(&account.duplicates)
             .any(|id| hint.accounts.contains(id))

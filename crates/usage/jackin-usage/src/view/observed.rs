@@ -21,6 +21,7 @@ const CARRIED: &str = "carried_windows";
 pub(crate) const DOUBT: &str = "reset_doubt";
 const ABSENT: &str = "absent_windows";
 const CHANGED: &str = "entitlement_changed_at";
+const ENTITLEMENT: &str = "last_known_entitlement";
 const PROVIDER_RESETS: &str = "provider_resets";
 const CLEAR_FALL_BP: u16 = 500;
 const CLOCK_SKEW_SECS: i64 = 300;
@@ -228,11 +229,7 @@ fn advance(
         let fresh = restarts(provider, prior_at, prior, at, snapshot, &new, &records);
         records.extend(fresh);
     }
-    if has_other_entitlement(provider, prior, at, snapshot) {
-        snapshot[CHANGED] = json!(at);
-    } else if let Some(changed_at) = prior[CHANGED].as_i64() {
-        snapshot[CHANGED] = json!(changed_at);
-    }
+    track_entitlement(provider, prior, at, snapshot);
     let mut absent = absent_windows(prior, Timestamp(at));
     let known = long_windows(provider, prior, at);
     let decisive = decisive_window(known.values()).map(|meter| meter.key.clone());
@@ -530,22 +527,61 @@ fn saved_resets(snapshot: &Value) -> SavedResets {
     }
 }
 
-fn has_other_entitlement(
-    provider: UsageProvider,
-    prior: &Value,
-    at: i64,
-    snapshot: &Value,
-) -> bool {
-    let other_plan = prior["plan"]
-        .as_str()
-        .zip(snapshot["plan"].as_str())
-        .is_some_and(|(before, now)| before != now);
-    other_plan
-        || (keeps_saved_resets(provider)
-            && matches!(
-                compare_saved(&saved_resets(prior), &saved_resets(snapshot), at),
-                Finding::Explained
-            ))
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Entitlement {
+    plan: Option<String>,
+    saved: Option<SavedResets>,
+}
+
+impl Entitlement {
+    fn read(provider: UsageProvider, snapshot: &Value) -> Entitlement {
+        Entitlement {
+            plan: snapshot["plan"].as_str().map(str::to_owned),
+            saved: keeps_saved_resets(provider)
+                .then(|| saved_resets(snapshot))
+                .filter(SavedResets::is_complete),
+        }
+    }
+
+    fn last_known(provider: UsageProvider, snapshot: &Value) -> Entitlement {
+        Option::deserialize(&snapshot[ENTITLEMENT])
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| Entitlement::read(provider, snapshot))
+    }
+
+    fn differs(&self, now: &Entitlement, at: i64) -> bool {
+        let other_plan = self
+            .plan
+            .as_ref()
+            .zip(now.plan.as_ref())
+            .is_some_and(|(before, now)| before != now);
+        other_plan
+            || self
+                .saved
+                .as_ref()
+                .zip(now.saved.as_ref())
+                .is_some_and(|(before, now)| {
+                    !matches!(compare_saved(before, now, at), Finding::Kept)
+                })
+    }
+}
+
+fn track_entitlement(provider: UsageProvider, prior: &Value, at: i64, snapshot: &mut Value) {
+    let before = Entitlement::last_known(provider, prior);
+    let now = Entitlement::read(provider, snapshot);
+    if prior[DOUBT] == true || snapshot[DOUBT] == true || before.differs(&now, at) {
+        snapshot[CHANGED] = json!(at);
+    } else if let Some(changed_at) = prior[CHANGED].as_i64() {
+        snapshot[CHANGED] = json!(changed_at);
+    }
+    let known = Entitlement {
+        plan: now.plan.clone().or(before.plan),
+        saved: now.saved.clone().or(before.saved),
+    };
+    if known != now {
+        snapshot[ENTITLEMENT] = json!(known);
+    }
 }
 
 enum Finding {

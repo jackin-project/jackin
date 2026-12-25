@@ -515,6 +515,16 @@ fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first
         let (_, hinted) = plans(expires, 20.0, true)?;
         assert!(!hinted.iter().any(kept), "{expires}: {hinted:?}");
     }
+    for (expires, waits) in [(T + 2 * DAY - 1, false), (T + 2 * DAY, true)] {
+        let mut reading = Reading::codex(ONE, "one@example.com", 100.0).reset(expires);
+        for saved in &mut reading.resets {
+            saved["remaining"] = json!(2);
+        }
+        let view = view_of(&[reading], Recorded::by_t().hints()?, ANNOUNCED)?;
+        let row = row(&view, ONE)?;
+        let held = row.steps.iter().any(|step| kept(&step.recommendation));
+        assert_eq!(held, waits, "two resets, {expires}");
+    }
     let (deadline, hinted) = plans(T + DAY, 20.0, true)?;
     assert_eq!(deadline, Timestamp(T));
     assert!(hinted.iter().any(kept), "{hinted:?}");

@@ -562,7 +562,106 @@ fn a_reading_of_an_older_version_is_no_ground_for_a_gift() -> Result<()> {
         "UPDATE accounts SET snapshot=?1,fetched_at=?2",
         rusqlite::params![used(90.0).0.to_string(), FULL + 60],
     )?;
+    story.then(FULL + 120, &used(90.0))?;
     story.then(EMPTY, &used(0.0))?;
     assert_eq!(story.cause(EMPTY + 60)?.as_deref(), UNKNOWN);
+    Ok(())
+}
+
+#[test]
+fn a_claim_or_a_plan_change_seen_across_a_gap_is_never_a_gift() -> Result<()> {
+    let full = || Reading::weekly(90.0, END).saved(&[EXPIRES]).all_read();
+    let mut unlisted = full();
+    unlisted.0["resets"] = json!([]);
+    let named = |id: &str| {
+        let mut reading = full();
+        reading.0["resets"][0]["id"] = json!(id);
+        reading
+    };
+    let mut doubted = full();
+    doubted.0["reset_doubt"] = json!(true);
+    let no_plan = full().plan(Value::Null);
+    let plus = full().plan(json!("Plus"));
+    let mut granted = full().saved(&[EXPIRES, EXPIRES + DAY]);
+    granted.0["resets"] = full().0["resets"].clone();
+    let both = full().saved(&[EXPIRES, EXPIRES + DAY]);
+    for (name, readings, expected) in [
+        ("plan unread", [full(), no_plan, plus], UNKNOWN),
+        (
+            "claimed while unlisted",
+            [full(), unlisted, full().saved(&[])],
+            UNKNOWN,
+        ),
+        (
+            "another one with the same end",
+            [named("a"), named("a"), named("b")],
+            UNKNOWN,
+        ),
+        ("doubt just ended", [full(), doubted, full()], UNKNOWN),
+        ("granted, listed later", [full(), granted, both], PROVIDER),
+        ("nothing changed", [full(), full(), full()], PROVIDER),
+    ] {
+        let [first, second, third] = readings;
+        let story = Story::begin(UsageProvider::ChatGpt, FULL, &first)?;
+        story.then(FULL + 600, &second)?;
+        story.then(FULL + 1_200, &third)?;
+        let mut fallen = third;
+        fallen.0["resources"]["weekly"] = window(0.0, END);
+        story.then(EMPTY, &fallen)?;
+        assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_claim_on_one_connection_counts_for_the_other_one_of_the_same_login() -> Result<()> {
+    for (email, expected) in [("ONE@example.com", UNKNOWN), ("two@example.com", PROVIDER)] {
+        let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+        let other = story.db.add_with_snapshot(
+            &CriticalWrite::begin(),
+            UsageProvider::ChatGpt,
+            None,
+            "other",
+            &CandidateIdentity::OAuth(Some("subject-two".into())),
+            &secret(),
+            (FULL, &used(90.0).0),
+        )?;
+        let store = rusqlite::Connection::open(story.path())?;
+        for (id, email) in [(story.id, "one@example.com"), (other, email)] {
+            store.execute(
+                "UPDATE accounts SET email=?1 WHERE id=?2",
+                [email.to_owned(), id.to_string()],
+            )?;
+        }
+        store.execute(
+            "UPDATE reset_facts SET claimed_at=?1 WHERE account=?2",
+            rusqlite::params![FULL + 60, other.to_string()],
+        )?;
+        story.then(EMPTY, &used(0.0))?;
+        assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{email}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_change_is_remembered_until_an_hour_of_readings_has_passed() -> Result<()> {
+    let full = |expiries: &[i64]| Reading::weekly(90.0, END).saved(expiries).all_read();
+    for (readings, fell_at, expected) in [
+        (&[600][..], 1_200, UNKNOWN),
+        (&[], 2 * HOUR, UNKNOWN),
+        (&[600, HOUR], HOUR + 600, PROVIDER),
+    ] {
+        let story = Story::begin(UsageProvider::ChatGpt, FULL, &full(&[EXPIRES]))?;
+        story.then(EMPTY, &full(&[]))?;
+        for wait in readings {
+            story.then(EMPTY + wait, &full(&[]))?;
+        }
+        story.then(EMPTY + fell_at, &used(0.0))?;
+        assert_eq!(
+            story.cause(EMPTY + fell_at + 60)?.as_deref(),
+            expected,
+            "read again after {readings:?} s, fell after {fell_at} s"
+        );
+    }
     Ok(())
 }
