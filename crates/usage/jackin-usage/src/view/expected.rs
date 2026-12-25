@@ -301,10 +301,11 @@ fn was_reset(resets: &BTreeMap<String, Timestamp>, meter: &Meter, created_at: Ti
 
 fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
     let long = |meter: &&Meter| is_long_window(meter);
-    let mut windows: Vec<&Meter> = account.meters().filter(long).collect();
-    if windows.is_empty() {
-        windows = account.hidden_meters.iter().filter(long).collect();
-    }
+    let mut windows: Vec<&Meter> = account
+        .meters()
+        .chain(&account.hidden_meters)
+        .filter(long)
+        .collect();
     if let Some(shortest) = windows
         .iter()
         .copied()

@@ -18,11 +18,15 @@ pub(crate) const FAILED_SINCE: &str = "failed_since_read";
 const RECORDS: &str = "observed_resets";
 const CONFIRMED: &str = "confirmed";
 const CARRIED: &str = "carried_windows";
+pub(crate) const BANKED: &str = "holds_banked_resets";
 const PROVIDER_RESETS: &str = "provider_resets";
 const CLEAR_FALL_BP: u16 = 500;
 const CLOCK_SKEW_SECS: i64 = 300;
 const MOVED_SECS: i64 = 3_600;
 const RETURN_SECS: i64 = 3_600;
+const RETURN_BP: u16 = 2_000;
+const END_JITTER_SECS: i64 = 60;
+const DAY_SECS: i64 = 86_400;
 const KEPT_SECS: i64 = 30 * 86_400;
 const BP_PER_PERCENT: u16 = 100;
 
@@ -71,6 +75,7 @@ pub struct WindowPoint {
 struct SavedResets {
     total: Option<u64>,
     by_expiry: BTreeMap<i64, u64>,
+    ids: Option<BTreeSet<String>>,
 }
 
 impl SavedResets {
@@ -89,7 +94,6 @@ impl SavedResets {
 enum Verdict {
     Provider,
     Unknown,
-    Returned,
     Open {
         doubtful: bool,
         plan: Option<String>,
@@ -103,6 +107,7 @@ struct Record {
     before: WindowPoint,
     after: WindowPoint,
     unused: BTreeSet<String>,
+    returned: bool,
     verdict: Verdict,
 }
 
@@ -171,7 +176,11 @@ pub(crate) fn carry(
         {
             record.unused.remove(&window);
             if record.window == window {
-                record.verdict = Verdict::Returned;
+                record.returned = true;
+                match &mut record.verdict {
+                    Verdict::Open { doubtful, .. } => *doubtful = true,
+                    verdict => *verdict = Verdict::Unknown,
+                }
             }
         }
     }
@@ -201,7 +210,10 @@ pub(crate) fn carry(
     }
 }
 
-pub(crate) fn keep_provider_resets(prior: &Value, snapshot: &mut Value) {
+pub(crate) fn keep_history(prior: &Value, snapshot: &mut Value) {
+    if prior[RECORDS].is_array() {
+        snapshot[RECORDS] = prior[RECORDS].clone();
+    }
     store_resets(snapshot, &provider_resets(prior));
 }
 
@@ -217,9 +229,10 @@ fn store_resets(snapshot: &mut Value, resets: &BTreeMap<String, Timestamp>) {
 fn has_returned(record: &Record, new: &BTreeMap<String, Meter>, at: i64) -> bool {
     is_clear_fall(record.before, record.after)
         && at.saturating_sub(record.after.at) <= RETURN_SECS
-        && new
-            .get(&record.window)
-            .is_some_and(|meter| meter.used_bp() >= record.before.used_bp)
+        && new.get(&record.window).is_some_and(|meter| {
+            let used = meter.used_bp();
+            used >= record.before.used_bp && used.saturating_sub(record.after.used_bp) >= RETURN_BP
+        })
 }
 
 impl Record {
@@ -248,13 +261,17 @@ fn restarts(
     if provider.is_balance_only_provider() || at <= prior_at {
         return Vec::new();
     }
+    let old = long_windows(provider, prior, prior_at);
     let unused: BTreeSet<String> = new
         .iter()
-        .filter(|(_, meter)| meter.used_bp() < CLEAR_FALL_BP)
+        .filter(|(window, meter)| {
+            let used = meter.used_bp();
+            let before = old.get(*window).map(Meter::used_bp);
+            used == 0 || (used < CLEAR_FALL_BP && before.is_some_and(|before| used < before))
+        })
         .map(|(window, _)| window.clone())
         .collect();
-    long_windows(provider, prior, prior_at)
-        .into_iter()
+    old.into_iter()
         .filter_map(|(window, meter)| {
             let current = new.get(&window)?;
             let carried = prior[CARRIED][&window].as_i64();
@@ -270,10 +287,11 @@ fn restarts(
             let saved = keeps_saved_resets(provider).then(|| saved_resets(prior));
             let unsteady = earlier.iter().any(|record| {
                 record.window == window
-                    && record.verdict == Verdict::Returned
+                    && record.returned
                     && record.before.ends_at.is_some_and(|end| end > at)
             });
             let comparable = prior[FAILED_SINCE] != true
+                && prior[BANKED] != true
                 && carried.is_none()
                 && !unsteady
                 && !is_normal_end(&meter, after, end)
@@ -282,12 +300,13 @@ fn restarts(
                 && same_limit(&meter.used, &current.used)
                 && after
                     .ends_at
-                    .is_some_and(|later| later >= end.saturating_sub(CLOCK_SKEW_SECS));
+                    .is_some_and(|later| later >= end.saturating_sub(END_JITTER_SECS));
             Some(Record {
                 window,
                 before,
                 after,
                 unused: unused.clone(),
+                returned: false,
                 verdict: Verdict::Open {
                     doubtful: !comparable || plan.is_none(),
                     plan,
@@ -302,11 +321,19 @@ fn is_normal_end(meter: &Meter, after: WindowPoint, end: i64) -> bool {
     let Some(window) = meter.window_secs else {
         return false;
     };
-    let next = end.saturating_add(i64::from(window));
+    let window = i64::from(window);
+    let month = 28 * DAY_SECS..=31 * DAY_SECS;
+    let (shortest, longest) = if month.contains(&window) {
+        (*month.start(), *month.end())
+    } else {
+        (window, window)
+    };
     end.saturating_sub(after.at) <= MOVED_SECS
-        && after
-            .ends_at
-            .is_some_and(|later| later.abs_diff(next) <= MOVED_SECS.unsigned_abs())
+        && after.ends_at.is_some_and(|later| {
+            let moved = later.saturating_sub(end);
+            moved >= shortest.saturating_sub(MOVED_SECS)
+                && moved <= longest.saturating_add(MOVED_SECS)
+        })
 }
 
 fn was_restarted(meter: &Meter, before: WindowPoint, after: WindowPoint, end: i64) -> bool {
@@ -397,7 +424,20 @@ fn saved_resets(snapshot: &Value) -> SavedResets {
     let total = snapshot["resources"]["rateLimitResets"]["available"]
         .as_u64()
         .or_else(|| rows.map(|_| listed));
-    SavedResets { total, by_expiry }
+    let ids = rows.and_then(|rows| {
+        rows.iter()
+            .map(|grant| match &grant["id"] {
+                Value::String(id) => Some(id.clone()),
+                Value::Number(id) => Some(id.to_string()),
+                _ => None,
+            })
+            .collect()
+    });
+    SavedResets {
+        total,
+        by_expiry,
+        ids,
+    }
 }
 
 enum Finding {
@@ -415,7 +455,14 @@ fn compare_saved(before: &SavedResets, now: &SavedResets, at: i64) -> Finding {
         .collect();
     if gone.iter().any(|expires_at| *expires_at > at) {
         Finding::Explained
-    } else if gone.is_empty() && now.total >= before.total {
+    } else if gone.is_empty()
+        && now.total >= before.total
+        && before
+            .ids
+            .as_ref()
+            .zip(now.ids.as_ref())
+            .is_none_or(|(before, now)| before.is_subset(now))
+    {
         Finding::Kept
     } else {
         Finding::Unclear
@@ -497,7 +544,7 @@ pub(crate) fn observed_resets(
             after: record.after,
             cause: match record.verdict {
                 Verdict::Provider => ResetCause::Provider,
-                Verdict::Unknown | Verdict::Returned | Verdict::Open { .. } => ResetCause::Unknown,
+                Verdict::Unknown | Verdict::Open { .. } => ResetCause::Unknown,
             },
         })
         .collect()

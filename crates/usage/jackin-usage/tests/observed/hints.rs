@@ -348,11 +348,20 @@ fn google(gemini: f64, claude: f64) -> Reading {
 
 #[test]
 fn a_reset_of_one_window_leaves_the_hint_for_the_other() -> Result<()> {
-    for (gemini, expected) in [(5.0, HintStatus::Active), (4.9, HintStatus::Landed)] {
+    for (gemini, later, expected) in [
+        (5.0, 5.0, HintStatus::Active),
+        (4.9, 4.9, HintStatus::Active),
+        (4.9, 0.0, HintStatus::Landed),
+        (0.0, 0.0, HintStatus::Landed),
+    ] {
         let story = Story::begin(UsageProvider::Antigravity, FULL, &google(gemini, 60.0))?;
         let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
-        story.then(EMPTY, &google(gemini, 0.0))?;
-        assert_eq!(status(&story, &filter, EMPTY + 60)?, expected, "{gemini} %");
+        story.then(EMPTY, &google(later, 0.0))?;
+        assert_eq!(
+            status(&story, &filter, EMPTY + 60)?,
+            expected,
+            "{gemini} %, then {later} %"
+        );
     }
 
     let story = Story::begin(UsageProvider::Antigravity, FULL, &google(80.0, 60.0))?;
@@ -365,10 +374,6 @@ fn a_reset_of_one_window_leaves_the_hint_for_the_other() -> Result<()> {
     let mut preferences = AccountPreferences::default();
     preferences.hidden.insert("gemini-weekly".to_owned());
     story.db.set_preferences(story.id, &preferences)?;
-    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Landed);
-    story
-        .db
-        .set_preferences(story.id, &AccountPreferences::default())?;
     assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
     story.then(EMPTY + HOUR, &google(0.0, 0.0))?;
     assert_eq!(

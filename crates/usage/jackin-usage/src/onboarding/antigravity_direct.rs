@@ -11,10 +11,10 @@ use tokio::sync::mpsc;
 
 use super::{Candidate, LoginError, LoginPrompt, open_browser};
 use crate::accounts::{CandidateIdentity, Email, EmailSource};
-use crate::antigravity_quota::{is_complete, merge, plan_name, project_id};
+use crate::antigravity_quota::{holds_banked_resets, is_complete, merge, plan_name, project_id};
 use crate::browser::BrowserLogin;
 use crate::grants::{GrantError, Tokens};
-use crate::view::observed::{Fact, confirm};
+use crate::view::observed::{BANKED, Fact, confirm};
 
 const CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 const CLIENT_SECRET: &str = concat!("GOCSPX-K58FWR486LdLJ1mLB8", "sXC4z6qDAf");
@@ -187,6 +187,9 @@ impl Credential {
         let bodies = quota_bodies(http, self.tokens.access.expose(), project.as_deref()).await?;
         let resources = merge(&bodies).map_err(|error| ReadError::Failed(error.into()))?;
         let mut snapshot = json!({"resources": resources});
+        if holds_banked_resets(&bodies) {
+            snapshot[BANKED] = true.into();
+        }
         if let Some(plan) = plan {
             snapshot["plan"] = plan.into();
             if plan_is_fresh {

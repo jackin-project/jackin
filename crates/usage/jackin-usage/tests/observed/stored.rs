@@ -89,11 +89,8 @@ fn a_week_that_ended_is_not_a_gift() -> Result<()> {
 #[test]
 fn an_earlier_or_missing_week_end_leaves_the_cause_open() -> Result<()> {
     let ending = |end| Reading::weekly(0.0, end).saved(&[]).all_read();
-    assert_eq!(
-        openai(&used(90.0), &ending(END - 299))?.as_deref(),
-        PROVIDER
-    );
-    assert_eq!(openai(&used(90.0), &ending(END - 301))?.as_deref(), UNKNOWN);
+    assert_eq!(openai(&used(90.0), &ending(END - 60))?.as_deref(), PROVIDER);
+    assert_eq!(openai(&used(90.0), &ending(END - 61))?.as_deref(), UNKNOWN);
     let mut endless = used(0.0);
     endless.0["resources"]["weekly"]["resets_at"] = Value::Null;
     assert_eq!(openai(&used(90.0), &endless)?.as_deref(), UNKNOWN);
@@ -280,7 +277,7 @@ fn a_seen_reset_stays_until_its_week_ends_or_a_newer_one_replaces_it() -> Result
 }
 
 #[test]
-fn a_new_login_is_not_compared_with_the_old_one() -> Result<()> {
+fn a_new_login_keeps_what_was_seen_and_starts_a_new_comparison() -> Result<()> {
     let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
     story.then(EMPTY, &used(0.0))?;
     assert_eq!(story.cause(EMPTY + 60)?.as_deref(), PROVIDER);
@@ -294,7 +291,20 @@ fn a_new_login_is_not_compared_with_the_old_one() -> Result<()> {
         &secret(),
         (EMPTY + HOUR, &used(0.0).0),
     )?;
-    assert_eq!(story.cause(EMPTY + 2 * HOUR)?, None);
+    assert_eq!(story.cause(EMPTY + 2 * HOUR)?.as_deref(), PROVIDER);
+
+    let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    let version = story.version()?;
+    story.db.replace_with_snapshot(
+        &CriticalWrite::begin(),
+        story.id,
+        version,
+        &CandidateIdentity::OAuth(Some("subject-one".into())),
+        None,
+        &secret(),
+        (EMPTY, &used(0.0).0),
+    )?;
+    assert_eq!(story.cause(EMPTY + 60)?, None);
     Ok(())
 }
 
@@ -331,19 +341,21 @@ fn hidden_windows_stay_hidden() -> Result<()> {
 
 #[test]
 fn use_that_comes_back_at_once_leaves_the_cause_open_for_that_week() -> Result<()> {
-    for (level, delay, expected) in [
-        (90.0, 600, UNKNOWN),
-        (90.0, HOUR, UNKNOWN),
-        (89.0, 600, PROVIDER),
-        (90.0, HOUR + 1, PROVIDER),
+    for (full, level, delay, expected) in [
+        (90.0, 90.0, 600, UNKNOWN),
+        (90.0, 90.0, HOUR, UNKNOWN),
+        (90.0, 89.0, 600, PROVIDER),
+        (90.0, 90.0, HOUR + 1, PROVIDER),
+        (20.0, 20.0, 600, UNKNOWN),
+        (19.0, 19.0, 600, PROVIDER),
     ] {
-        let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+        let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(full))?;
         story.then(EMPTY, &used(0.0))?;
         story.then(EMPTY + delay, &used(level))?;
         assert_eq!(
             story.cause(EMPTY + delay + 60)?.as_deref(),
             expected,
-            "{level} % after {delay} s"
+            "{full} %, then {level} % after {delay} s"
         );
     }
 
@@ -396,5 +408,55 @@ fn a_failure_is_recorded_over_a_reading_that_cannot_be_parsed() -> Result<()> {
     )?;
     let failure = story.db.failure(story.id)?.ok_or("no failure")?;
     assert_eq!(failure.kind, FailureKind::Network);
+    Ok(())
+}
+
+#[test]
+fn a_grant_replaced_by_another_with_the_same_end_leaves_the_cause_open() -> Result<()> {
+    let holding = |percent, id: Value| {
+        let mut reading = Reading::weekly(percent, END).saved(&[EXPIRES]).all_read();
+        reading.0["resets"][0]["id"] = id;
+        reading
+    };
+    for (before, after, expected) in [
+        (json!("a"), json!("a"), PROVIDER),
+        (json!("a"), json!("b"), UNKNOWN),
+        (json!(1), json!(2), UNKNOWN),
+        (json!("a"), Value::Null, PROVIDER),
+    ] {
+        assert_eq!(
+            openai(&holding(90.0, before.clone()), &holding(0.0, after.clone()))?.as_deref(),
+            expected,
+            "{before} then {after}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_claim_found_after_the_use_came_back_removes_the_record() -> Result<()> {
+    let holding = |percent| Reading::weekly(percent, END).saved(&[EXPIRES]);
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &holding(90.0).all_read())?;
+    story.then(EMPTY, &holding(0.0).plan_read())?;
+    story.then(EMPTY + 600, &holding(90.0).plan_read())?;
+    assert_eq!(story.cause(EMPTY + 660)?.as_deref(), UNKNOWN);
+    story.then(EMPTY + HOUR, &used(91.0))?;
+    assert_eq!(story.cause(EMPTY + 2 * HOUR)?, None);
+    Ok(())
+}
+
+#[test]
+fn a_month_that_ends_normally_is_not_a_gift() -> Result<()> {
+    let month = |percent, end| {
+        let mut window = window(percent, end);
+        window["window_seconds"] = json!(30 * DAY);
+        Reading(json!({"plan": "Go", "resources": {"monthly": window}})).plan_read()
+    };
+    let end = EMPTY + 301;
+    for (days, expected) in [(28, UNKNOWN), (30, UNKNOWN), (31, UNKNOWN), (33, PROVIDER)] {
+        let story = Story::begin(UsageProvider::OpenCode, FULL, &month(90.0, end))?;
+        story.then(EMPTY, &month(0.0, end + days * DAY))?;
+        assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{days} days");
+    }
     Ok(())
 }

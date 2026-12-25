@@ -639,9 +639,7 @@ impl AccountRegistry {
                 .zip(candidate)
                 .is_some_and(|(known, candidate)| known.eq_ignore_ascii_case(candidate));
             let snapshot = match snapshot {
-                Some((at, payload)) if same_account => {
-                    Some((at, with_known_resets(tx, id, payload)?))
-                }
+                Some((at, payload)) if same_account => Some((at, with_history(tx, id, payload)?)),
                 Some((at, payload)) => Some((at, payload.clone())),
                 None => None,
             };
@@ -1149,7 +1147,7 @@ fn with_observed_resets(
     Ok(payload)
 }
 
-fn with_known_resets(db: &Connection, id: Uuid, payload: &Value) -> Result<Value, ConnectionError> {
+fn with_history(db: &Connection, id: Uuid, payload: &Value) -> Result<Value, ConnectionError> {
     let stored: Option<String> = db
         .query_row(
             "SELECT snapshot FROM accounts WHERE id=?1",
@@ -1161,7 +1159,7 @@ fn with_known_resets(db: &Connection, id: Uuid, payload: &Value) -> Result<Value
     let mut payload = payload.clone();
     if let Some(stored) = stored {
         let stored: Value = serde_json::from_str(&stored).unwrap_or(Value::Null);
-        observed::keep_provider_resets(&stored, &mut payload);
+        observed::keep_history(&stored, &mut payload);
     }
     Ok(payload)
 }

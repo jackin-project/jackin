@@ -387,3 +387,46 @@ async fn a_landed_hint_survives_the_change_between_google_connections() -> Resul
     assert_eq!(status(now + 120)?, HintStatus::Landed);
     Ok(())
 }
+
+#[tokio::test]
+async fn google_with_a_banked_reset_leaves_the_cause_open() -> Result<()> {
+    for (banked, expected) in [
+        (json!([]), PROVIDER),
+        (json!([{"resetId": "one"}]), UNKNOWN),
+    ] {
+        let mut google = Login::new().await?;
+        let end = google.start + 3 * DAY;
+        google.add(
+            UsageProvider::Antigravity,
+            "one@example.com",
+            &json!({"product": "antigravity", "access": "access", "refresh": "refresh",
+                "expires_at": google.start + WEEK}),
+            &json!({"plan": "Google AI Ultra", "resources": {"gemini-weekly": window(50.0, end)}}),
+        )?;
+        let p = Provider::Antigravity;
+        let tier = json!({"paidTier": {"id": "g1-ultra-tier"}, "cloudaicompanionProject": "proj"});
+        for (left, banked) in [(0.1, banked.clone()), (1.0, json!([]))] {
+            for host in ["production", "daily"] {
+                google.server.replace(
+                    p,
+                    Method::Post,
+                    &format!("/{host}/v1internal:loadCodeAssist"),
+                    ok(&tier),
+                );
+                google.server.replace(
+                    p,
+                    Method::Post,
+                    &format!("/{host}/v1internal:retrieveUserQuotaSummary"),
+                    ok(
+                        &json!({"bankedResets": banked, "groups": [{"displayName": "Gemini",
+                        "buckets": [{"bucketId": "gemini-weekly", "remainingFraction": left,
+                            "resetTime": utc(end)}]}]}),
+                    ),
+                );
+            }
+            google.refresh_after(2).await?;
+        }
+        assert_eq!(google.cause()?.as_deref(), expected, "{banked}");
+    }
+    Ok(())
+}

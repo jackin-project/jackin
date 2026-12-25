@@ -114,6 +114,14 @@ pub(crate) fn merge(bodies: &[Value]) -> Result<Map<String, Value>, ProviderErro
     Ok(resources)
 }
 
+pub(crate) fn holds_banked_resets(bodies: &[Value]) -> bool {
+    bodies
+        .iter()
+        .flat_map(|body| [body, &body["response"]])
+        .flat_map(|summary| [&summary["bankedResets"], &summary["banked_resets"]])
+        .any(|banked| banked.as_array().is_some_and(|banked| !banked.is_empty()))
+}
+
 fn insert_window(
     resources: &mut Map<String, Value>,
     pooled: &[(&str, f64, Option<i64>)],
