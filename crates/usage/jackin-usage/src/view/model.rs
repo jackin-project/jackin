@@ -7,7 +7,7 @@ use jackin_core::{HintId, HintKind, HintTime, Timestamp};
 use uuid::Uuid;
 
 use super::expected::ExpectedReset;
-use super::observed::ObservedReset;
+use super::observed::{AbsentWindow, ObservedReset};
 use crate::accounts::{EmailSource, UsageProvider, format_account_display};
 use crate::local::{LocalProfile, LocalTool};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
@@ -77,7 +77,7 @@ pub struct AccountQuota {
     pub expected: Option<ExpectedDeadline>,
     pub observed: Vec<ObservedReset>,
     pub provider_resets: BTreeMap<String, Timestamp>,
-    pub absent_windows: BTreeMap<String, Timestamp>,
+    pub absent_windows: BTreeMap<String, AbsentWindow>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

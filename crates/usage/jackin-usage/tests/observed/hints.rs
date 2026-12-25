@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use jackin_core::{
-    Config, ConfigEdit, CriticalWrite, Hint, HintId, HintKind, HintTime, Provider, Secret,
-    Timestamp,
+    Config, ConfigEdit, CriticalWrite, Hint, HintId, HintKind, HintRange, HintTime, Provider,
+    Secret, Timestamp,
 };
 use jackin_usage::accounts::{AccountPreferences, CandidateIdentity, FailureKind, UsageProvider};
 use jackin_usage::view::{
@@ -578,16 +578,27 @@ fn only_a_refill_near_the_announced_time_ends_a_hint() -> Result<()> {
     };
     let near = Timestamp(EMPTY + DAY - 1);
     let far = Timestamp(EMPTY + DAY);
+    let range = HintRange::new(far, Timestamp(far.0 + HOUR)).ok_or("range")?;
     for (time, expected) in [
         (HintTime::At(near), HintStatus::Landed),
         (HintTime::At(far), HintStatus::Active),
         (HintTime::Around(far), HintStatus::Active),
+        (HintTime::Between(range), HintStatus::Active),
         (HintTime::By(far), HintStatus::Landed),
     ] {
         assert_eq!(on(time, HintKind::Refill)?, expected, "{time:?}");
         assert_eq!(on(time, HintKind::Unknown)?, expected, "{time:?}");
         assert_eq!(on(time, HintKind::Credit)?, HintStatus::Active, "{time:?}");
     }
+    let early = hinted_as(
+        Provider::Codex,
+        &[story.id],
+        RECORDED,
+        HintTime::At(far),
+        HintKind::Refill,
+    )?;
+    let view = story.view(&early, EMPTY + 60)?;
+    assert_eq!(deadlines(&view), [(story.id, far.0)]);
     Ok(())
 }
 
@@ -607,13 +618,27 @@ fn an_empty_week_whose_end_moves_a_little_does_not_land_a_hint() -> Result<()> {
 }
 
 #[test]
-fn a_window_whose_end_came_closer_inherits_no_landing() -> Result<()> {
-    let story = Story::begin(UsageProvider::Antigravity, FULL, &google(80.0, 60.0))?;
-    let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
-    let mut after = google(0.0, 0.0);
-    after.0["resources"]["gemini-weekly"] = window(0.0, END - 120);
-    story.then(EMPTY, &after)?;
-    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
+fn a_window_with_an_earlier_or_unknown_end_inherits_no_landing() -> Result<()> {
+    let mut endless = window(80.0, END);
+    endless["resets_at"] = Value::Null;
+    for (before, after) in [
+        (window(80.0, END), window(0.0, END - 120)),
+        (endless, window(0.0, END)),
+    ] {
+        let with = |gemini: &Value, claude| {
+            let mut reading = google(0.0, claude);
+            reading.0["resources"]["gemini-weekly"] = gemini.clone();
+            reading
+        };
+        let story = Story::begin(UsageProvider::Antigravity, FULL, &with(&before, 60.0))?;
+        let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
+        story.then(EMPTY, &with(&after, 0.0))?;
+        assert_eq!(
+            status(&story, &filter, EMPTY + 60)?,
+            HintStatus::Active,
+            "{before}"
+        );
+    }
     Ok(())
 }
 
@@ -643,5 +668,65 @@ fn use_in_the_next_week_does_not_take_the_landing_back() -> Result<()> {
     assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Landed);
     story.then(EMPTY + 3_000, &reading(25.0, end + WEEK))?;
     assert_eq!(status(&story, &filter, EMPTY + 3_060)?, HintStatus::Landed);
+    Ok(())
+}
+
+#[test]
+fn a_landed_hint_stays_landed_when_the_week_is_missing_from_a_reading() -> Result<()> {
+    let reading = |week| {
+        Reading::weekly(week, END)
+            .with("opus", window(80.0, END))
+            .saved(&[])
+            .all_read()
+    };
+    let story = Story::begin(UsageProvider::Claude, FULL, &reading(80.0))?;
+    let filter = hinted_for(Provider::Claude, &[story.id], RECORDED, BY)?;
+    story.then(EMPTY, &reading(0.0))?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Landed);
+    let mut partial = reading(0.0);
+    partial.0["resources"]["weekly"] = Value::Null;
+    for at in [EMPTY + 600, EMPTY + 1_200] {
+        story.then(at, &partial)?;
+        assert_eq!(status(&story, &filter, at + 60)?, HintStatus::Landed);
+    }
+    Ok(())
+}
+
+#[test]
+fn use_measured_by_another_plan_does_not_take_the_landing_back() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    let filter = hinted(&[story.id], RECORDED)?;
+    story.then(EMPTY, &used(20.0))?;
+    story.then(EMPTY + 600, &used(80.0).plan(json!("Plus")))?;
+    assert_eq!(status(&story, &filter, EMPTY + 660)?, HintStatus::Landed);
+    Ok(())
+}
+
+#[test]
+fn a_missing_window_without_an_end_holds_the_hint() -> Result<()> {
+    let mut before = google(80.0, 60.0);
+    before.0["resources"]["gemini-weekly"]["resets_at"] = Value::Null;
+    let story = Story::begin(UsageProvider::Antigravity, FULL, &before)?;
+    let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
+    let only_claude = Reading(json!({"plan": "Google AI Ultra",
+        "resources": {"3p-weekly": window(0.0, END)}}))
+    .plan_read();
+    story.then(EMPTY, &only_claude)?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
+    Ok(())
+}
+
+#[test]
+fn a_refill_before_the_hint_was_recorded_does_not_land_it() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    story.then(EMPTY, &used(0.0))?;
+    let filter = hinted_as(
+        Provider::Codex,
+        &[story.id],
+        EMPTY + 600,
+        HintTime::At(Timestamp(BY)),
+        HintKind::Refill,
+    )?;
+    assert_eq!(status(&story, &filter, EMPTY + 660)?, HintStatus::Active);
     Ok(())
 }

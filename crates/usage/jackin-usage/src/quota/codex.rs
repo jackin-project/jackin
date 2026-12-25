@@ -113,7 +113,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         }
     }
     let embedded = inventory(&body["rate_limit_reset_credits"]);
-    let detailed = &out["resetDetail"];
+    let detailed = &out["resetDetail"].clone();
     let chosen = match &embedded {
         Some(entry) if entry["count"] != detailed["count"] => entry,
         Some(entry) if !detailed.is_object() => entry,
@@ -133,9 +133,11 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             .map(|entry| &entry["items"])
             .filter(|items| lists_all(items, count));
         let just_read = match embedded_list {
-            Some(items) if same_grants(items, &rows) => true,
-            Some(items) if is_named(items) => false,
-            _ => detail_is_fresh && detail_is_shown,
+            Some(items) if detail_is_fresh => {
+                same_grants(items, &detailed["items"]) || (detail_is_shown && !is_named(items))
+            }
+            Some(items) => same_grants(items, &rows),
+            None => detail_is_fresh && detail_is_shown,
         };
         let confirmed = just_read && lists_all(&rows, count);
         out["resets"] = rows;

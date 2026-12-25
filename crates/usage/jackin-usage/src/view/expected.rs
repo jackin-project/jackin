@@ -8,6 +8,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::model::{AccountQuota, ExpectedDeadline, Meter, ProviderGroup, Role, UsageView};
+use super::observed::decisive_window;
 use super::priority::is_long_window;
 use super::render::{Line, Span, Tone};
 use super::text::{self, Part};
@@ -147,7 +148,7 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
                     time,
                     at,
                 };
-                project(account, &deadline, evaluation.hint.created_at, now);
+                project(account, &deadline, landing_starts(evaluation.hint), now);
                 if expected.as_ref().is_none_or(|other| at < other.at) {
                     expected = Some(deadline);
                 }
@@ -248,7 +249,7 @@ fn exhausted(meter: &Meter) -> bool {
 fn project(
     account: &mut AccountQuota,
     expected: &ExpectedDeadline,
-    created_at: Timestamp,
+    landing_from: Timestamp,
     now: Timestamp,
 ) {
     let capped = account.meters().chain(&account.hidden_meters).any(|meter| {
@@ -276,7 +277,7 @@ fn project(
         if sooner
             && covers(meter, expected.at)
             && !exhausted(meter)
-            && !was_reset(resets, &meter.key, created_at)
+            && !was_reset(resets, &meter.key, landing_from)
         {
             meter.expected = Some(expected.clone());
         }
@@ -318,13 +319,14 @@ fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
         .chain(&account.hidden_meters)
         .filter(long)
         .collect();
-    if let Some(shortest) = windows
+    let decisive = account
+        .absent_windows
         .iter()
-        .copied()
-        .filter(|meter| meter.role == Role::Overall)
-        .min_by_key(|meter| meter.window_secs.unwrap_or(u32::MAX))
-    {
-        return was_reset(&account.provider_resets, &shortest.key, created_at);
+        .find(|(_, absent)| absent.decides)
+        .map(|(window, _)| window)
+        .or_else(|| decisive_window(windows.iter().copied()).map(|meter| &meter.key));
+    if let Some(window) = decisive {
+        return was_reset(&account.provider_resets, window, created_at);
     }
     !windows.is_empty()
         && windows

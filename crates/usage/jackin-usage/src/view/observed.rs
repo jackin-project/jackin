@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::build::split_meters;
-use super::model::{AccountQuota, Meter, ProviderGroup, UsageView, Used};
+use super::model::{AccountQuota, Meter, ProviderGroup, Role, UsageView, Used};
 use super::priority::is_long_window;
 use super::render::{Line, Span, Tone};
 use super::text::{self, Part};
@@ -70,6 +70,12 @@ pub struct WindowPoint {
     pub at: i64,
     pub used_bp: u16,
     pub ends_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbsentWindow {
+    pub ends_at: i64,
+    pub decides: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,9 +186,13 @@ fn advance(
     let new = long_windows(provider, snapshot, at);
     let mut resets = provider_resets(prior);
     let mut records = stored(prior);
+    let other_plan = prior["plan"]
+        .as_str()
+        .zip(snapshot["plan"].as_str())
+        .is_some_and(|(before, now)| before != now);
     let returned: Vec<(String, i64)> = records
         .iter()
-        .filter(|record| has_returned(record, &new, at))
+        .filter(|record| !other_plan && has_returned(record, &new, at))
         .map(|record| (record.window.clone(), record.after.at))
         .collect();
     for (window, fell_at) in returned {
@@ -206,15 +216,17 @@ fn advance(
         records.extend(fresh);
     }
     let mut absent = absent_windows(prior, Timestamp(at));
-    absent.extend(
-        long_windows(provider, prior, at)
-            .into_iter()
-            .filter_map(|(window, meter)| Some((window, meter.resets_at?)))
-            .filter(|(_, end)| end.0 > at),
-    );
+    let known = long_windows(provider, prior, at);
+    let decisive = decisive_window(known.values()).map(|meter| meter.key.clone());
+    absent.extend(known.into_iter().filter_map(|(window, meter)| {
+        let latest = at.saturating_add(i64::from(meter.window_secs?));
+        let ends_at = meter.resets_at.map_or(latest, |end| end.0);
+        let decides = decisive.as_ref() == Some(&window);
+        (ends_at > at).then_some((window, AbsentWindow { ends_at, decides }))
+    }));
     absent.retain(|window, _| !new.contains_key(window));
     if !absent.is_empty() {
-        snapshot[ABSENT] = times(&absent);
+        snapshot[ABSENT] = json!(absent);
     }
     let kept: Vec<Record> = records
         .into_iter()
@@ -295,7 +307,7 @@ fn restarts(
         .filter(|(window, meter)| {
             old.get(*window).is_some_and(|before| {
                 is_emptied(before.used_bp(), meter.used_bp())
-                    && before.resets_at.is_none_or(|end| {
+                    && before.resets_at.is_some_and(|end| {
                         end.0 > at.saturating_add(CLOCK_SKEW_SECS)
                             && is_same_or_later(point(meter, at), end.0)
                             && !is_normal_end(before, point(meter, at), end.0)
@@ -310,19 +322,12 @@ fn restarts(
             let carried = prior[CARRIED][&window].as_i64();
             let before = point(&meter, carried.unwrap_or(prior_at));
             let after = point(current, at);
-            let Some(end) = before.ends_at else {
-                return is_clear_fall(before, after).then(|| Record {
-                    window,
-                    before,
-                    after,
-                    unused: BTreeSet::new(),
-                    returned: false,
-                    verdict: Verdict::Unknown,
-                });
-            };
-            if end <= at.saturating_add(CLOCK_SKEW_SECS)
-                || !(is_clear_fall(before, after) || was_restarted(&meter, before, after, end))
-            {
+            let fell = is_clear_fall(before, after);
+            let is_reset = before.ends_at.map_or(fell, |end| {
+                end > at.saturating_add(CLOCK_SKEW_SECS)
+                    && (fell || was_restarted(&meter, before, after, end))
+            });
+            if !is_reset {
                 return None;
             }
             let plan = prior["plan"].as_str().map(str::to_owned);
@@ -337,11 +342,12 @@ fn restarts(
                 && snapshot[DOUBT] != true
                 && carried.is_none()
                 && !unsteady
-                && !is_normal_end(&meter, after, end)
+                && before.ends_at.is_some_and(|end| {
+                    is_same_or_later(after, end) && !is_normal_end(&meter, after, end)
+                })
                 && prior["period_start"] == snapshot["period_start"]
                 && saved.as_ref().is_none_or(SavedResets::is_complete)
-                && same_limit(&meter.used, &current.used)
-                && is_same_or_later(after, end);
+                && same_limit(&meter.used, &current.used);
             Some(Record {
                 window,
                 before,
@@ -614,14 +620,20 @@ pub(crate) fn provider_resets(snapshot: &Value) -> BTreeMap<String, Timestamp> {
         .collect()
 }
 
-pub(crate) fn absent_windows(snapshot: &Value, now: Timestamp) -> BTreeMap<String, Timestamp> {
-    snapshot[ABSENT]
-        .as_object()
+pub(super) fn decisive_window<'a>(
+    meters: impl IntoIterator<Item = &'a Meter>,
+) -> Option<&'a Meter> {
+    meters
         .into_iter()
-        .flatten()
-        .filter_map(|(window, end)| Some((window.clone(), Timestamp(end.as_i64()?))))
-        .filter(|(_, end)| *end > now)
-        .collect()
+        .filter(|meter| meter.role == Role::Overall)
+        .min_by_key(|meter| meter.window_secs.unwrap_or(u32::MAX))
+}
+
+pub(crate) fn absent_windows(snapshot: &Value, now: Timestamp) -> BTreeMap<String, AbsentWindow> {
+    let mut absent: BTreeMap<String, AbsentWindow> =
+        BTreeMap::deserialize(&snapshot[ABSENT]).unwrap_or_default();
+    absent.retain(|_, window| window.ends_at > now.0);
+    absent
 }
 
 fn tone(reset: &ObservedReset) -> Tone {

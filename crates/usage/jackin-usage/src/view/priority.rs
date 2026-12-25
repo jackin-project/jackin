@@ -650,6 +650,10 @@ fn pool_meters<'a>(account: &'a AccountQuota, quota: &Quota<'_>) -> Vec<&'a Mete
         .find(|tree| tree.meters().any(|meter| std::ptr::eq(meter, quota.meter)))
         .into_iter()
         .flat_map(MeterTree::meters)
+        .filter(|meter| {
+            meter.role == Role::Overall
+                || scoped_group(&meter.key) == scoped_group(&quota.meter.key)
+        })
         .collect()
 }
 

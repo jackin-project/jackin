@@ -556,6 +556,20 @@ async fn an_account_with_a_hidden_week_still_takes_a_hint() -> TestResult {
             .hint(&["codex", "--by", "2026-12-19T16:00:00-08:00"])
             .await?;
         added.ok()?;
+
+        let desk = Desk::at(ANNOUNCED)?;
+        let credits = json!({"resources": {"credits":
+            {"kind": "balance", "currency": "USD", "available": 5.0}}});
+        desk.connect(UsageProvider::ChatGpt, "one", &credits)?;
+        let refused = desk
+            .hint(&["codex", "--by", "2026-12-19T16:00:00-08:00"])
+            .await?;
+        assert_eq!(refused.exit, ExitClass::Usage);
+        assert!(
+            refused.stderr.contains("account is connected"),
+            "{}",
+            refused.stderr
+        );
         Ok(())
     })
     .await

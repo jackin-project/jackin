@@ -203,6 +203,10 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
     let list = |expiries: &[i64]| ok(&openai_resets(expiries, 2));
     let mut replaced = openai_resets(&kept, 2);
     replaced["credits"][0]["id"] = json!("another");
+    let mut unnamed = openai_resets(&kept, 2);
+    for credit in unnamed["credits"].as_array_mut().ok_or("credits")? {
+        credit["id"] = Value::Null;
+    }
     for (name, body, detail, expected) in [
         ("fresh list, all kept", None, list(&kept), PROVIDER),
         ("fresh list, one swapped", None, list(&swapped), None),
@@ -219,10 +223,34 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
             UNKNOWN,
         ),
         (
+            "part of the list with the usage, fresh list complete",
+            Some(openai_resets(&kept[..1], 2)),
+            list(&kept),
+            PROVIDER,
+        ),
+        (
+            "no names with the usage, fresh list complete",
+            Some(unnamed),
+            list(&kept),
+            PROVIDER,
+        ),
+        (
             "full list with the usage",
             Some(openai_resets(&kept, 2)),
             failed(),
             PROVIDER,
+        ),
+        (
+            "the usage lists two, the fresh list one",
+            Some(openai_resets(&kept, 2)),
+            ok(&openai_resets(&kept[..1], 1)),
+            UNKNOWN,
+        ),
+        (
+            "the usage lists two, the fresh list none",
+            Some(openai_resets(&kept, 2)),
+            ok(&openai_resets(&[], 0)),
+            UNKNOWN,
         ),
         (
             "two complete lists that disagree",
