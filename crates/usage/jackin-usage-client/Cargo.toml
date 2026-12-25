@@ -25,7 +25,6 @@ uuid = { workspace = true }
 jackin-darwin-acl = { workspace = true }
 
 [dev-dependencies]
-jackin-core = { workspace = true }
 jackin-usage = { workspace = true }
 tempfile = { workspace = true }
 schemars = { workspace = true, features = ["uuid1"] }

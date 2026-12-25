@@ -205,13 +205,29 @@ async fn times_are_exact_or_refused_without_a_trace() -> TestResult {
             ran.ok().map_err(|error| format!("{args:?}: {error}"))?;
             let hint = ran.value()?;
             assert_eq!(hint["at"], at, "{args:?}");
+            assert_eq!(hint["form"], args[0].trim_start_matches("--"));
+            assert_eq!(hint["kind"], "unknown");
             assert_eq!(hint.get("until").and_then(Value::as_i64), until, "{args:?}");
         }
 
         let desk = Desk::announced()?;
-        desk.hint(&["codex", "--at", "2026-12-20 00:00", "--tz", "UTC"])
-            .await?
-            .ok()?;
+        for (form, kind) in [("--by", "refill"), ("--around", "credit")] {
+            let hint = desk
+                .hint(&[
+                    "codex",
+                    form,
+                    "2026-12-20 00:00",
+                    "--tz",
+                    "UTC",
+                    "--kind",
+                    kind,
+                    "--json",
+                ])
+                .await?
+                .value()?;
+            assert_eq!(hint["form"], form.trim_start_matches("--"));
+            assert_eq!(hint["kind"], kind);
+        }
         let config = desk.config()?;
         assert!(config.is_some());
         for (args, reason) in [

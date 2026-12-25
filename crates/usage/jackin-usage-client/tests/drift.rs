@@ -3,20 +3,18 @@
 
 use std::collections::BTreeSet;
 
-use jackin_core::{HintId, HintKind, HintRange, HintTime, Provider};
 use jackin_usage::accounts::{AccountPreferences, FailureKind as ExportFailureKind, UsageProvider};
 use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::export::{
-    AccountExport, AccountRefExport, EXPORT_SCHEMA, OutcomeExport, RefreshSummaryExport,
-    SpendPriorityExport, UsageExportReport, details_account,
+    AccountExport, AccountRefExport, EXPORT_SCHEMA, ExpectedMarkExport, ExpectedResetExport,
+    OutcomeExport, RefreshSummaryExport, SpendPriorityExport, UsageExportReport, details_account,
 };
 use jackin_usage::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason,
 };
 use jackin_usage::view::{
-    ExpectedMark, ExpectedReset, HintStatus, ObservedReset, ResetCause,
-    SpendKind as ExportSpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState,
-    Tone, WindowPoint,
+    HintStatus, ObservedReset, ResetCause, SpendKind as ExportSpendKind, SpendPriorityRow,
+    SpendPriorityStep, SpendRoute, StartState, Tone, WindowPoint,
 };
 use jackin_usage_client::{
     AccountDetails, Acquisition, ClientError, ExpectedMark as ClientExpectedMark,
@@ -1045,23 +1043,6 @@ fn snapshot_account_round_trips_notice_accounts_with_ok_outcome_and_keeps_limita
     Ok(())
 }
 
-fn hint_time() -> Result<HintTime, ClientError> {
-    HintRange::new(
-        timestamp_by_inference(7_000)?,
-        timestamp_by_inference(8_000)?,
-    )
-    .map(HintTime::Between)
-    .ok_or_else(|| ClientError::Internal {
-        detail: "range".into(),
-    })
-}
-
-fn hint_id() -> Result<HintId, ClientError> {
-    HintId::parse("3f9a1c2e").map_err(|e| ClientError::Internal {
-        detail: e.to_string(),
-    })
-}
-
 fn hinted_report() -> Result<UsageExportReport, ClientError> {
     let mut reset = plain(UsageProvider::Claude);
     reset.observed_resets = vec![
@@ -1083,32 +1064,30 @@ fn hinted_report() -> Result<UsageExportReport, ClientError> {
         .into(),
     ];
     let mut row = priority_row(SpendRoute::RunningClient, StartState::Now, None)?;
-    row.expected_reset = Some(
-        ExpectedMark {
-            hint: hint_id()?,
-            kind: HintKind::Refill,
-            time: hint_time()?,
-            provider_resets_at: Some(timestamp_by_inference(9_000)?),
-        }
-        .into(),
-    );
+    row.expected_reset = Some(ExpectedMarkExport {
+        id: "3f9a1c2e".into(),
+        kind: "refill",
+        form: "between",
+        at: 7_000,
+        until: Some(8_000),
+        provider_resets_at: Some(9_000),
+    });
     let mut source = report(vec![reset]);
     source.spend_priority = vec![row];
-    source.expected_resets = vec![
-        ExpectedReset {
-            id: hint_id()?,
-            provider: Provider::Claude,
-            accounts: vec!["drift".into()],
-            kind: HintKind::Unknown,
-            time: hint_time()?,
-            zone: Some("America/Los_Angeles".into()),
-            status: HintStatus::Unconfirmed,
-            note: Some("tomorrow".into()),
-            url: Some("https://status.example.com/1".into()),
-            created_at: timestamp_by_inference(6_000)?,
-        }
-        .into(),
-    ];
+    source.expected_resets = vec![ExpectedResetExport {
+        id: "3f9a1c2e".into(),
+        provider: UsageProvider::Claude.as_str().to_owned(),
+        accounts: vec!["drift".into()],
+        kind: "unknown",
+        form: "between",
+        at: 7_000,
+        until: Some(8_000),
+        status: HintStatus::Unconfirmed.as_str(),
+        note: Some("tomorrow".into()),
+        url: Some("https://status.example.com/1".into()),
+        created_at: 6_000,
+        zone: Some("America/Los_Angeles".into()),
+    }];
     Ok(source)
 }
 
@@ -1175,13 +1154,6 @@ fn every_word_about_a_reset_has_a_known_variant() {
         (HintStatus::Landed, ClientHintStatus::Landed),
     ] {
         assert_eq!(status.as_str(), expected.as_str());
-    }
-    for (kind, expected) in [
-        (HintKind::Refill, ClientHintKind::Refill),
-        (HintKind::Credit, ClientHintKind::Credit),
-        (HintKind::Unknown, ClientHintKind::NotStated),
-    ] {
-        assert_eq!(kind.as_str(), expected.as_str());
     }
 }
 
