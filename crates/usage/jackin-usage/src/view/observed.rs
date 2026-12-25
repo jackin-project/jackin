@@ -150,7 +150,7 @@ pub(crate) fn carry(
     at: i64,
     snapshot: &mut Value,
 ) {
-    if let Some(windows) = snapshot[CARRIED].as_object_mut() {
+    if let Some(windows) = snapshot.get_mut(CARRIED).and_then(Value::as_object_mut) {
         for read_at in windows.values_mut().filter(|read_at| read_at.is_null()) {
             *read_at = json!(prior_at);
         }

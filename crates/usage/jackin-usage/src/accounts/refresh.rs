@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{AccountRegistry, ConnectionError, CredentialVersion, uuid};
+use super::{AccountRegistry, ConnectionError, CredentialVersion, UsageProvider, uuid};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -243,15 +243,28 @@ pub(super) fn write_failure(
         _ => default_wait,
     };
     let kind = serde_json::to_string(&kind).map_err(|_| ConnectionError::Changed)?;
-    tx.execute(
-        "UPDATE accounts SET snapshot=json_set(snapshot,'$.' || ?3,json('true'))
-            WHERE id=?1 AND slot=?2 AND json_valid(snapshot)",
-        params![
-            id.to_string(),
-            version.0.to_string(),
-            crate::view::observed::FAILED_SINCE
-        ],
-    )?;
+    let provider: Option<String> = tx
+        .query_row(
+            "SELECT provider FROM accounts WHERE id=?1 AND slot=?2",
+            params![id.to_string(), version.0.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let keeps_quota = provider
+        .map(|provider| provider.parse::<UsageProvider>())
+        .transpose()?
+        .is_some_and(|provider| !provider.is_balance_only_provider());
+    if keeps_quota {
+        tx.execute(
+            "UPDATE accounts SET snapshot=json_set(snapshot,'$.' || ?3,json('true'))
+                WHERE id=?1 AND slot=?2 AND json_valid(snapshot)",
+            params![
+                id.to_string(),
+                version.0.to_string(),
+                crate::view::observed::FAILED_SINCE
+            ],
+        )?;
+    }
     if tx.execute(
         "INSERT OR REPLACE INTO refresh_failures SELECT id,slot,?3,?4,?5,?6,?7 FROM accounts
             WHERE id=?1 AND slot=?2",
