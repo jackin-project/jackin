@@ -300,18 +300,18 @@ fn each_time_form_sets_the_deadline_and_only_uncertain_forms_start_at_once() -> 
             "{time:?}"
         );
     }
-    assert_eq!(
-        start(HintTime::By(deadline), T - DAY - 1)?,
-        (deadline, StartState::By)
-    );
-    assert_eq!(
-        start(HintTime::By(deadline), T - DAY)?,
-        (deadline, StartState::Now)
-    );
+    for time in [HintTime::By(deadline), HintTime::Around(deadline)] {
+        for (now, state) in [(T - DAY - 1, StartState::By), (T - DAY, StartState::Now)] {
+            assert_eq!(start(time, now)?, (deadline, state), "{time:?} at {now}");
+        }
+    }
 
     let from = Timestamp(T - 2 * HOUR);
     let between = HintTime::Between(HintRange::new(from, deadline).ok_or("range")?);
     assert_eq!(start(between, ANNOUNCED)?, (from, StartState::Now));
+    let far = Timestamp(ANNOUNCED + 3 * DAY);
+    let ahead = HintTime::Between(HintRange::new(far, Timestamp(far.0 + HOUR)).ok_or("range")?);
+    assert_eq!(start(ahead, ANNOUNCED)?, (far, StartState::By));
     assert_eq!(start(between, T - HOUR)?, (deadline, StartState::Now));
     assert_eq!(
         start(between, T)?,
@@ -429,6 +429,49 @@ fn a_capped_account_and_a_meter_without_a_window_keep_their_dates() -> Result<()
         "{:?}",
         rows_of(&view, THREE)
     );
+    Ok(())
+}
+
+#[test]
+fn a_hint_moves_the_week_and_neither_the_session_nor_prepaid_credit() -> Result<()> {
+    let readings = vec![
+        Reading::codex(ONE, "one@example.com", 20.0)
+            .with(
+                "session",
+                json!({"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 10.0,
+                    "resets_at": T + HOUR, "window_seconds": 18_000}),
+            )
+            .with(
+                "prepaidCredits",
+                json!({"kind": "balance", "unit": "usd", "exponent": 2, "available": 50000.0,
+                    "expires_at": ANNOUNCED + 10 * DAY}),
+            ),
+    ];
+    let marked = |now| -> Result<Vec<(String, bool)>> {
+        let view = view_of(&readings, Recorded::by_t().hints()?, now)?;
+        let (_, account) = view.accounts().next().ok_or("no account")?;
+        Ok(account
+            .meters()
+            .map(|meter| (meter.key.clone(), meter.expected.is_some()))
+            .collect())
+    };
+    let mut found = marked(ANNOUNCED)?;
+    found.sort();
+    assert_eq!(
+        found,
+        [("session".to_owned(), false), ("weekly".to_owned(), true)]
+    );
+
+    let balances = |view: &UsageView| -> Vec<SpendPriorityRow> {
+        unranked(view, ONE)
+            .into_iter()
+            .filter(|row| row.deadline_at == Timestamp(ANNOUNCED + 10 * DAY))
+            .collect()
+    };
+    let view = view_of(&readings, Recorded::by_t().hints()?, ANNOUNCED)?;
+    let before = plain_view(&readings, ANNOUNCED)?;
+    assert_eq!(balances(&before).len(), 1);
+    assert_eq!(balances(&view), balances(&before));
     Ok(())
 }
 
