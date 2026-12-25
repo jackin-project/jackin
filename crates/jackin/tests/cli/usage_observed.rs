@@ -49,6 +49,11 @@ async fn a_reset_nobody_announced_stands_in_text_and_json() -> TestResult {
             let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(line.contains("reset by the provider between"), "{text}");
             assert!(line.contains("94 percent came back"), "{text}");
+            assert_eq!(
+                line.contains("Resets seen (1)"),
+                args == commands[0],
+                "{text}"
+            );
             let mut args = args.to_vec();
             args.push("--json");
             let report = desk.run(&args).await?.value()?;

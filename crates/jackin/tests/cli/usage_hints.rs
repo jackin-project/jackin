@@ -412,9 +412,14 @@ async fn removing_a_hint_brings_the_old_output_back() -> TestResult {
 async fn an_unreadable_hint_is_reported_and_the_usage_still_shown() -> TestResult {
     guard(async {
         let desk = Desk::announced()?;
+        desk.run(&["org", "create", "alpha"]).await?;
+        desk.run(&["org", "assign", "alpha", "one@example.com"])
+            .await?;
+        desk.run(&["usage", "--org", "alpha", "--json"]).await?;
+        let config = desk.config()?.ok_or("no config")?;
         std::fs::write(
             desk.cli.config_path.as_path(),
-            "[hints.broken]\nprovider = \"codex\"\n",
+            format!("{config}\n[hints.broken]\nprovider = \"codex\"\n"),
         )?;
         let shown = desk.run(&["usage", "--json"]).await?;
         assert!(
@@ -425,6 +430,34 @@ async fn an_unreadable_hint_is_reported_and_the_usage_still_shown() -> TestResul
         assert_eq!(shown.value()?["accounts"].as_array().map(Vec::len), Some(4));
         let scoped = desk.cli.run(&["usage", "--org", "alpha", "--json"]).await?;
         assert_ne!(scoped.exit, ExitClass::Ok);
+        assert!(scoped.stderr.contains("broken"), "{}", scoped.stderr);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_account_without_a_plan_is_named_when_a_hint_is_added() -> TestResult {
+    guard(async {
+        let desk = Desk::announced()?;
+        let mut unnamed = weekly(10.0, TUESDAY);
+        unnamed["plan"] = Value::Null;
+        desk.connect(UsageProvider::ChatGpt, "four", &unnamed)?;
+        let by = ["codex", "--by", "2026-12-20T00:00:00Z"];
+        let all = desk.hint(&by).await?;
+        all.ok()?;
+        let notice = all
+            .stdout
+            .lines()
+            .find(|line| line.contains("No plan is known"))
+            .ok_or("no notice")?;
+        assert!(notice.contains("four@example.com"), "{notice}");
+        assert!(!notice.contains("one@example.com"), "{notice}");
+        let one = desk
+            .hint(&[&by[..], &["--account", "one@example.com"]].concat())
+            .await?;
+        one.ok()?;
+        assert!(!one.stdout.contains("No plan is known"), "{}", one.stdout);
         Ok(())
     })
     .await

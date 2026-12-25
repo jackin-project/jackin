@@ -68,16 +68,16 @@ Give the time with `--at`, `--by`, `--around` or `--between`. A time needs a UTC
 
 Until the reset arrives, **Spend first** treats the hinted time as the deadline of the long windows and marks the row as your hint. The reset date from the provider stays visible. A hint with `--kind credit` announces a saved reset and does not change the order.
 
-The hint ends when a later reading shows the reset, also when the end of the window did not move. If the time passes first, the hint no longer changes the order and is shown as not reported yet. An account whose plan `jackin` cannot read, such as MiniMax or Kimi with an API key, never confirms a hint; remove that hint yourself. Hints live in the `jackin` configuration. Recording one contacts no provider and claims no saved reset.
+The hint ends when a later reading shows the reset, also when the end of the window did not move. The weekly window of the account decides. An account that has only separate windows for its models, such as Google AI, keeps the hint for each window until that window was reset. If the time passes first, the hint no longer changes the order and is shown as not reported yet. An account whose plan `jackin` cannot read, such as MiniMax or Kimi with an API key, never confirms a hint; remove that hint yourself. `jackin usage hint add` names such an account. Hints live in the `jackin` configuration. Recording one contacts no provider and claims no saved reset.
 
 ### Resets that nobody announced
 
 `jackin` compares each new reading of an account with the one before. When the used share of a weekly or longer window falls by five percentage points or more before the window ends, `jackin usage` and `jackin usage details` show it until the window ends, for at most 30 days:
 
 - **reset by the provider between 05:41 and 06:20, 94 percent came back** means that the plan is the same, no saved reset is gone, no reading failed in between, and the window did not end normally.
-- **used fell, cause not known** means that one of these facts is missing. This can change to the first text after a later reading supplies the missing fact, up to a day later.
+- **used fell, cause not known** means that one of these facts is missing. This can change to the first text after a later reading supplies the missing fact, up to a day later for Claude, Grok and OpenCode. The text also stays like this when the use comes back within an hour, or when the new window looks like the normal next one.
 
-A claimed saved reset, a changed plan and the normal end of a window are not listed.
+A claimed saved reset, a changed plan and the normal end of a window are not listed. If you claim a saved reset or change the plan before the missing fact is read, an earlier reset by the provider is not listed either.
 
 One case cannot be told apart. `jackin` reads the list of saved resets up to every two hours. If a provider grants a saved reset and you claim it between two of these readings, `jackin` sees neither and can report the refill as a reset by the provider.
 

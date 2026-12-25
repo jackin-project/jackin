@@ -67,17 +67,19 @@ fn only_a_fall_of_five_points_or_more_counts() -> Result<()> {
 
 #[test]
 fn a_week_that_ended_is_not_a_gift() -> Result<()> {
-    for (old_end, expected) in [
-        (EMPTY - 1, None),
-        (EMPTY + 299, None),
-        (EMPTY + 301, PROVIDER),
+    for (old_end, moved, expected) in [
+        (EMPTY - 1, WEEK, None),
+        (EMPTY + 299, WEEK, None),
+        (EMPTY + 301, WEEK, UNKNOWN),
+        (EMPTY + 301, 0, PROVIDER),
+        (EMPTY + HOUR + 1, WEEK, PROVIDER),
     ] {
         let before = Reading::weekly(90.0, old_end).saved(&[]).all_read();
-        let after = Reading::weekly(0.0, old_end + WEEK).saved(&[]).all_read();
+        let after = Reading::weekly(0.0, old_end + moved).saved(&[]).all_read();
         assert_eq!(
             openai(&before, &after)?.as_deref(),
             expected,
-            "old end {} s after the reading",
+            "old end {} s after the reading, moved by {moved} s",
             old_end - EMPTY
         );
     }
@@ -324,5 +326,75 @@ fn hidden_windows_stay_hidden() -> Result<()> {
     assert_eq!(seen.as_array().map(Vec::len), Some(1), "{seen}");
     assert_eq!(seen[0]["window"], "3p-weekly");
     assert!(story.text(EMPTY + 60)?.contains("Resets seen (1)"));
+    Ok(())
+}
+
+#[test]
+fn use_that_comes_back_at_once_leaves_the_cause_open_for_that_week() -> Result<()> {
+    for (level, delay, expected) in [
+        (90.0, 600, UNKNOWN),
+        (90.0, HOUR, UNKNOWN),
+        (89.0, 600, PROVIDER),
+        (90.0, HOUR + 1, PROVIDER),
+    ] {
+        let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+        story.then(EMPTY, &used(0.0))?;
+        story.then(EMPTY + delay, &used(level))?;
+        assert_eq!(
+            story.cause(EMPTY + delay + 60)?.as_deref(),
+            expected,
+            "{level} % after {delay} s"
+        );
+    }
+
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    story.then(EMPTY, &used(0.0))?;
+    story.then(EMPTY + 600, &used(90.0))?;
+    story.then(EMPTY + 1_200, &used(0.0))?;
+    assert_eq!(story.cause(EMPTY + 1_260)?.as_deref(), UNKNOWN);
+
+    let next = |percent| {
+        Reading::weekly(percent, END + WEEK)
+            .saved(&[EXPIRES])
+            .all_read()
+    };
+    story.then(END + HOUR, &next(80.0))?;
+    story.then(END + 2 * HOUR, &next(0.0))?;
+    assert_eq!(story.cause(END + 3 * HOUR)?.as_deref(), PROVIDER);
+    Ok(())
+}
+
+#[test]
+fn concealed_names_stay_out_of_the_text() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    story.then(EMPTY, &used(0.0))?;
+    assert!(story.text(EMPTY + 60)?.contains("one@example.com"));
+    story
+        .db
+        .set_dashboard_settings(&jackin_usage::dashboard::DashboardSettings {
+            conceal_names: true,
+            ..Default::default()
+        })?;
+    let text = story.text(EMPTY + 60)?;
+    assert!(text.contains("reset by the provider"), "{text}");
+    assert!(!text.contains("one@example.com"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_failure_is_recorded_over_a_reading_that_cannot_be_parsed() -> Result<()> {
+    let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    rusqlite::Connection::open(story.path())?
+        .execute("UPDATE accounts SET snapshot='{broken'", [])?;
+    story.db.record_failure(
+        story.id,
+        story.version()?,
+        FULL + 60,
+        FailureKind::Network,
+        None,
+        "offline",
+    )?;
+    let failure = story.db.failure(story.id)?.ok_or("no failure")?;
+    assert_eq!(failure.kind, FailureKind::Network);
     Ok(())
 }

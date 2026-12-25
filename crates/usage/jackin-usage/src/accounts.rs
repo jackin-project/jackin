@@ -634,12 +634,23 @@ impl AccountRegistry {
                 .ok_or(ConnectionError::Changed)?;
             let provider = provider.parse()?;
             let (kind, candidate) = identity.parts(provider)?;
+            let same_account = known
+                .as_deref()
+                .zip(candidate)
+                .is_some_and(|(known, candidate)| known.eq_ignore_ascii_case(candidate));
             let snapshot = match snapshot {
-                Some((at, payload)) => Some((at, with_known_resets(tx, id, payload)?)),
+                Some((at, payload)) if same_account => {
+                    Some((at, with_known_resets(tx, id, payload)?))
+                }
+                Some((at, payload)) => Some((at, payload.clone())),
                 None => None,
             };
             if converts_statusline(provider, &old_kind, kind) {
                 convert_statusline(tx, id, expected, slot, known.as_deref(), candidate)?;
+                tx.execute(
+                    "UPDATE accounts SET fetched_at=NULL, snapshot=NULL WHERE id=?1",
+                    [id.to_string()],
+                )?;
                 if let Some((email, source)) = email {
                     apply_candidate_email(tx, id, provider, email, source)?;
                 }
@@ -1210,7 +1221,7 @@ fn convert_statusline(
         )?;
     }
     changed(tx.execute(
-        "UPDATE accounts SET kind='oauth', identity=?1, slot=?2, fetched_at=NULL, snapshot=NULL
+        "UPDATE accounts SET kind='oauth', identity=?1, slot=?2
          WHERE id=?3 AND slot=?4 AND kind='statusline'",
         params![
             candidate,

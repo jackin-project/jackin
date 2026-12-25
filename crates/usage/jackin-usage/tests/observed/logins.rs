@@ -6,12 +6,16 @@ use std::time::Duration;
 
 use jackin_core::{Clock, CriticalWrite, Provider, Secret, SecretBytes, Timestamp};
 use jackin_testkit::{FakeClock, MemoryVault, Method, Route, UsageServer};
-use jackin_usage::accounts::{AccountRegistry, CandidateIdentity, FailureKind, UsageProvider};
+use jackin_usage::accounts::{
+    AccountRegistry, CandidateIdentity, FailureKind, KeptGrant, UsageProvider,
+};
 use jackin_usage::onboarding::{LoginPrompt, OwnedLogin, receive_antigravity_statusline};
+use jackin_usage::view::{HintStatus, build};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::hints::hinted_for;
 use super::story::{DAY, HOUR, PROVIDER, Result, UNKNOWN, WEEK, window};
 
 struct Login {
@@ -303,5 +307,83 @@ async fn an_imported_balance_does_not_hide_a_failed_reading() -> Result<()> {
         claude.clock.advance(Duration::from_hours(1));
         assert_eq!(claude.cause()?.as_deref(), expected, "failed: {fails}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_landed_hint_survives_the_change_between_google_connections() -> Result<()> {
+    let google = Login::new().await?;
+    let email = "one@example.com";
+    let (start, end) = (google.start, google.start + 3 * DAY);
+    let reading = |used: f64| {
+        json!({"plan": "Google AI Ultra", "confirmed": {"plan": true},
+            "resources": {"gemini-weekly": window(used, end)}})
+    };
+    let mut elsewhere =
+        AccountRegistry::with_vault(google.login.database(), MemoryVault::shared())?;
+    let owner = CandidateIdentity::OAuth(Some(email.to_owned()));
+    let id = elsewhere.add_with_snapshot(
+        &CriticalWrite::begin(),
+        UsageProvider::Antigravity,
+        None,
+        email,
+        &owner,
+        &SecretBytes::new(vec![1]),
+        (start, &reading(90.0)),
+    )?;
+    let filter = hinted_for(Provider::Antigravity, &[id], start + 60, start + 10 * HOUR)?;
+    let status = |now: i64| -> Result<HintStatus> {
+        let view = build(&google.db, &filter, Timestamp(now), 0)?;
+        Ok(view.expected_resets.first().ok_or("no hint")?.status)
+    };
+    assert_eq!(status(start + 60)?, HintStatus::Active);
+    elsewhere.put_snapshot(id, elsewhere.version(id)?, start + 120, &reading(0.0))?;
+    assert_eq!(status(start + 180)?, HintStatus::Landed);
+
+    google.clock.advance(Duration::from_mins(5));
+    let now = google.clock.now().0;
+    let service = google.login.clone();
+    let (send, mut prompts) = tokio::sync::mpsc::channel(2);
+    let connecting = tokio::spawn(async move {
+        service
+            .connect_antigravity_statusline(None, send, &CancellationToken::new())
+            .await
+    });
+    let Some(LoginPrompt::Field { reply, .. }) = prompts.recv().await else {
+        return Err("missing email prompt".into());
+    };
+    reply
+        .send(Secret::new(email.into()))
+        .map_err(|_| "closed prompt")?;
+    let Some(LoginPrompt::AntigravityStatusLine { .. }) = prompts.recv().await else {
+        return Err("missing status-line command".into());
+    };
+    let report = json!({"product": "antigravity", "email": email, "plan_tier": "ultra",
+        "quota": {"gemini-weekly": {"remaining_fraction": 0.99, "reset_time": utc(end)}}});
+    assert!(receive_antigravity_statusline(
+        google.login.database(),
+        &serde_json::to_vec(&report)?,
+        now,
+        MemoryVault::shared(),
+    )?);
+    assert_eq!(connecting.await??, id);
+    assert_eq!(status(now + 60)?, HintStatus::Landed);
+
+    let version = elsewhere.version(id)?;
+    elsewhere.replace_grant_keeping_reading(
+        &CriticalWrite::begin(),
+        id,
+        version,
+        KeptGrant {
+            identity: &owner,
+            email: None,
+            secret: &SecretBytes::new(vec![2]),
+            now: now + 60,
+            kind: FailureKind::Service,
+            retry_after: None,
+            message: "unavailable",
+        },
+    )?;
+    assert_eq!(status(now + 120)?, HintStatus::Landed);
     Ok(())
 }

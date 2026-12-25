@@ -305,8 +305,13 @@ fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
     if windows.is_empty() {
         windows = account.hidden_meters.iter().filter(long).collect();
     }
-    if windows.iter().any(|meter| meter.role == Role::Overall) {
-        windows.retain(|meter| meter.role == Role::Overall);
+    if let Some(shortest) = windows
+        .iter()
+        .copied()
+        .filter(|meter| meter.role == Role::Overall)
+        .min_by_key(|meter| meter.window_secs.unwrap_or(u32::MAX))
+    {
+        windows = vec![shortest];
     }
     !windows.is_empty()
         && windows

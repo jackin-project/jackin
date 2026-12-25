@@ -158,10 +158,21 @@ pub(crate) fn carry(
     let new = long_windows(provider, snapshot, at);
     let mut resets = provider_resets(prior);
     let mut records = stored(prior);
-    for record in &mut records {
-        if has_returned(record, &new, at) {
-            record.verdict = Verdict::Returned;
-            resets.retain(|_, reset_at| reset_at.0 != record.after.at);
+    let returned: Vec<(String, i64)> = records
+        .iter()
+        .filter(|record| has_returned(record, &new, at))
+        .map(|record| (record.window.clone(), record.after.at))
+        .collect();
+    for (window, fell_at) in returned {
+        resets.retain(|_, reset_at| reset_at.0 != fell_at);
+        for record in records
+            .iter_mut()
+            .filter(|record| record.after.at == fell_at)
+        {
+            record.unused.remove(&window);
+            if record.window == window {
+                record.verdict = Verdict::Returned;
+            }
         }
     }
     let fresh = restarts(provider, prior_at, prior, at, snapshot, &new, &records);
@@ -257,9 +268,11 @@ fn restarts(
             }
             let plan = prior["plan"].as_str().map(str::to_owned);
             let saved = keeps_saved_resets(provider).then(|| saved_resets(prior));
-            let unsteady = earlier
-                .iter()
-                .any(|record| record.window == window && record.verdict == Verdict::Returned);
+            let unsteady = earlier.iter().any(|record| {
+                record.window == window
+                    && record.verdict == Verdict::Returned
+                    && record.before.ends_at.is_some_and(|end| end > at)
+            });
             let comparable = prior[FAILED_SINCE] != true
                 && carried.is_none()
                 && !unsteady

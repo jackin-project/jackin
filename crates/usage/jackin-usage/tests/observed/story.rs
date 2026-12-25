@@ -71,7 +71,7 @@ impl Reading {
 }
 
 pub(crate) struct Story {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     pub(crate) db: AccountRegistry,
     pub(crate) id: Uuid,
 }
@@ -103,7 +103,11 @@ impl Story {
             &secret(),
             (at, &reading.0),
         )?;
-        Ok(Story { _dir: dir, db, id })
+        Ok(Story { dir, db, id })
+    }
+
+    pub(crate) fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("usage/accounts.sqlite3")
     }
 
     pub(crate) fn version(&self) -> Result<CredentialVersion> {

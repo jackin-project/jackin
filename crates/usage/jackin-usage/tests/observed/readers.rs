@@ -369,3 +369,36 @@ async fn grok_and_opencode_need_a_good_plan_reading() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn muse_without_usage_in_the_reply_repeats_no_reading() -> Result<()> {
+    let reply = |usage: Value| {
+        ok(&json!({"is_subs_active": true, "subs_tier_name": "Plus", "subs_usage": usage}))
+    };
+    let used = |percent: i64| reply(json!({"weekly": {"used_percent": percent, "resets_at": END}}));
+    for (missing, expected) in [(0, PROVIDER), (1, UNKNOWN), (2, UNKNOWN)] {
+        let mut muse = Reader::new(UsageProvider::Muse, Provider::Muse).await?;
+        let mut replies = vec![(FULL, used(90))];
+        for step in 1..=missing {
+            replies.push((FULL + step * 600, reply(Value::Null)));
+        }
+        replies.push((EMPTY, used(0)));
+        for (at, route) in replies {
+            muse.server
+                .replace(Provider::Muse, Method::Post, "/muse-code/key", route);
+            muse.read(at).await?;
+        }
+        assert_eq!(
+            muse.cause(EMPTY + 60)?.as_deref(),
+            expected,
+            "{missing} replies without usage"
+        );
+        let seen = muse
+            .story
+            .as_ref()
+            .ok_or("nothing was read")?
+            .exported(EMPTY + 60)?;
+        assert_eq!(seen[0]["from"], FULL);
+    }
+    Ok(())
+}
