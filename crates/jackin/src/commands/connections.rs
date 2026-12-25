@@ -535,7 +535,9 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
             overview::plan(app, &filter, json)
         }
         UsageCommand::Details { filter, json } => {
-            details::show(app, &view_filter(app, &filter).await?, json).await
+            let filter = view_filter(app, &filter).await?;
+            let filter = hinted(app, filter).await;
+            details::show(app, &filter, json).await
         }
         UsageCommand::Local(args) => local::run(app, &args).await,
         UsageCommand::Providers { .. }

@@ -23,6 +23,7 @@ pub use build::{ViewFilter, build, build_from_bundle};
 pub use card::card;
 pub use expected::{
     ExpectedMark, ExpectedReset, HintStatus, expected_lines, expected_summary, hint_baseline,
+    hint_provider_name, recorded_hints,
 };
 pub use model::{
     AccountQuota, Activity, Attention, Currency, ExpectedDeadline, Fact, MatchedLocalProfile,

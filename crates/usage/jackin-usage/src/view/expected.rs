@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jackin_core::{
-    Hint, HintBaseline, HintId, HintKind, HintTime, Hints, Timestamp, WindowBaseline,
+    Hint, HintBaseline, HintId, HintKind, HintTime, Hints, Provider, Timestamp, WindowBaseline,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -43,7 +43,7 @@ impl HintStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpectedReset {
     pub id: HintId,
-    pub provider: UsageProvider,
+    pub provider: Provider,
     pub accounts: Vec<String>,
     pub kind: HintKind,
     pub time: HintTime,
@@ -79,9 +79,7 @@ pub(super) fn evaluate<'h>(
     hints
         .iter()
         .filter_map(|(id, hint)| {
-            let provider = UsageProvider::ALL
-                .into_iter()
-                .find(|provider| provider.as_str() == hint.provider.as_str())?;
+            let provider = usage_provider(hint.provider)?;
             let mut targets = BTreeSet::new();
             let mut landed = BTreeSet::new();
             for (group, account) in all.accounts() {
@@ -97,10 +95,8 @@ pub(super) fn evaluate<'h>(
             }
             let status = if !targets.is_empty() && targets == landed {
                 HintStatus::Landed
-            } else if now >= hint.time.end() {
-                HintStatus::Unconfirmed
             } else {
-                HintStatus::Active
+                passed_status(hint, now)
             };
             Some(Evaluation {
                 id,
@@ -171,33 +167,79 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
         .iter()
         .zip(listed)
         .filter(|(_, accounts)| !accounts.is_empty())
-        .map(|(evaluation, accounts)| ExpectedReset {
-            id: evaluation.id.clone(),
-            provider: evaluation.provider,
-            accounts,
-            kind: evaluation.hint.kind,
-            time: evaluation.hint.time,
-            zone: evaluation
-                .hint
-                .zone
-                .as_ref()
-                .map(|zone| zone.as_str().to_owned()),
-            status: evaluation.status,
-            note: evaluation
-                .hint
-                .note
-                .as_ref()
-                .filter(|_| !concealed)
-                .map(|note| jackin_core::plain(note.as_str())),
-            url: evaluation
-                .hint
-                .url
-                .as_ref()
-                .filter(|_| !concealed)
-                .map(|url| jackin_core::plain(url.as_str())),
-            created_at: evaluation.hint.created_at,
+        .map(|(evaluation, accounts)| {
+            describe(
+                evaluation.id,
+                evaluation.hint,
+                evaluation.status,
+                accounts,
+                concealed,
+            )
         })
         .collect();
+}
+
+fn describe(
+    id: &HintId,
+    hint: &Hint,
+    status: HintStatus,
+    accounts: Vec<String>,
+    concealed: bool,
+) -> ExpectedReset {
+    ExpectedReset {
+        id: id.clone(),
+        provider: hint.provider,
+        accounts,
+        kind: hint.kind,
+        time: hint.time,
+        zone: hint.zone.as_ref().map(|zone| zone.as_str().to_owned()),
+        status,
+        note: hint
+            .note
+            .as_ref()
+            .filter(|_| !concealed)
+            .map(|note| jackin_core::plain(note.as_str())),
+        url: hint
+            .url
+            .as_ref()
+            .filter(|_| !concealed)
+            .map(|url| jackin_core::plain(url.as_str())),
+        created_at: hint.created_at,
+    }
+}
+
+pub fn recorded_hints(view: &UsageView, hints: &Hints, concealed: bool) -> Vec<ExpectedReset> {
+    hints
+        .iter()
+        .map(|(id, hint)| {
+            view.expected_resets
+                .iter()
+                .find(|reset| reset.id == *id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let status = passed_status(hint, view.now);
+                    describe(id, hint, status, Vec::new(), concealed)
+                })
+        })
+        .collect()
+}
+
+fn passed_status(hint: &Hint, now: Timestamp) -> HintStatus {
+    if now >= hint.time.end() {
+        HintStatus::Unconfirmed
+    } else {
+        HintStatus::Active
+    }
+}
+
+fn usage_provider(provider: Provider) -> Option<UsageProvider> {
+    UsageProvider::ALL
+        .into_iter()
+        .find(|candidate| candidate.as_str() == provider.as_str())
+}
+
+pub fn hint_provider_name(provider: Provider) -> &'static str {
+    usage_provider(provider).map_or(provider.as_str(), UsageProvider::display_name)
 }
 
 pub(super) fn covers(meter: &Meter, at: Timestamp) -> bool {
@@ -415,7 +457,7 @@ pub fn expected_lines(view: &UsageView, columns: usize) -> Vec<Line> {
         let indent = text::width(&head);
         let mut body = format!(
             "{} · {}",
-            reset.provider.display_name(),
+            hint_provider_name(reset.provider),
             expected_summary(reset.time, reset.kind, view.now, view.utc_offset_secs)
         );
         let tone = if reset.status == HintStatus::Unconfirmed {

@@ -26,7 +26,7 @@ mod workspace;
 use crate::app::App;
 use jackin_openshell::PowerAction;
 
-use crate::cli::{Command, UsageArgs, UsageCommand, merge_org, reject_org};
+use crate::cli::{Command, HintCommand, UsageArgs, UsageCommand, merge_org, reject_org};
 use crate::error::CommandError;
 
 pub(crate) async fn dispatch(app: &mut App, command: Command) -> Result<(), CommandError> {

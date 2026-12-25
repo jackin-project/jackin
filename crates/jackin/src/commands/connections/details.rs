@@ -5,8 +5,11 @@ use super::overview::{Envelope, context};
 use super::{database, failure, local};
 use crate::{app::App, error::CommandError};
 use jackin_usage::accounts::AccountRegistry;
-use jackin_usage::export::{EXPORT_SCHEMA, UsageExportReport};
-use jackin_usage::view::{Depth, Line, Report, ViewFilter, build, card, local as local_view};
+use jackin_usage::export::{EXPORT_SCHEMA, ExpectedResetExport, UsageExportReport};
+use jackin_usage::view::{
+    Depth, Line, Report, ViewFilter, build, build_from_bundle, card, expected_lines,
+    local as local_view,
+};
 use std::sync::Arc;
 
 pub(super) async fn show(
@@ -24,8 +27,15 @@ pub(super) async fn show(
     let mut matched = false;
     if json_output {
         let mut accounts = Vec::new();
+        let mut expected_resets = Vec::new();
         if let Some(db) = &db {
             let bundle = db.snapshot_bundle().map_err(failure)?;
+            expected_resets =
+                build_from_bundle(&bundle, filter, now, app.deps.host.clock.utc_offset_secs())
+                    .expected_resets
+                    .into_iter()
+                    .map(ExpectedResetExport::from)
+                    .collect();
             for (index, (row, fault)) in bundle.selected(filter) {
                 accounts.push(jackin_usage::export::details_account(
                     row.clone(),
@@ -49,6 +59,7 @@ pub(super) async fn show(
                 accounts,
                 spend_priority: Vec::new(),
                 spend_plan: Vec::new(),
+                expected_resets,
                 providers: None,
                 summary: None,
             },
@@ -84,6 +95,11 @@ pub(super) async fn show(
                     &inventory, account.id, &ctx,
                 ));
             }
+        }
+        let expected = expected_lines(&view, ctx.columns());
+        if !expected.is_empty() {
+            lines.push(Line::blank());
+            lines.extend(expected);
         }
         app.io.lines(&lines)?;
     } else if filter.narrows() {

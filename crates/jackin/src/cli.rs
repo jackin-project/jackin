@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use jackin_core::{
-    AccountName, BuilderName, EnvName, GatewayName, LaunchId, OpReference, OpenShellWorkspace,
-    OrganizationMember, OrganizationName, PlainEnvValue, Platform, Provider, RoleName, RoleRev,
-    SandboxName, WorkspaceName,
+    AccountName, BuilderName, EnvName, GatewayName, HintId, HintKind, LaunchId, OpReference,
+    OpenShellWorkspace, OrganizationMember, OrganizationName, PlainEnvValue, Platform, Provider,
+    RoleName, RoleRev, SandboxName, WorkspaceName,
 };
 
 use crate::error::CommandError;
