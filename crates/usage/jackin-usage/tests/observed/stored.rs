@@ -1,0 +1,328 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use jackin_core::CriticalWrite;
+use jackin_usage::accounts::{AccountPreferences, CandidateIdentity, FailureKind, UsageProvider};
+use jackin_usage::view::ViewFilter;
+use serde_json::{Value, json};
+
+use super::story::{
+    DAY, EMPTY, END, FULL, HOUR, PROVIDER, Reading, Result, Story, UNKNOWN, WEEK, secret, window,
+};
+
+const EXPIRES: i64 = FULL + 20 * DAY;
+
+fn openai(before: &Reading, after: &Reading) -> Result<Option<String>> {
+    pair(UsageProvider::ChatGpt, before, after)
+}
+
+fn pair(provider: UsageProvider, before: &Reading, after: &Reading) -> Result<Option<String>> {
+    let story = Story::begin(provider, FULL, before)?;
+    story.then(EMPTY, after)?;
+    story.cause(EMPTY + 60)
+}
+
+fn used(percent: f64) -> Reading {
+    Reading::weekly(percent, END).saved(&[]).all_read()
+}
+
+#[test]
+fn a_gift_with_an_unchanged_week_end_is_told_with_its_times_and_size() -> Result<()> {
+    let google = |gemini: f64, claude: f64| {
+        Reading(json!({"plan": "Google AI Ultra", "resources": {
+            "gemini-weekly": window(gemini, END), "3p-weekly": window(claude, END)}}))
+        .plan_read()
+    };
+    let story = Story::begin(UsageProvider::Antigravity, FULL, &google(93.9, 40.0))?;
+    assert_eq!(story.exported(FULL + 60)?, Value::Null);
+    story.then(EMPTY, &google(0.0, 40.0))?;
+    let text = story.text(EMPTY + 60)?;
+    assert!(text.contains("Resets seen (1)"), "{text}");
+    assert!(
+        text.contains("reset by the provider between 05:41 and 06:20, 94 percent came back"),
+        "{text}"
+    );
+    let exported = story.exported(EMPTY + 60)?;
+    assert_eq!(exported.as_array().map(Vec::len), Some(1), "{exported}");
+    let seen = &exported[0];
+    assert_eq!(seen["window"], "gemini-weekly");
+    assert_eq!(seen["cause"], "provider");
+    assert_eq!(seen["from"], FULL);
+    assert_eq!(seen["until"], EMPTY);
+    assert_eq!(seen["used_percent_before"], 94);
+    assert_eq!(seen["used_percent_after"], 0);
+    assert_eq!(seen["returned_percent"], 94);
+    assert_eq!(seen["resets_at"], END);
+    Ok(())
+}
+
+#[test]
+fn only_a_fall_of_five_points_or_more_counts() -> Result<()> {
+    assert_eq!(openai(&used(42.0), &used(38.0))?, None);
+    assert_eq!(openai(&used(42.0), &used(37.0))?.as_deref(), PROVIDER);
+    let later = Reading::weekly(1.0, END + 5 * DAY).saved(&[]).all_read();
+    assert_eq!(openai(&used(42.0), &later)?.as_deref(), PROVIDER);
+    Ok(())
+}
+
+#[test]
+fn a_week_that_ended_is_not_a_gift() -> Result<()> {
+    for (old_end, expected) in [
+        (EMPTY - 1, None),
+        (EMPTY + 299, None),
+        (EMPTY + 301, PROVIDER),
+    ] {
+        let before = Reading::weekly(90.0, old_end).saved(&[]).all_read();
+        let after = Reading::weekly(0.0, old_end + WEEK).saved(&[]).all_read();
+        assert_eq!(
+            openai(&before, &after)?.as_deref(),
+            expected,
+            "old end {} s after the reading",
+            old_end - EMPTY
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_earlier_or_missing_week_end_leaves_the_cause_open() -> Result<()> {
+    let ending = |end| Reading::weekly(0.0, end).saved(&[]).all_read();
+    assert_eq!(
+        openai(&used(90.0), &ending(END - 299))?.as_deref(),
+        PROVIDER
+    );
+    assert_eq!(openai(&used(90.0), &ending(END - 301))?.as_deref(), UNKNOWN);
+    let mut endless = used(0.0);
+    endless.0["resources"]["weekly"]["resets_at"] = Value::Null;
+    assert_eq!(openai(&used(90.0), &endless)?.as_deref(), UNKNOWN);
+    Ok(())
+}
+
+#[test]
+fn a_claimed_saved_reset_is_never_a_gift() -> Result<()> {
+    let holding =
+        |percent, expiries: &[i64]| Reading::weekly(percent, END).saved(expiries).all_read();
+    let before = holding(90.0, &[EXPIRES, EXPIRES + DAY]);
+    for (name, after, expected) in [
+        (
+            "both kept",
+            holding(0.0, &[EXPIRES, EXPIRES + DAY]),
+            PROVIDER,
+        ),
+        ("one claimed", holding(0.0, &[EXPIRES + DAY]), None),
+        (
+            "one claimed, another granted",
+            holding(0.0, &[EXPIRES + DAY, EXPIRES + 2 * DAY]),
+            None,
+        ),
+    ] {
+        assert_eq!(openai(&before, &after)?.as_deref(), expected, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_list_of_saved_resets_leaves_the_cause_open() -> Result<()> {
+    let bare = Reading::weekly(90.0, END).plan_read();
+    let one = Reading::weekly(0.0, END).saved(&[EXPIRES]).all_read();
+    assert_eq!(openai(&bare, &used(0.0))?.as_deref(), UNKNOWN);
+    let undated = bare.with(
+        "rateLimitResets",
+        json!({"kind": "balance", "unit": "resets", "available": 1}),
+    );
+    assert_eq!(openai(&undated, &one)?.as_deref(), UNKNOWN);
+    assert_eq!(openai(&used(90.0), &used(0.0))?.as_deref(), PROVIDER);
+    Ok(())
+}
+
+#[test]
+fn a_saved_reset_that_ran_out_leaves_the_cause_open() -> Result<()> {
+    let expiring = |at| Reading::weekly(90.0, END).saved(&[at]).all_read();
+    assert_eq!(
+        openai(&expiring(FULL + 600), &used(0.0))?.as_deref(),
+        UNKNOWN
+    );
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &expiring(EMPTY + 600))?;
+    story.then(EMPTY, &Reading::weekly(0.0, END).saved(&[EMPTY + 600]))?;
+    story.then(EMPTY + HOUR, &used(1.0))?;
+    assert_eq!(story.cause(EMPTY + 2 * HOUR)?.as_deref(), UNKNOWN);
+    Ok(())
+}
+
+#[test]
+fn a_changed_plan_explains_the_fall_and_an_unknown_plan_does_not() -> Result<()> {
+    let unplanned = used(90.0).plan(Value::Null);
+    assert_eq!(
+        openai(&used(90.0), &used(0.0).plan(json!("Pro 200")))?,
+        None
+    );
+    assert_eq!(openai(&unplanned, &used(0.0))?.as_deref(), UNKNOWN);
+    let holding = unplanned.saved(&[EXPIRES]);
+    assert_eq!(openai(&holding, &used(0.0))?, None);
+    Ok(())
+}
+
+#[test]
+fn a_failed_reading_between_leaves_the_cause_open_even_after_a_token_renewal() -> Result<()> {
+    let fail = |story: &mut Story, at| -> Result<()> {
+        let version = story.version()?;
+        story
+            .db
+            .record_failure(story.id, version, at, FailureKind::Network, None, "offline")?;
+        Ok(())
+    };
+    for renew in [false, true] {
+        let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+        fail(&mut story, FULL + 600)?;
+        if renew {
+            let version = story.version()?;
+            story
+                .db
+                .rotate(&CriticalWrite::begin(), story.id, version, &secret())?;
+        }
+        story.then(EMPTY, &used(0.0))?;
+        assert_eq!(
+            story.cause(EMPTY + 60)?.as_deref(),
+            UNKNOWN,
+            "renewed: {renew}"
+        );
+    }
+    let mut story = Story::begin(UsageProvider::ChatGpt, FULL - HOUR, &used(80.0))?;
+    fail(&mut story, FULL - 600)?;
+    story.then(FULL, &used(90.0))?;
+    story.then(EMPTY, &used(0.0))?;
+    assert_eq!(story.cause(EMPTY + 60)?.as_deref(), PROVIDER);
+    Ok(())
+}
+
+#[test]
+fn cached_copies_wait_for_the_next_real_reading() -> Result<()> {
+    let later = EMPTY + HOUR;
+    let cached = |percent| Reading::weekly(percent, END).saved(&[EXPIRES]);
+    let fallen = || -> Result<Story> {
+        let story = Story::begin(UsageProvider::Claude, FULL, &cached(90.0))?;
+        story.then(EMPTY, &cached(0.0))?;
+        assert_eq!(story.cause(EMPTY + 60)?.as_deref(), UNKNOWN);
+        Ok(story)
+    };
+
+    let story = fallen()?;
+    story.then(later, &cached(1.0).plan_read())?;
+    assert_eq!(story.cause(later + 60)?.as_deref(), UNKNOWN);
+    story.then(later + 600, &cached(2.0).saved_read())?;
+    assert_eq!(story.cause(later + 660)?.as_deref(), PROVIDER);
+    let seen = story.exported(later + 660)?;
+    assert_eq!(seen[0]["from"], FULL);
+    assert_eq!(seen[0]["until"], EMPTY);
+    assert_eq!(seen[0]["returned_percent"], 90);
+
+    let story = fallen()?;
+    story.then(later, &cached(1.0).all_read().plan(json!("Max")))?;
+    assert_eq!(story.cause(later + 60)?, None);
+
+    let story = fallen()?;
+    story.then(later, &cached(1.0).saved(&[]).all_read())?;
+    assert_eq!(story.cause(later + 60)?, None);
+
+    assert_eq!(fallen()?.cause(END - 1)?.as_deref(), UNKNOWN);
+    assert_eq!(fallen()?.cause(END)?, None);
+    Ok(())
+}
+
+#[test]
+fn short_windows_new_windows_and_raised_limits_are_not_gifts() -> Result<()> {
+    let session = |percent| {
+        json!({"kind": "consumption", "unit": "percent", "limit": 100.0, "used": percent,
+            "resets_at": EMPTY + HOUR, "window_seconds": 18_000})
+    };
+    let google = |percent, other: &str| {
+        Reading(json!({"plan": "Google AI Pro", "resources": {
+            "gemini-weekly": window(percent, END), "gemini-5h": session(percent),
+            other: window(percent, END)}}))
+        .plan_read()
+    };
+    let story = Story::begin(UsageProvider::Antigravity, FULL, &google(90.0, "3p-weekly"))?;
+    story.then(EMPTY, &google(0.0, "gemini-argon-wtu-weekly"))?;
+    let seen = story.exported(EMPTY + 60)?;
+    assert_eq!(seen.as_array().map(Vec::len), Some(1), "{seen}");
+    assert_eq!(seen[0]["window"], "gemini-weekly");
+
+    let credits = |limit: f64, spent: f64| {
+        Reading(
+            json!({"plan": "Lite", "period_start": FULL - DAY, "resources": {"tokenPlan":
+            {"kind": "consumption", "unit": "credits", "limit": limit, "used": spent,
+                "resets_at": END, "window_seconds": WEEK}}}),
+        )
+        .plan_read()
+    };
+    let mimo = |after| pair(UsageProvider::Mimo, &credits(100.0, 50.0), &after);
+    assert_eq!(mimo(credits(200.0, 50.0))?.as_deref(), UNKNOWN);
+    assert_eq!(mimo(credits(100.0, 0.0))?.as_deref(), PROVIDER);
+    Ok(())
+}
+
+#[test]
+fn a_seen_reset_stays_until_its_week_ends_or_a_newer_one_replaces_it() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    story.then(EMPTY, &used(0.0))?;
+    story.then(EMPTY + HOUR, &used(30.0))?;
+    assert_eq!(story.exported(EMPTY + HOUR)?[0]["until"], EMPTY);
+    assert_eq!(story.cause(END - 1)?.as_deref(), PROVIDER);
+    assert_eq!(story.cause(END)?, None);
+    story.then(EMPTY + 2 * HOUR, &used(3.0))?;
+    let seen = story.exported(EMPTY + 2 * HOUR)?;
+    assert_eq!(seen.as_array().map(Vec::len), Some(1), "{seen}");
+    assert_eq!(seen[0]["until"], EMPTY + 2 * HOUR);
+    assert_eq!(seen[0]["returned_percent"], 27);
+    Ok(())
+}
+
+#[test]
+fn a_new_login_is_not_compared_with_the_old_one() -> Result<()> {
+    let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    story.then(EMPTY, &used(0.0))?;
+    assert_eq!(story.cause(EMPTY + 60)?.as_deref(), PROVIDER);
+    let version = story.version()?;
+    story.db.replace_with_snapshot(
+        &CriticalWrite::begin(),
+        story.id,
+        version,
+        &CandidateIdentity::OAuth(Some("subject-one".into())),
+        None,
+        &secret(),
+        (EMPTY + HOUR, &used(0.0).0),
+    )?;
+    assert_eq!(story.cause(EMPTY + 2 * HOUR)?, None);
+    Ok(())
+}
+
+#[test]
+fn hidden_windows_stay_hidden() -> Result<()> {
+    let both = |percent| {
+        Reading(json!({"plan": "Google AI Pro", "resources": {
+            "gemini-weekly": window(percent, END), "3p-weekly": window(percent, END)}}))
+        .plan_read()
+    };
+    let story = Story::begin(UsageProvider::Antigravity, FULL, &both(90.0))?;
+    story.then(EMPTY, &both(0.0))?;
+    let windows = |story: &Story| -> Result<usize> {
+        Ok(story.exported(EMPTY + 60)?.as_array().map_or(0, Vec::len))
+    };
+    assert_eq!(windows(&story)?, 2);
+    let account = story.view(&ViewFilter::default(), EMPTY + 60)?;
+    assert_eq!(
+        account
+            .accounts()
+            .map(|(_, account)| account.observed.len())
+            .sum::<usize>(),
+        2
+    );
+    let mut preferences = AccountPreferences::default();
+    preferences.hidden.insert("gemini-weekly".to_owned());
+    story.db.set_preferences(story.id, &preferences)?;
+    let seen = story.exported(EMPTY + 60)?;
+    assert_eq!(seen.as_array().map(Vec::len), Some(1), "{seen}");
+    assert_eq!(seen[0]["window"], "3p-weekly");
+    assert!(story.text(EMPTY + 60)?.contains("Resets seen (1)"));
+    Ok(())
+}

@@ -218,11 +218,11 @@ fn restarts(
 }
 
 fn was_restarted(meter: &Meter, before: WindowPoint, after: WindowPoint, end: i64) -> bool {
-    let unstarted = before.used_bp == 0
-        && meter.window_secs.is_some_and(|window| {
-            let floating = before.at.saturating_add(i64::from(window));
-            end.abs_diff(floating) <= MOVED_SECS.unsigned_abs()
-        });
+    let Some(window) = meter.window_secs else {
+        return false;
+    };
+    let floating = before.at.saturating_add(i64::from(window));
+    let unstarted = before.used_bp == 0 && end.abs_diff(floating) <= MOVED_SECS.unsigned_abs();
     !unstarted
         && after.used_bp <= before.used_bp
         && after
@@ -240,7 +240,7 @@ fn long_windows(provider: UsageProvider, snapshot: &Value, at: i64) -> BTreeMap<
     );
     meters
         .into_iter()
-        .filter(|meter| meter.window_secs.is_some() && is_long_window(meter))
+        .filter(is_long_window)
         .map(|meter| (meter.key.clone(), meter))
         .collect()
 }
