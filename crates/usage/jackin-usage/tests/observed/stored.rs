@@ -510,3 +510,15 @@ fn a_seen_reset_is_shown_for_thirty_days_without_a_new_reading() -> Result<()> {
     assert_eq!(story.cause(EMPTY + 30 * DAY)?, None);
     Ok(())
 }
+
+#[test]
+fn use_that_jumps_after_a_window_without_an_end_is_never_a_gift() -> Result<()> {
+    let mut endless = used(90.0);
+    endless.0["resources"]["weekly"]["resets_at"] = Value::Null;
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &endless)?;
+    for (minutes, percent) in [(0, 20.0), (10, 90.0), (20, 20.0)] {
+        story.then(EMPTY + minutes * 60, &used(percent))?;
+    }
+    assert_eq!(story.cause(EMPTY + 1_260)?.as_deref(), UNKNOWN);
+    Ok(())
+}

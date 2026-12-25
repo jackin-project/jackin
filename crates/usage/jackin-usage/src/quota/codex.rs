@@ -120,6 +120,12 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         _ => detailed,
     };
     let detail_is_shown = std::ptr::eq(chosen, detailed);
+    let agrees = embedded
+        .as_ref()
+        .is_none_or(|entry| detail_is_shown && holds_all(detailed, entry));
+    if detail_is_fresh {
+        out["resetDetail"]["disputed"] = json!(!agrees);
+    }
     if let Some(count) = chosen["count"].as_u64() {
         let rows = if count == 0 {
             json!([])
@@ -133,11 +139,11 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             .map(|entry| &entry["items"])
             .filter(|items| lists_all(items, count));
         let just_read = match embedded_list {
-            Some(items) if detail_is_fresh => {
-                same_grants(items, &detailed["items"]) || (detail_is_shown && !is_named(items))
+            _ if detail_is_fresh => agrees,
+            Some(items) => {
+                same_grants(items, &rows) && (detail_is_shown || detailed["disputed"] != true)
             }
-            Some(items) => same_grants(items, &rows),
-            None => detail_is_fresh && detail_is_shown,
+            None => false,
         };
         let confirmed = just_read && lists_all(&rows, count);
         out["resets"] = rows;
@@ -164,8 +170,16 @@ fn lists_all(rows: &Value, count: u64) -> bool {
     u64::try_from(grants(rows).len()).is_ok_and(|listed| listed == count)
 }
 
-fn is_named(rows: &Value) -> bool {
-    grants(rows).iter().all(|(_, id)| id.is_some())
+fn holds_all(detailed: &Value, listed: &Value) -> bool {
+    let mut left = grants(&detailed["items"]);
+    let mut wanted = grants(&listed["items"]);
+    wanted.sort_unstable_by_key(|(_, id)| id.is_none());
+    wanted.into_iter().all(|(expiry, id)| {
+        left.iter()
+            .position(|(at, name)| *at == expiry && (id.is_none() || *name == id))
+            .map(|found| left.swap_remove(found))
+            .is_some()
+    })
 }
 
 fn same_grants(left: &Value, right: &Value) -> bool {

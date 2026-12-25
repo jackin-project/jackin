@@ -207,6 +207,8 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
     for credit in unnamed["credits"].as_array_mut().ok_or("credits")? {
         credit["id"] = Value::Null;
     }
+    let mut moved = unnamed.clone();
+    moved["credits"][0]["expires_at"] = json!(utc(EXPIRES + 3 * DAY));
     for (name, body, detail, expected) in [
         ("fresh list, all kept", None, list(&kept), PROVIDER),
         ("fresh list, one swapped", None, list(&swapped), None),
@@ -253,6 +255,24 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
             UNKNOWN,
         ),
         (
+            "the fresh list counts one and still holds two",
+            Some(openai_resets(&kept, 2)),
+            ok(&openai_resets(&kept, 1)),
+            UNKNOWN,
+        ),
+        (
+            "part of another list with the usage, fresh list complete",
+            Some(openai_resets(&swapped[1..], 2)),
+            list(&kept),
+            UNKNOWN,
+        ),
+        (
+            "no names and another end with the usage, fresh list complete",
+            Some(moved),
+            list(&kept),
+            UNKNOWN,
+        ),
+        (
             "two complete lists that disagree",
             Some(replaced.clone()),
             list(&kept),
@@ -271,8 +291,10 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
         openai.read(FULL).await?;
         openai.get(OPENAI_USAGE, openai_week(0, body));
         openai.get(OPENAI_RESETS, detail);
-        openai.read(due).await?;
-        assert_eq!(openai.cause(due + 60)?.as_deref(), expected, "{name}");
+        for at in [due, due + 600] {
+            openai.read(at).await?;
+            assert_eq!(openai.cause(at + 60)?.as_deref(), expected, "{name}");
+        }
     }
     Ok(())
 }

@@ -605,3 +605,21 @@ fn concealed_names_also_hide_the_note_and_the_link() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_model_window_keeps_the_mark_of_the_overall_week() -> Result<()> {
+    let readings = vec![
+        Reading::new(ONE, UsageProvider::Claude, "one@example.com")
+            .with("weekly", weekly(50.0, TUESDAY))
+            .with("opus", weekly(20.0, T - HOUR)),
+    ];
+    let mut recorded = Recorded::by_t();
+    recorded.provider = Provider::Claude;
+    recorded.accounts = vec![ONE];
+    let view = view_of(&readings, recorded.hints()?, ANNOUNCED)?;
+    let row = row(&view, ONE)?;
+    assert_eq!(row.deadline_at, Timestamp(T - HOUR));
+    let mark = row.expected.ok_or("unmarked")?;
+    assert_eq!(mark.provider_resets_at, Some(Timestamp(TUESDAY)));
+    Ok(())
+}

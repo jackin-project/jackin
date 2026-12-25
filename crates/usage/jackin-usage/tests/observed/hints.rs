@@ -697,8 +697,10 @@ fn use_measured_by_another_plan_does_not_take_the_landing_back() -> Result<()> {
     let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
     let filter = hinted(&[story.id], RECORDED)?;
     story.then(EMPTY, &used(20.0))?;
-    story.then(EMPTY + 600, &used(80.0).plan(json!("Plus")))?;
-    assert_eq!(status(&story, &filter, EMPTY + 660)?, HintStatus::Landed);
+    for (at, percent) in [(EMPTY + 600, 80.0), (EMPTY + 1_200, 81.0)] {
+        story.then(at, &used(percent).plan(json!("Plus")))?;
+        assert_eq!(status(&story, &filter, at + 60)?, HintStatus::Landed);
+    }
     Ok(())
 }
 
@@ -728,5 +730,41 @@ fn a_refill_before_the_hint_was_recorded_does_not_land_it() -> Result<()> {
         HintKind::Refill,
     )?;
     assert_eq!(status(&story, &filter, EMPTY + 660)?, HintStatus::Active);
+    Ok(())
+}
+
+#[test]
+fn a_missing_model_window_does_not_decide_for_the_week() -> Result<()> {
+    let reading = |week| {
+        Reading::weekly(week, END)
+            .with("opus", window(80.0, END))
+            .saved(&[])
+            .all_read()
+    };
+    let story = Story::begin(UsageProvider::Claude, FULL, &reading(80.0))?;
+    let filter = hinted_for(Provider::Claude, &[story.id], RECORDED, BY)?;
+    let mut partial = reading(0.0);
+    partial.0["resources"]["opus"] = Value::Null;
+    story.then(EMPTY, &partial)?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Landed);
+    Ok(())
+}
+
+#[test]
+fn a_missing_window_without_an_end_holds_for_one_week_at_most() -> Result<()> {
+    let mut before = google(80.0, 60.0);
+    before.0["resources"]["gemini-weekly"]["resets_at"] = Value::Null;
+    let story = Story::begin(UsageProvider::Antigravity, FULL, &before)?;
+    let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
+    let only = |end| {
+        Reading(json!({"plan": "Google AI Ultra",
+        "resources": {"3p-weekly": window(0.0, end)}}))
+        .plan_read()
+    };
+    story.then(EMPTY, &only(END))?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
+    let later = EMPTY + 8 * DAY;
+    story.then(later, &only(END + 14 * DAY))?;
+    assert_eq!(status(&story, &filter, later + 60)?, HintStatus::Landed);
     Ok(())
 }

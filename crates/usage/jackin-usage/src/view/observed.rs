@@ -114,6 +114,7 @@ struct Record {
     before: WindowPoint,
     after: WindowPoint,
     unused: BTreeSet<String>,
+    plan: Option<String>,
     returned: bool,
     verdict: Verdict,
 }
@@ -186,13 +187,10 @@ fn advance(
     let new = long_windows(provider, snapshot, at);
     let mut resets = provider_resets(prior);
     let mut records = stored(prior);
-    let other_plan = prior["plan"]
-        .as_str()
-        .zip(snapshot["plan"].as_str())
-        .is_some_and(|(before, now)| before != now);
+    let plan = snapshot["plan"].as_str();
     let returned: Vec<(String, i64)> = records
         .iter()
-        .filter(|record| !other_plan && has_returned(record, &new, at))
+        .filter(|record| record.has_plan(plan) && has_returned(record, &new, at))
         .map(|record| (record.window.clone(), record.after.at))
         .collect();
     for (window, fell_at) in returned {
@@ -276,6 +274,13 @@ fn has_returned(record: &Record, new: &BTreeMap<String, Meter>, at: i64) -> bool
 }
 
 impl Record {
+    fn has_plan(&self, plan: Option<&str>) -> bool {
+        self.plan
+            .as_deref()
+            .zip(plan)
+            .is_none_or(|(measured, now)| measured == now)
+    }
+
     fn ends_at(&self) -> Option<i64> {
         self.after.ends_at.or(self.before.ends_at)
     }
@@ -335,7 +340,7 @@ fn restarts(
             let unsteady = earlier.iter().any(|record| {
                 record.window == window
                     && record.returned
-                    && record.before.ends_at.is_some_and(|end| end > at)
+                    && record.ends_at().is_some_and(|end| end > at)
             });
             let comparable = prior[FAILED_SINCE] != true
                 && prior[DOUBT] != true
@@ -353,6 +358,7 @@ fn restarts(
                 before,
                 after,
                 unused: unused.clone(),
+                plan: snapshot["plan"].as_str().map(str::to_owned),
                 returned: false,
                 verdict: Verdict::Open {
                     doubtful: !comparable || plan.is_none(),
