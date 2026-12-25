@@ -201,6 +201,8 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
     let swapped = [EXPIRES + DAY, EXPIRES + 2 * DAY];
     let due = FULL + 2 * HOUR;
     let list = |expiries: &[i64]| ok(&openai_resets(expiries, 2));
+    let mut replaced = openai_resets(&kept, 2);
+    replaced["credits"][0]["id"] = json!("another");
     for (name, body, detail, expected) in [
         ("fresh list, all kept", None, list(&kept), PROVIDER),
         ("fresh list, one swapped", None, list(&swapped), None),
@@ -221,6 +223,12 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
             Some(openai_resets(&kept, 2)),
             failed(),
             PROVIDER,
+        ),
+        (
+            "another grant with the same end in the usage",
+            Some(replaced),
+            failed(),
+            UNKNOWN,
         ),
     ] {
         let mut openai = Reader::new(UsageProvider::ChatGpt, Provider::Codex).await?;
@@ -400,5 +408,50 @@ async fn muse_without_usage_in_the_reply_repeats_no_reading() -> Result<()> {
             .exported(EMPTY + 60)?;
         assert_eq!(seen[0]["from"], FULL);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_confirms_only_a_reply_that_lists_the_saved_resets() -> Result<()> {
+    for (block, expected) in [
+        (json!({"eligible": true, "grants": []}), PROVIDER),
+        (json!({"eligible": false}), PROVIDER),
+        (json!({"eligible": true}), UNKNOWN),
+        (json!({"grants": []}), UNKNOWN),
+    ] {
+        let due = FULL + DAY;
+        let mut claude = Reader::new(UsageProvider::Claude, Provider::Claude).await?;
+        claude.get("/api/oauth/organizations", Route::status(403));
+        claude.get(CLAUDE_USAGE, claude_week(90));
+        claude.get(CLAUDE_RESETS, claude_resets(&[]));
+        claude.get(CLAUDE_PROFILE, claude_plan("claude_max"));
+        claude.read(FULL).await?;
+        claude.get(CLAUDE_USAGE, claude_week(0));
+        claude.get(CLAUDE_RESETS, ok(&json!({"cedar_ember": block})));
+        claude.read(due).await?;
+        assert_eq!(claude.cause(due + 60)?.as_deref(), expected, "{block}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grok_without_a_used_share_leaves_the_cause_open() -> Result<()> {
+    let due = FULL + DAY;
+    let mut config = json!({"currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY",
+        "start": utc(END - 7 * DAY), "end": utc(END)}, "creditUsagePercent": 90});
+    let mut grok = Reader::new(UsageProvider::Grok, Provider::Grok).await?;
+    grok.get(
+        "/v1/settings",
+        ok(&json!({"subscription_tier_display": "SuperGrok"})),
+    );
+    grok.get("/v1/billing?format=credits", ok(&json!({"config": config})));
+    grok.read(FULL).await?;
+    config
+        .as_object_mut()
+        .ok_or("config")?
+        .remove("creditUsagePercent");
+    grok.get("/v1/billing?format=credits", ok(&json!({"config": config})));
+    grok.read(due).await?;
+    assert_eq!(grok.cause(due + 60)?.as_deref(), UNKNOWN);
     Ok(())
 }

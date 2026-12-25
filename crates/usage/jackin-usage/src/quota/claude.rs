@@ -65,7 +65,9 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
                 if let Some((rows, next)) = inventory(&v["cedar_ember"]) {
                     out["resets"] = Value::Array(rows);
                     out["nextGrantId"] = next;
-                    confirm(&mut out, Fact::SavedResets);
+                    if lists_grants(&v["cedar_ember"]) {
+                        confirm(&mut out, Fact::SavedResets);
+                    }
                 } else if let Some(obj) = out.as_object_mut() {
                     obj.remove("resets");
                     obj.remove("nextGrantId");
@@ -636,6 +638,14 @@ fn plan(org: &Value) -> Option<String> {
         return Some(format!("{base} {multiplier}"));
     }
     Some(base)
+}
+
+fn lists_grants(block: &Value) -> bool {
+    match block["eligible"].as_bool() {
+        Some(true) => block["grants"].is_array(),
+        Some(false) => block["grants"].as_array().is_none_or(Vec::is_empty),
+        None => false,
+    }
 }
 
 pub(crate) fn inventory(block: &Value) -> Option<(Vec<Value>, Value)> {

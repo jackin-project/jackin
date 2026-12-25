@@ -422,7 +422,8 @@ fn a_grant_replaced_by_another_with_the_same_end_leaves_the_cause_open() -> Resu
         (json!("a"), json!("a"), PROVIDER),
         (json!("a"), json!("b"), UNKNOWN),
         (json!(1), json!(2), UNKNOWN),
-        (json!("a"), Value::Null, PROVIDER),
+        (json!("a"), Value::Null, UNKNOWN),
+        (Value::Null, Value::Null, PROVIDER),
     ] {
         assert_eq!(
             openai(&holding(90.0, before.clone()), &holding(0.0, after.clone()))?.as_deref(),
@@ -458,5 +459,48 @@ fn a_month_that_ends_normally_is_not_a_gift() -> Result<()> {
         story.then(EMPTY, &month(0.0, end + days * DAY))?;
         assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{days} days");
     }
+    Ok(())
+}
+
+#[test]
+fn a_grant_with_fewer_uses_left_leaves_the_cause_open() -> Result<()> {
+    let holding = |percent, grants: &[(&str, u64)]| {
+        let mut reading = Reading::weekly(percent, END).saved(&[]).all_read();
+        reading.0["resets"] = grants
+            .iter()
+            .map(|(id, left)| json!({"id": id, "remaining": left, "expiresAt": EXPIRES}))
+            .collect();
+        reading.0["resources"]["rateLimitResets"]["available"] =
+            json!(grants.iter().map(|(_, left)| left).sum::<u64>());
+        reading
+    };
+    let before = holding(90.0, &[("a", 2)]);
+    assert_eq!(
+        openai(&before, &holding(0.0, &[("a", 1), ("b", 1)]))?.as_deref(),
+        UNKNOWN
+    );
+    assert_eq!(
+        openai(&before, &holding(0.0, &[("a", 2), ("b", 1)]))?.as_deref(),
+        PROVIDER
+    );
+    Ok(())
+}
+
+#[test]
+fn two_readings_in_one_second_are_compared() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    story.then(FULL, &used(0.0))?;
+    assert_eq!(story.cause(FULL + 60)?.as_deref(), PROVIDER);
+    Ok(())
+}
+
+#[test]
+fn a_seen_reset_is_shown_for_thirty_days_without_a_new_reading() -> Result<()> {
+    let end = EMPTY + 40 * DAY;
+    let reading = |percent| Reading::weekly(percent, end).saved(&[]).all_read();
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &reading(90.0))?;
+    story.then(EMPTY, &reading(0.0))?;
+    assert_eq!(story.cause(EMPTY + 30 * DAY - 1)?.as_deref(), PROVIDER);
+    assert_eq!(story.cause(EMPTY + 30 * DAY)?, None);
     Ok(())
 }

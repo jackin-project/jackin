@@ -163,7 +163,42 @@ async fn a_hint_given_in_the_announced_zone_puts_the_accounts_first() -> TestRes
         let mark = &report["spend_priority"][0]["expected_reset"];
         assert_eq!(mark["provider_resets_at"], TUESDAY);
         assert_eq!(mark["form"], "by");
+        assert_eq!(mark["kind"], "unknown");
         assert!(report["spend_priority"][3].get("expected_reset").is_none());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_recorded_hint_is_exported_with_all_its_facts() -> TestResult {
+    guard(async {
+        let desk = Desk::announced()?;
+        let added = desk
+            .hint(&[
+                "codex",
+                "--by",
+                "2026-12-19 16:00",
+                "--tz",
+                "America/Los_Angeles",
+                "--kind",
+                "refill",
+                "--note",
+                NOTE,
+                "--url",
+                URL,
+                "--json",
+            ])
+            .await?;
+        added.ok()?;
+        let hint = added.value()?;
+        assert_eq!(hint["zone"], "America/Los_Angeles");
+        assert_eq!(hint["note"], NOTE);
+        assert_eq!(hint["url"], URL);
+        assert_eq!(hint["created_at"], ANNOUNCED);
+        let report = desk.run(&["usage", "--json"]).await?.value()?;
+        let mark = &report["spend_priority"][0]["expected_reset"];
+        assert_eq!(mark["kind"], "refill");
         Ok(())
     })
     .await

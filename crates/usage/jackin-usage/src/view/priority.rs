@@ -1564,7 +1564,8 @@ fn held_mark(account: &AccountQuota, reset: &ReadyReset<'_>) -> Option<ExpectedM
                 && reset_matches_meter(reset.kind, meter)
                 && reset.expires_at.0
                     >= expected
-                        .at
+                        .time
+                        .end()
                         .0
                         .saturating_add(timing::full_burn_secs(meter.window_secs))
         })
@@ -1581,9 +1582,10 @@ fn held_reset_step(view: &UsageView, reset: &ReadyReset<'_>, mark: ExpectedMark)
         "Keep until after the expected reset; claim at cap, before {}",
         deadline_date(view, reset.expires_at)
     );
+    let from = mark.time.end();
     Step {
         expected: Some(mark),
-        ..reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+        ..reset_step(reset, (plan, Tone::Dim), Tone::Dim, None).available_from(from)
     }
 }
 

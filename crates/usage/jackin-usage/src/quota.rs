@@ -13,7 +13,7 @@ use jackin_usage_provider_core::{
 use serde_json::{Value, json};
 
 use crate::accounts::UsageProvider;
-use crate::view::observed::{Fact, carry_window, confirm};
+use crate::view::observed::{DOUBT, Fact, carry_window, confirm};
 
 const SESSION: i64 = 18_000;
 const WEEK: i64 = 604_800;
@@ -310,6 +310,9 @@ async fn grok(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             .ok_or(INVALID)?;
         if kind == "USAGE_PERIOD_TYPE_WEEKLY" {
             out["resources"]["weekly"] = percent(used, Some(end), end - start);
+            if config.get("creditUsagePercent").is_none() {
+                out[DOUBT] = json!(true);
+            }
         }
         if let Some(cap) = config.get("onDemandCap") {
             let cap = cap

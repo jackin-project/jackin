@@ -275,7 +275,7 @@ fn project(
         if sooner
             && covers(meter, expected.at)
             && !exhausted(meter)
-            && !was_reset(resets, meter, created_at)
+            && !was_reset(resets, &meter.key, created_at)
         {
             meter.expected = Some(expected.clone());
         }
@@ -289,19 +289,20 @@ fn targeted(
     account: &AccountQuota,
 ) -> bool {
     group.provider == provider
-        && account.is_subscription_account(provider)
+        && (account.is_subscription_account(provider)
+            || account.hidden_meters.iter().any(is_long_window))
         && std::iter::once(&account.id)
             .chain(&account.duplicates)
             .any(|id| hint.accounts.contains(id))
 }
 
-fn was_reset(resets: &BTreeMap<String, Timestamp>, meter: &Meter, created_at: Timestamp) -> bool {
-    resets.get(&meter.key).is_some_and(|at| *at > created_at)
+fn was_reset(resets: &BTreeMap<String, Timestamp>, window: &str, created_at: Timestamp) -> bool {
+    resets.get(window).is_some_and(|at| *at > created_at)
 }
 
 fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
     let long = |meter: &&Meter| is_long_window(meter);
-    let mut windows: Vec<&Meter> = account
+    let windows: Vec<&Meter> = account
         .meters()
         .chain(&account.hidden_meters)
         .filter(long)
@@ -312,12 +313,14 @@ fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
         .filter(|meter| meter.role == Role::Overall)
         .min_by_key(|meter| meter.window_secs.unwrap_or(u32::MAX))
     {
-        windows = vec![shortest];
+        return was_reset(&account.provider_resets, &shortest.key, created_at);
     }
     !windows.is_empty()
         && windows
             .into_iter()
-            .all(|meter| was_reset(&account.provider_resets, meter, created_at))
+            .map(|meter| &meter.key)
+            .chain(account.absent_windows.keys())
+            .all(|window| was_reset(&account.provider_resets, window, created_at))
 }
 
 pub(super) fn when_text(time: HintTime, now: Timestamp, utc_offset_secs: i32) -> String {

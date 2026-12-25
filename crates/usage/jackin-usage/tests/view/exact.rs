@@ -32,6 +32,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         duplicates: Vec::new(),
         observed: Vec::new(),
         provider_resets: std::collections::BTreeMap::new(),
+        absent_windows: std::collections::BTreeMap::new(),
         meter_trees: vec![MeterTree {
             root: meter.clone(),
             children: Vec::new(),

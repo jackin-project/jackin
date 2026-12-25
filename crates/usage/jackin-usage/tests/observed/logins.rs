@@ -390,9 +390,11 @@ async fn a_landed_hint_survives_the_change_between_google_connections() -> Resul
 
 #[tokio::test]
 async fn google_with_a_banked_reset_leaves_the_cause_open() -> Result<()> {
-    for (banked, expected) in [
-        (json!([]), PROVIDER),
-        (json!([{"resetId": "one"}]), UNKNOWN),
+    let one = json!([{"resetId": "one"}]);
+    for (before, after, expected) in [
+        (json!([]), json!([]), PROVIDER),
+        (one.clone(), json!([]), UNKNOWN),
+        (json!([]), one, UNKNOWN),
     ] {
         let mut google = Login::new().await?;
         let end = google.start + 3 * DAY;
@@ -405,7 +407,7 @@ async fn google_with_a_banked_reset_leaves_the_cause_open() -> Result<()> {
         )?;
         let p = Provider::Antigravity;
         let tier = json!({"paidTier": {"id": "g1-ultra-tier"}, "cloudaicompanionProject": "proj"});
-        for (left, banked) in [(0.1, banked.clone()), (1.0, json!([]))] {
+        for (left, banked) in [(0.1, &before), (1.0, &after)] {
             for host in ["production", "daily"] {
                 google.server.replace(
                     p,
@@ -426,7 +428,7 @@ async fn google_with_a_banked_reset_leaves_the_cause_open() -> Result<()> {
             }
             google.refresh_after(2).await?;
         }
-        assert_eq!(google.cause()?.as_deref(), expected, "{banked}");
+        assert_eq!(google.cause()?.as_deref(), expected, "{before}, {after}");
     }
     Ok(())
 }

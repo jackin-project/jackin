@@ -1882,6 +1882,7 @@ fn failure_recovery_command_uses_capture_for_browser_parse_failure_and_none_for_
         duplicates: Vec::new(),
         observed: Vec::new(),
         provider_resets: std::collections::BTreeMap::new(),
+        absent_windows: std::collections::BTreeMap::new(),
         meter_trees: Vec::new(),
         hidden_meters: Vec::new(),
         notes: Vec::new(),

@@ -130,7 +130,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             json!({"kind":"balance","unit":"resets","available":count});
         let just_read = (detail_is_fresh && detail_is_shown)
             || embedded.as_ref().is_some_and(|entry| {
-                lists_all(&entry["items"], count) && same_expiries(&entry["items"], &rows)
+                lists_all(&entry["items"], count) && same_grants(&entry["items"], &rows)
             });
         let confirmed = just_read && lists_all(&rows, count);
         out["resets"] = rows;
@@ -142,23 +142,23 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     Ok(out)
 }
 
-fn expiries(rows: &Value) -> Vec<Option<i64>> {
-    let mut expiries: Vec<Option<i64>> = rows
+fn grants(rows: &Value) -> Vec<(Option<i64>, Option<&str>)> {
+    let mut grants: Vec<_> = rows
         .as_array()
         .into_iter()
         .flatten()
-        .map(|row| row["expiresAt"].as_i64())
+        .map(|row| (row["expiresAt"].as_i64(), row["id"].as_str()))
         .collect();
-    expiries.sort_unstable();
-    expiries
+    grants.sort_unstable();
+    grants
 }
 
 fn lists_all(rows: &Value, count: u64) -> bool {
-    u64::try_from(expiries(rows).len()).is_ok_and(|listed| listed == count)
+    u64::try_from(grants(rows).len()).is_ok_and(|listed| listed == count)
 }
 
-fn same_expiries(left: &Value, right: &Value) -> bool {
-    expiries(left) == expiries(right)
+fn same_grants(left: &Value, right: &Value) -> bool {
+    grants(left) == grants(right)
 }
 
 fn recognized_quota(body: &Value) -> bool {

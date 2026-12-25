@@ -18,7 +18,8 @@ pub(crate) const FAILED_SINCE: &str = "failed_since_read";
 const RECORDS: &str = "observed_resets";
 const CONFIRMED: &str = "confirmed";
 const CARRIED: &str = "carried_windows";
-pub(crate) const BANKED: &str = "holds_banked_resets";
+pub(crate) const DOUBT: &str = "reset_doubt";
+const ABSENT: &str = "absent_windows";
 const PROVIDER_RESETS: &str = "provider_resets";
 const CLEAR_FALL_BP: u16 = 500;
 const CLOCK_SKEW_SECS: i64 = 300;
@@ -75,7 +76,7 @@ pub struct WindowPoint {
 struct SavedResets {
     total: Option<u64>,
     by_expiry: BTreeMap<i64, u64>,
-    ids: Option<BTreeSet<String>>,
+    by_id: BTreeMap<String, u64>,
 }
 
 impl SavedResets {
@@ -155,7 +156,23 @@ pub(crate) fn carry(
     at: i64,
     snapshot: &mut Value,
 ) {
-    if let Some(windows) = snapshot.get_mut(CARRIED).and_then(Value::as_object_mut) {
+    advance(provider, Some(prior_at), prior, at, snapshot);
+}
+
+pub(crate) fn keep_history(provider: UsageProvider, prior: &Value, at: i64, snapshot: &mut Value) {
+    advance(provider, None, prior, at, snapshot);
+}
+
+fn advance(
+    provider: UsageProvider,
+    compared_at: Option<i64>,
+    prior: &Value,
+    at: i64,
+    snapshot: &mut Value,
+) {
+    if let Some(prior_at) = compared_at
+        && let Some(windows) = snapshot.get_mut(CARRIED).and_then(Value::as_object_mut)
+    {
         for read_at in windows.values_mut().filter(|read_at| read_at.is_null()) {
             *read_at = json!(prior_at);
         }
@@ -184,8 +201,21 @@ pub(crate) fn carry(
             }
         }
     }
-    let fresh = restarts(provider, prior_at, prior, at, snapshot, &new, &records);
-    records.extend(fresh);
+    if let Some(prior_at) = compared_at {
+        let fresh = restarts(provider, prior_at, prior, at, snapshot, &new, &records);
+        records.extend(fresh);
+    }
+    let mut absent = absent_windows(prior, Timestamp(at));
+    absent.extend(
+        long_windows(provider, prior, at)
+            .into_iter()
+            .filter_map(|(window, meter)| Some((window, meter.resets_at?)))
+            .filter(|(_, end)| end.0 > at),
+    );
+    absent.retain(|window, _| !new.contains_key(window));
+    if !absent.is_empty() {
+        snapshot[ABSENT] = times(&absent);
+    }
     let kept: Vec<Record> = records
         .into_iter()
         .filter(|record| at.saturating_sub(record.after.at) < KEPT_SECS)
@@ -210,25 +240,23 @@ pub(crate) fn carry(
     }
 }
 
-pub(crate) fn keep_history(prior: &Value, snapshot: &mut Value) {
-    if prior[RECORDS].is_array() {
-        snapshot[RECORDS] = prior[RECORDS].clone();
-    }
-    store_resets(snapshot, &provider_resets(prior));
-}
-
 fn store_resets(snapshot: &mut Value, resets: &BTreeMap<String, Timestamp>) {
     if !resets.is_empty() {
-        snapshot[PROVIDER_RESETS] = resets
-            .iter()
-            .map(|(window, reset_at)| (window.clone(), json!(reset_at.0)))
-            .collect();
+        snapshot[PROVIDER_RESETS] = times(resets);
     }
+}
+
+fn times(windows: &BTreeMap<String, Timestamp>) -> Value {
+    windows
+        .iter()
+        .map(|(window, at)| (window.clone(), json!(at.0)))
+        .collect()
 }
 
 fn has_returned(record: &Record, new: &BTreeMap<String, Meter>, at: i64) -> bool {
     is_clear_fall(record.before, record.after)
         && at.saturating_sub(record.after.at) <= RETURN_SECS
+        && record.ends_at().is_none_or(|end| end > at)
         && new.get(&record.window).is_some_and(|meter| {
             let used = meter.used_bp();
             used >= record.before.used_bp && used.saturating_sub(record.after.used_bp) >= RETURN_BP
@@ -258,16 +286,20 @@ fn restarts(
     new: &BTreeMap<String, Meter>,
     earlier: &[Record],
 ) -> Vec<Record> {
-    if provider.is_balance_only_provider() || at <= prior_at {
+    if provider.is_balance_only_provider() || at < prior_at {
         return Vec::new();
     }
     let old = long_windows(provider, prior, prior_at);
     let unused: BTreeSet<String> = new
         .iter()
         .filter(|(window, meter)| {
-            let used = meter.used_bp();
-            let before = old.get(*window).map(Meter::used_bp);
-            used == 0 || (used < CLEAR_FALL_BP && before.is_some_and(|before| used < before))
+            old.get(*window).is_some_and(|before| {
+                is_emptied(before.used_bp(), meter.used_bp())
+                    && before.resets_at.is_none_or(|end| {
+                        end.0 > at.saturating_add(CLOCK_SKEW_SECS)
+                            && !is_normal_end(before, point(meter, at), end.0)
+                    })
+            })
         })
         .map(|(window, _)| window.clone())
         .collect();
@@ -291,7 +323,8 @@ fn restarts(
                     && record.before.ends_at.is_some_and(|end| end > at)
             });
             let comparable = prior[FAILED_SINCE] != true
-                && prior[BANKED] != true
+                && prior[DOUBT] != true
+                && snapshot[DOUBT] != true
                 && carried.is_none()
                 && !unsteady
                 && !is_normal_end(&meter, after, end)
@@ -315,6 +348,10 @@ fn restarts(
             })
         })
         .collect()
+}
+
+fn is_emptied(before: u16, after: u16) -> bool {
+    after == 0 || (after < CLEAR_FALL_BP && after < before)
 }
 
 fn is_normal_end(meter: &Meter, after: WindowPoint, end: i64) -> bool {
@@ -343,7 +380,7 @@ fn was_restarted(meter: &Meter, before: WindowPoint, after: WindowPoint, end: i6
     let floating = before.at.saturating_add(i64::from(window));
     let unstarted = before.used_bp == 0 && end.abs_diff(floating) <= MOVED_SECS.unsigned_abs();
     !unstarted
-        && after.used_bp <= before.used_bp
+        && is_emptied(before.used_bp, after.used_bp)
         && after
             .ends_at
             .is_some_and(|later| later > end.saturating_add(MOVED_SECS))
@@ -411,11 +448,21 @@ fn keeps_saved_resets(provider: UsageProvider) -> bool {
 
 fn saved_resets(snapshot: &Value) -> SavedResets {
     let mut by_expiry: BTreeMap<i64, u64> = BTreeMap::new();
+    let mut by_id: BTreeMap<String, u64> = BTreeMap::new();
     let mut listed: u64 = 0;
     let rows = snapshot["resets"].as_array();
     for grant in rows.into_iter().flatten() {
         let remaining = grant["remaining"].as_u64().unwrap_or(1);
         listed = listed.saturating_add(remaining);
+        let id = match &grant["id"] {
+            Value::String(id) => Some(id.clone()),
+            Value::Number(id) => Some(id.to_string()),
+            _ => None,
+        };
+        if let Some(id) = id {
+            let count = by_id.entry(id).or_default();
+            *count = count.saturating_add(remaining);
+        }
         if let Some(expires_at) = grant["expiresAt"].as_i64() {
             let count = by_expiry.entry(expires_at).or_default();
             *count = count.saturating_add(remaining);
@@ -424,19 +471,10 @@ fn saved_resets(snapshot: &Value) -> SavedResets {
     let total = snapshot["resources"]["rateLimitResets"]["available"]
         .as_u64()
         .or_else(|| rows.map(|_| listed));
-    let ids = rows.and_then(|rows| {
-        rows.iter()
-            .map(|grant| match &grant["id"] {
-                Value::String(id) => Some(id.clone()),
-                Value::Number(id) => Some(id.to_string()),
-                _ => None,
-            })
-            .collect()
-    });
     SavedResets {
         total,
         by_expiry,
-        ids,
+        by_id,
     }
 }
 
@@ -458,10 +496,9 @@ fn compare_saved(before: &SavedResets, now: &SavedResets, at: i64) -> Finding {
     } else if gone.is_empty()
         && now.total >= before.total
         && before
-            .ids
-            .as_ref()
-            .zip(now.ids.as_ref())
-            .is_none_or(|(before, now)| before.is_subset(now))
+            .by_id
+            .iter()
+            .all(|(id, count)| now.by_id.get(id).is_some_and(|left| left >= count))
     {
         Finding::Kept
     } else {
@@ -534,6 +571,7 @@ pub(crate) fn observed_resets(
         .into_values()
         .filter(|record| !hidden.contains(&record.window))
         .filter(|record| record.ends_at().is_none_or(|end| end > now.0))
+        .filter(|record| now.0.saturating_sub(record.after.at) < KEPT_SECS)
         .map(|record| ObservedReset {
             name: names
                 .get(&record.window)
@@ -556,6 +594,16 @@ pub(crate) fn provider_resets(snapshot: &Value) -> BTreeMap<String, Timestamp> {
         .into_iter()
         .flatten()
         .filter_map(|(window, reset_at)| Some((window.clone(), Timestamp(reset_at.as_i64()?))))
+        .collect()
+}
+
+pub(crate) fn absent_windows(snapshot: &Value, now: Timestamp) -> BTreeMap<String, Timestamp> {
+    snapshot[ABSENT]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(window, end)| Some((window.clone(), Timestamp(end.as_i64()?))))
+        .filter(|(_, end)| *end > now)
         .collect()
 }
 

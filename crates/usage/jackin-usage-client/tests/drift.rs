@@ -1155,6 +1155,13 @@ fn every_word_about_a_reset_has_a_known_variant() {
     ] {
         assert_eq!(status.as_str(), expected.as_str());
     }
+    for (kind, word) in [
+        (ClientHintKind::Refill, "refill"),
+        (ClientHintKind::Credit, "credit"),
+        (ClientHintKind::NotStated, "unknown"),
+    ] {
+        assert_eq!(kind.as_str(), word);
+    }
 }
 
 #[test]

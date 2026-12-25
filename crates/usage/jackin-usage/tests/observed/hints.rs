@@ -12,10 +12,12 @@ use jackin_usage::view::{
     HintStatus, UsageView, ViewFilter, build_from_bundle, expected_lines, observed_lines, render,
     spend_priority_rows,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::story::{DAY, EMPTY, END, FULL, HOUR, Reading, Result, Story, WEEK, secret, window};
+use super::story::{
+    DAY, EMPTY, END, FULL, HOUR, Reading, Result, Story, UNKNOWN, WEEK, secret, window,
+};
 
 const RECORDED: i64 = FULL + 600;
 const BY: i64 = EMPTY + 10 * HOUR;
@@ -425,5 +427,125 @@ fn use_that_comes_back_takes_the_landing_back() -> Result<()> {
         deadlines(&story.view(&filter, EMPTY + 660)?),
         [(story.id, BY), (story.id, END)]
     );
+    Ok(())
+}
+
+#[test]
+fn a_partial_reading_keeps_the_hint_for_the_missing_window() -> Result<()> {
+    let only_claude = Reading(json!({"plan": "Google AI Ultra",
+        "resources": {"3p-weekly": window(0.0, END)}}))
+    .plan_read();
+    let story = Story::begin(UsageProvider::Antigravity, FULL, &google(80.0, 60.0))?;
+    let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
+    story.then(EMPTY, &only_claude)?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
+    story.then(EMPTY + 600, &only_claude)?;
+    assert_eq!(status(&story, &filter, EMPTY + 660)?, HintStatus::Active);
+    Ok(())
+}
+
+#[test]
+fn a_window_that_ended_or_is_new_inherits_no_landing() -> Result<()> {
+    let reading = |gemini: Option<Value>, claude: f64| {
+        let mut reading = Reading(json!({"plan": "Google AI Ultra",
+            "resources": {"3p-weekly": window(claude, END)}}))
+        .plan_read();
+        if let Some(gemini) = gemini {
+            reading.0["resources"]["gemini-weekly"] = gemini;
+        }
+        reading
+    };
+    let ended = EMPTY - 60;
+    for before in [Some(window(80.0, ended)), None] {
+        let story = Story::begin(
+            UsageProvider::Antigravity,
+            FULL,
+            &reading(before.clone(), 60.0),
+        )?;
+        let filter = hinted_for(Provider::Antigravity, &[story.id], RECORDED, BY)?;
+        story.then(EMPTY, &reading(Some(window(0.0, ended + 7 * DAY)), 0.0))?;
+        assert_eq!(
+            status(&story, &filter, EMPTY + 60)?,
+            HintStatus::Active,
+            "{before:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_moved_end_without_a_refill_does_not_land_a_hint() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    let filter = hinted(&[story.id], RECORDED)?;
+    let moved = Reading::weekly(80.0, END + 2 * HOUR).saved(&[]).all_read();
+    story.then(EMPTY, &moved)?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Active);
+    Ok(())
+}
+
+#[test]
+fn a_login_that_reads_the_old_use_takes_the_landing_back() -> Result<()> {
+    let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    let filter = hinted(&[story.id], RECORDED)?;
+    story.then(EMPTY, &used(0.0))?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Landed);
+    let version = story.version()?;
+    story.db.replace_with_snapshot(
+        &CriticalWrite::begin(),
+        story.id,
+        version,
+        &CandidateIdentity::OAuth(Some("subject-one".into())),
+        None,
+        &secret(),
+        (EMPTY + 600, &used(90.0).0),
+    )?;
+    assert_eq!(status(&story, &filter, EMPTY + 660)?, HintStatus::Active);
+    assert_eq!(story.cause(EMPTY + 660)?.as_deref(), UNKNOWN);
+    Ok(())
+}
+
+#[test]
+fn a_hint_still_lands_when_only_a_balance_is_visible() -> Result<()> {
+    let reading = |percent| {
+        used(percent).with(
+            "credits",
+            json!({"kind": "balance", "currency": "USD", "available": 5.0}),
+        )
+    };
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &reading(80.0))?;
+    let filter = hinted(&[story.id], RECORDED)?;
+    let mut preferences = AccountPreferences::default();
+    preferences.hidden.insert("weekly".to_owned());
+    story.db.set_preferences(story.id, &preferences)?;
+    story.then(EMPTY, &reading(0.0))?;
+    assert_eq!(status(&story, &filter, EMPTY + 60)?, HintStatus::Landed);
+    Ok(())
+}
+
+#[test]
+fn an_account_whose_week_was_reset_no_longer_waits_with_the_others() -> Result<()> {
+    let reading = |week, opus| {
+        Reading::weekly(week, END)
+            .with("opus", window(opus, END))
+            .saved(&[])
+            .all_read()
+    };
+    let mut story = Story::begin(UsageProvider::Claude, FULL, &reading(80.0, 80.0))?;
+    let other = story.db.add_with_snapshot(
+        &CriticalWrite::begin(),
+        UsageProvider::Claude,
+        None,
+        "two@example.com",
+        &CandidateIdentity::OAuth(Some("subject-two".into())),
+        &secret(),
+        (FULL, &reading(80.0, 80.0).0),
+    )?;
+    let filter = hinted_for(Provider::Claude, &[story.id, other], RECORDED, BY)?;
+    story.then(EMPTY, &reading(0.0, 80.0))?;
+    let view = story.view(&filter, EMPTY + 60)?;
+    assert_eq!(view.expected_resets[0].status, HintStatus::Active);
+    let deadlines = deadlines(&view);
+    assert!(deadlines.contains(&(other, BY)), "{deadlines:?}");
+    assert!(!deadlines.contains(&(story.id, BY)), "{deadlines:?}");
     Ok(())
 }

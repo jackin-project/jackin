@@ -3,7 +3,7 @@
 
 use super::{
     AccountRegistry, ConnectionError, CredentialVault, CredentialVersion, Email, EmailSource,
-    changed, replace_slot, uuid, with_history, with_observed_resets,
+    UsageProvider, changed, replace_slot, uuid, with_history, with_observed_resets,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
@@ -285,7 +285,7 @@ fn convert_direct(
     snapshot: &str,
 ) -> Result<(), ConnectionError> {
     let reading: Value = serde_json::from_str(snapshot).map_err(|_| ConnectionError::Invalid)?;
-    let snapshot = with_history(tx, id, &reading)?.to_string();
+    let snapshot = with_history(tx, id, UsageProvider::Antigravity, fetched, &reading)?.to_string();
     replace_slot(tx, id, expected, id)?;
     let parsed = Email::parse(email);
     let email_value = parsed.as_ref().map(Email::as_str);

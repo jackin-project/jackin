@@ -14,7 +14,7 @@ use jackin_usage::accounts::{
 use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::view::{
     Ctx, HintStatus, SpendPriorityRow, StartState, UsageView, ViewFilter, build_from_bundle,
-    render, spend_priority_lines, spend_priority_rows,
+    render, spend_plan, spend_priority_lines, spend_priority_rows,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -532,6 +532,27 @@ fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first
     );
     assert_eq!(hinted.len(), 1, "{hinted:?}");
     assert!(hinted.iter().all(kept), "{hinted:?}");
+    Ok(())
+}
+
+#[test]
+fn a_saved_reset_waits_for_the_end_of_a_hinted_range() -> Result<()> {
+    let until = T + 2 * DAY;
+    let range = HintRange::new(Timestamp(T), Timestamp(until)).ok_or("range")?;
+    let hints = Recorded::new(HintTime::Between(range)).hints()?;
+    for (expires, kept) in [(until + DAY - 1, false), (until + DAY, true)] {
+        let readings = vec![Reading::codex(ONE, "one@example.com", 20.0).reset(expires)];
+        let view = view_of(&readings, hints.clone(), ANNOUNCED)?;
+        let waits = spend_plan(&view).iter().any(|plan| {
+            plan.phases.iter().any(|phase| {
+                phase
+                    .summary
+                    .contains("Keep until after the expected reset")
+                    && phase.starts_at == Timestamp(until)
+            })
+        });
+        assert_eq!(waits, kept, "{expires}");
+    }
     Ok(())
 }
 
