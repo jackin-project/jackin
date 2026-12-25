@@ -154,7 +154,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
         observed: Vec::new(),
-        provider_reset_at: None,
+        provider_resets: std::collections::BTreeMap::new(),
         meter_trees: Vec::new(),
         hidden_meters: Vec::new(),
         notes: vec![Note::Balance {

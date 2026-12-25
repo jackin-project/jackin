@@ -320,7 +320,7 @@ fn quota(
         observed: body.map_or_default(|body| {
             observed::observed_resets(source.account.provider, body, hidden, now)
         }),
-        provider_reset_at: body.and_then(observed::provider_reset_at),
+        provider_resets: body.map_or_default(observed::provider_resets),
     }
 }
 

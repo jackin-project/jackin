@@ -13,7 +13,7 @@ use jackin_usage_provider_core::{
 use serde_json::{Value, json};
 
 use crate::accounts::UsageProvider;
-use crate::view::observed::{Fact, confirm};
+use crate::view::observed::{Fact, carry_window, confirm};
 
 const SESSION: i64 = 18_000;
 const WEEK: i64 = 604_800;
@@ -191,6 +191,7 @@ async fn muse(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             && previous.is_object()
             && previous["resetsAt"].as_i64().is_none_or(|t| t > ctx.now)
         {
+            carry_window(&mut out, ctx.prior, key);
             previous.clone()
         } else {
             percent(0.0, None, period)

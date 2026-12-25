@@ -17,9 +17,12 @@ use crate::accounts::UsageProvider;
 pub(crate) const FAILED_SINCE: &str = "failed_since_read";
 const RECORDS: &str = "observed_resets";
 const CONFIRMED: &str = "confirmed";
+const CARRIED: &str = "carried_windows";
+const PROVIDER_RESETS: &str = "provider_resets";
 const CLEAR_FALL_BP: u16 = 500;
 const CLOCK_SKEW_SECS: i64 = 300;
 const MOVED_SECS: i64 = 3_600;
+const RETURN_SECS: i64 = 3_600;
 const KEPT_SECS: i64 = 30 * 86_400;
 const BP_PER_PERCENT: u16 = 100;
 
@@ -40,6 +43,10 @@ impl Fact {
 
 pub(crate) fn confirm(snapshot: &mut Value, fact: Fact) {
     snapshot[CONFIRMED][fact.key()] = json!(true);
+}
+
+pub(crate) fn carry_window(snapshot: &mut Value, prior: &Value, window: &str) {
+    snapshot[CARRIED][window] = prior[CARRIED][window].clone();
 }
 
 fn is_confirmed(snapshot: &Value, fact: Fact) -> bool {
@@ -82,6 +89,7 @@ impl SavedResets {
 enum Verdict {
     Provider,
     Unknown,
+    Returned,
     Open {
         doubtful: bool,
         plan: Option<String>,
@@ -94,6 +102,7 @@ struct Record {
     window: String,
     before: WindowPoint,
     after: WindowPoint,
+    unused: BTreeSet<String>,
     verdict: Verdict,
 }
 
@@ -141,13 +150,37 @@ pub(crate) fn carry(
     at: i64,
     snapshot: &mut Value,
 ) {
+    if let Some(windows) = snapshot[CARRIED].as_object_mut() {
+        for read_at in windows.values_mut().filter(|read_at| read_at.is_null()) {
+            *read_at = json!(prior_at);
+        }
+    }
+    let new = long_windows(provider, snapshot, at);
+    let mut resets = provider_resets(prior);
     let mut records = stored(prior);
-    records.extend(restarts(provider, prior_at, prior, at, snapshot));
+    for record in &mut records {
+        if has_returned(record, &new, at) {
+            record.verdict = Verdict::Returned;
+            resets.retain(|_, reset_at| reset_at.0 != record.after.at);
+        }
+    }
+    let fresh = restarts(provider, prior_at, prior, at, snapshot, &new, &records);
+    records.extend(fresh);
     let kept: Vec<Record> = records
         .into_iter()
         .filter(|record| at.saturating_sub(record.after.at) < KEPT_SECS)
         .filter_map(|record| settle(record, at, snapshot))
         .collect();
+    for record in &kept {
+        if record.verdict == Verdict::Provider {
+            let reset_at = Timestamp(record.after.at);
+            for window in std::iter::once(&record.window).chain(&record.unused) {
+                let latest = resets.entry(window.clone()).or_insert(reset_at);
+                *latest = reset_at.max(*latest);
+            }
+        }
+    }
+    store_resets(snapshot, &resets);
     if let Some(body) = snapshot.as_object_mut() {
         if kept.is_empty() {
             body.remove(RECORDS);
@@ -155,6 +188,27 @@ pub(crate) fn carry(
             body.insert(RECORDS.to_owned(), json!(kept));
         }
     }
+}
+
+pub(crate) fn keep_provider_resets(prior: &Value, snapshot: &mut Value) {
+    store_resets(snapshot, &provider_resets(prior));
+}
+
+fn store_resets(snapshot: &mut Value, resets: &BTreeMap<String, Timestamp>) {
+    if !resets.is_empty() {
+        snapshot[PROVIDER_RESETS] = resets
+            .iter()
+            .map(|(window, reset_at)| (window.clone(), json!(reset_at.0)))
+            .collect();
+    }
+}
+
+fn has_returned(record: &Record, new: &BTreeMap<String, Meter>, at: i64) -> bool {
+    is_clear_fall(record.before, record.after)
+        && at.saturating_sub(record.after.at) <= RETURN_SECS
+        && new
+            .get(&record.window)
+            .is_some_and(|meter| meter.used_bp() >= record.before.used_bp)
 }
 
 impl Record {
@@ -177,16 +231,23 @@ fn restarts(
     prior: &Value,
     at: i64,
     snapshot: &Value,
+    new: &BTreeMap<String, Meter>,
+    earlier: &[Record],
 ) -> Vec<Record> {
     if provider.is_balance_only_provider() || at <= prior_at {
         return Vec::new();
     }
-    let new = long_windows(provider, snapshot, at);
+    let unused: BTreeSet<String> = new
+        .iter()
+        .filter(|(_, meter)| meter.used_bp() < CLEAR_FALL_BP)
+        .map(|(window, _)| window.clone())
+        .collect();
     long_windows(provider, prior, prior_at)
         .into_iter()
         .filter_map(|(window, meter)| {
             let current = new.get(&window)?;
-            let before = point(&meter, prior_at);
+            let carried = prior[CARRIED][&window].as_i64();
+            let before = point(&meter, carried.unwrap_or(prior_at));
             let after = point(current, at);
             let end = before.ends_at?;
             if end <= at.saturating_add(CLOCK_SKEW_SECS)
@@ -196,7 +257,13 @@ fn restarts(
             }
             let plan = prior["plan"].as_str().map(str::to_owned);
             let saved = keeps_saved_resets(provider).then(|| saved_resets(prior));
+            let unsteady = earlier
+                .iter()
+                .any(|record| record.window == window && record.verdict == Verdict::Returned);
             let comparable = prior[FAILED_SINCE] != true
+                && carried.is_none()
+                && !unsteady
+                && !is_normal_end(&meter, after, end)
                 && prior["period_start"] == snapshot["period_start"]
                 && saved.as_ref().is_none_or(SavedResets::is_complete)
                 && same_limit(&meter.used, &current.used)
@@ -207,6 +274,7 @@ fn restarts(
                 window,
                 before,
                 after,
+                unused: unused.clone(),
                 verdict: Verdict::Open {
                     doubtful: !comparable || plan.is_none(),
                     plan,
@@ -215,6 +283,17 @@ fn restarts(
             })
         })
         .collect()
+}
+
+fn is_normal_end(meter: &Meter, after: WindowPoint, end: i64) -> bool {
+    let Some(window) = meter.window_secs else {
+        return false;
+    };
+    let next = end.saturating_add(i64::from(window));
+    end.saturating_sub(after.at) <= MOVED_SECS
+        && after
+            .ends_at
+            .is_some_and(|later| later.abs_diff(next) <= MOVED_SECS.unsigned_abs())
 }
 
 fn was_restarted(meter: &Meter, before: WindowPoint, after: WindowPoint, end: i64) -> bool {
@@ -405,18 +484,19 @@ pub(crate) fn observed_resets(
             after: record.after,
             cause: match record.verdict {
                 Verdict::Provider => ResetCause::Provider,
-                Verdict::Unknown | Verdict::Open { .. } => ResetCause::Unknown,
+                Verdict::Unknown | Verdict::Returned | Verdict::Open { .. } => ResetCause::Unknown,
             },
         })
         .collect()
 }
 
-pub(crate) fn provider_reset_at(snapshot: &Value) -> Option<Timestamp> {
-    stored(snapshot)
+pub(crate) fn provider_resets(snapshot: &Value) -> BTreeMap<String, Timestamp> {
+    snapshot[PROVIDER_RESETS]
+        .as_object()
         .into_iter()
-        .filter(|record| record.verdict == Verdict::Provider)
-        .map(|record| Timestamp(record.after.at))
-        .max()
+        .flatten()
+        .filter_map(|(window, reset_at)| Some((window.clone(), Timestamp(reset_at.as_i64()?))))
+        .collect()
 }
 
 fn tone(reset: &ObservedReset) -> Tone {

@@ -245,7 +245,7 @@ pub(super) fn write_failure(
     let kind = serde_json::to_string(&kind).map_err(|_| ConnectionError::Changed)?;
     tx.execute(
         "UPDATE accounts SET snapshot=json_set(snapshot,'$.' || ?3,json('true'))
-            WHERE id=?1 AND slot=?2 AND snapshot IS NOT NULL",
+            WHERE id=?1 AND slot=?2 AND json_valid(snapshot)",
         params![
             id.to_string(),
             version.0.to_string(),

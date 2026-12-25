@@ -634,13 +634,17 @@ impl AccountRegistry {
                 .ok_or(ConnectionError::Changed)?;
             let provider = provider.parse()?;
             let (kind, candidate) = identity.parts(provider)?;
+            let snapshot = match snapshot {
+                Some((at, payload)) => Some((at, with_known_resets(tx, id, payload)?)),
+                None => None,
+            };
             if converts_statusline(provider, &old_kind, kind) {
                 convert_statusline(tx, id, expected, slot, known.as_deref(), candidate)?;
                 if let Some((email, source)) = email {
                     apply_candidate_email(tx, id, provider, email, source)?;
                 }
-                if let Some((at, payload)) = snapshot {
-                    write_snapshot(tx, id, CredentialVersion(slot), at, payload)?;
+                if let Some((at, payload)) = &snapshot {
+                    write_snapshot(tx, id, CredentialVersion(slot), *at, payload)?;
                 }
                 return Ok(());
             }
@@ -659,8 +663,8 @@ impl AccountRegistry {
                 apply_candidate_email(tx, id, provider, email, source)?;
             }
             replace_slot(tx, id, expected, slot)?;
-            if let Some((at, payload)) = snapshot {
-                write_snapshot(tx, id, CredentialVersion(slot), at, payload)?;
+            if let Some((at, payload)) = &snapshot {
+                write_snapshot(tx, id, CredentialVersion(slot), *at, payload)?;
             }
             Ok(())
         })
@@ -1130,6 +1134,23 @@ fn with_observed_resets(
     if let Some((provider, fetched_at, snapshot)) = stored {
         let snapshot: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
         observed::carry(provider.parse()?, fetched_at, &snapshot, at, &mut payload);
+    }
+    Ok(payload)
+}
+
+fn with_known_resets(db: &Connection, id: Uuid, payload: &Value) -> Result<Value, ConnectionError> {
+    let stored: Option<String> = db
+        .query_row(
+            "SELECT snapshot FROM accounts WHERE id=?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let mut payload = payload.clone();
+    if let Some(stored) = stored {
+        let stored: Value = serde_json::from_str(&stored).unwrap_or(Value::Null);
+        observed::keep_provider_resets(&stored, &mut payload);
     }
     Ok(payload)
 }

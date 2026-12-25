@@ -140,19 +140,18 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
                 } else {
                     time.end()
                 };
+                let deadline = ExpectedDeadline {
+                    hint: evaluation.id.clone(),
+                    kind: evaluation.hint.kind,
+                    time,
+                    at,
+                };
+                project(account, &deadline, evaluation.hint.created_at, now);
                 if expected.as_ref().is_none_or(|other| at < other.at) {
-                    expected = Some(ExpectedDeadline {
-                        hint: evaluation.id.clone(),
-                        kind: evaluation.hint.kind,
-                        time,
-                        at,
-                    });
+                    expected = Some(deadline);
                 }
             }
-            if let Some(expected) = expected {
-                project(account, &expected, now);
-                account.expected = Some(expected);
-            }
+            account.expected = expected;
         }
     }
     view.expected_resets = evaluations
@@ -245,7 +244,12 @@ fn exhausted(meter: &Meter) -> bool {
     meter.fraction().get() >= 1.0 - EPSILON
 }
 
-fn project(account: &mut AccountQuota, expected: &ExpectedDeadline, now: Timestamp) {
+fn project(
+    account: &mut AccountQuota,
+    expected: &ExpectedDeadline,
+    created_at: Timestamp,
+    now: Timestamp,
+) {
     let capped = account.meters().chain(&account.hidden_meters).any(|meter| {
         meter.role == Role::Overall
             && meter.window_secs.is_some()
@@ -257,13 +261,22 @@ fn project(account: &mut AccountQuota, expected: &ExpectedDeadline, now: Timesta
     if capped {
         return;
     }
+    let resets = &account.provider_resets;
     let meters = account
         .meter_trees
         .iter_mut()
         .flat_map(|tree| std::iter::once(&mut tree.root).chain(tree.children.iter_mut()))
         .chain(account.hidden_meters.iter_mut());
     for meter in meters {
-        if covers(meter, expected.at) && !exhausted(meter) {
+        let sooner = meter
+            .expected
+            .as_ref()
+            .is_none_or(|other| expected.at < other.at);
+        if sooner
+            && covers(meter, expected.at)
+            && !exhausted(meter)
+            && !was_reset(resets, meter, created_at)
+        {
             meter.expected = Some(expected.clone());
         }
     }
@@ -282,8 +295,23 @@ fn targeted(
             .any(|id| hint.accounts.contains(id))
 }
 
+fn was_reset(resets: &BTreeMap<String, Timestamp>, meter: &Meter, created_at: Timestamp) -> bool {
+    resets.get(&meter.key).is_some_and(|at| *at > created_at)
+}
+
 fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
-    account.provider_reset_at.is_some_and(|at| at > created_at)
+    let long = |meter: &&Meter| is_long_window(meter);
+    let mut windows: Vec<&Meter> = account.meters().filter(long).collect();
+    if windows.is_empty() {
+        windows = account.hidden_meters.iter().filter(long).collect();
+    }
+    if windows.iter().any(|meter| meter.role == Role::Overall) {
+        windows.retain(|meter| meter.role == Role::Overall);
+    }
+    !windows.is_empty()
+        && windows
+            .into_iter()
+            .all(|meter| was_reset(&account.provider_resets, meter, created_at))
 }
 
 pub(super) fn when_text(time: HintTime, now: Timestamp, utc_offset_secs: i32) -> String {

@@ -126,7 +126,7 @@ pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
         observed: Vec::new(),
-        provider_reset_at: None,
+        provider_resets: std::collections::BTreeMap::new(),
         meter_trees,
         hidden_meters: Vec::new(),
         notes,

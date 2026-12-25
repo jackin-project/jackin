@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
+
 use jackin_core::{HintId, HintKind, HintTime, Timestamp};
 use uuid::Uuid;
 
@@ -74,7 +76,7 @@ pub struct AccountQuota {
     pub matched_profiles: Vec<MatchedLocalProfile>,
     pub expected: Option<ExpectedDeadline>,
     pub observed: Vec<ObservedReset>,
-    pub provider_reset_at: Option<Timestamp>,
+    pub provider_resets: BTreeMap<String, Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

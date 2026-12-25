@@ -11,6 +11,7 @@ use jackin_core::{
 use jackin_usage::accounts::{AccountRegistry, SnapshotBundle, UsageProvider};
 use jackin_usage::catalog::providers;
 use jackin_usage::export::ExpectedResetExport;
+use jackin_usage::view::text::account_identity_spans;
 use jackin_usage::view::{
     ExpectedReset, HintStatus, UsageView, ViewFilter, build_from_bundle, expected_summary,
     hint_provider_name, recorded_hints,
@@ -187,6 +188,16 @@ async fn add(app: &mut App, args: HintAddArgs) -> Result<(), CommandError> {
     let bundle = bundle(app)?.unwrap_or_default();
     let current = view(app, &bundle, &Hints::default());
     let accounts = targets(&bundle, &current, usage_provider, &args.accounts)?;
+    let without_plan: Vec<String> = current
+        .accounts()
+        .filter(|(_, account)| accounts.contains(&account.id) && account.plan.is_none())
+        .map(|(group, account)| {
+            account_identity_spans(group, account)
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect()
+        })
+        .collect();
     let id = new_id()?;
     let hint = Hint {
         provider,
@@ -220,7 +231,14 @@ async fn add(app: &mut App, args: HintAddArgs) -> Result<(), CommandError> {
         return app.io.json(&ExpectedResetExport::from(shown));
     }
     app.io.line(&format!("Recorded hint {id}"))?;
-    describe(app, &shown, now)
+    describe(app, &shown, now)?;
+    if !without_plan.is_empty() {
+        app.io.line(&format!(
+            "  No plan is known for {}: without it a later reading cannot confirm the reset, and you remove the hint yourself",
+            without_plan.join(", ")
+        ))?;
+    }
+    Ok(())
 }
 
 fn describe(app: &mut App, reset: &ExpectedReset, now: Timestamp) -> Result<(), CommandError> {
