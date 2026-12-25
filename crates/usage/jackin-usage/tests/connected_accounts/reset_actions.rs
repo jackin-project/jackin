@@ -791,6 +791,34 @@ async fn a_reset_claimed_here_is_no_gift_while_the_provider_still_lists_it() -> 
         &bytes,
         (now.0 - 600, &before),
     )?;
+    let store = rusqlite::Connection::open(login.database())?;
+    let mut mirrors = Vec::new();
+    for (provider, email, cause) in [
+        (UsageProvider::ChatGpt, "ONE@example.com", "unknown"),
+        (UsageProvider::ChatGpt, "two@example.com", "provider"),
+        (UsageProvider::Claude, "one@example.com", "provider"),
+    ] {
+        let mirror = db.add_with_snapshot(
+            &jackin_core::CriticalWrite::begin(),
+            provider,
+            None,
+            email,
+            &CandidateIdentity::OAuth(Some(email.to_owned())),
+            &bytes,
+            (now.0 - 600, &before),
+        )?;
+        mirrors.push((mirror, email, cause));
+    }
+    for (account, email) in mirrors
+        .iter()
+        .map(|(account, email, _)| (*account, *email))
+        .chain([(id, "one@example.com")])
+    {
+        store.execute(
+            "UPDATE accounts SET email=?1 WHERE id=?2",
+            [email.to_owned(), account.to_string()],
+        )?;
+    }
     let selection = ResetSelection::from_snapshot(id, UsageProvider::ChatGpt, &before, 0, now)?;
     let p = Provider::Codex;
     let list = "/backend-api/wham/rate-limit-reset-credits";
@@ -831,9 +859,28 @@ async fn a_reset_claimed_here_is_no_gift_while_the_provider_still_lists_it() -> 
             .await?,
         ClaimOutcome::Spent
     );
-    let (account, fetched_at, snapshot) = db.snapshots()?.pop().ok_or("no account")?;
-    let exported =
-        jackin_usage::export::snapshot_account(&account, fetched_at, snapshot.as_ref(), now.0 + 60);
-    assert_eq!(exported["observed_resets"][0]["cause"], "unknown");
+    let mut after = before.clone();
+    after["resources"]["weekly"]["used"] = json!(0.0);
+    after["confirmed"] = json!({"plan": true, "saved_resets": true});
+    for (mirror, _, _) in &mirrors {
+        db.put_snapshot(*mirror, db.version(*mirror)?, now.0 + 60, &after)?;
+    }
+    for (account, fetched_at, snapshot) in db.snapshots()? {
+        let expected = mirrors
+            .iter()
+            .find(|(mirror, _, _)| *mirror == account.id)
+            .map_or("unknown", |(_, _, cause)| *cause);
+        let exported = jackin_usage::export::snapshot_account(
+            &account,
+            fetched_at,
+            snapshot.as_ref(),
+            now.0 + 120,
+        );
+        assert_eq!(
+            exported["observed_resets"][0]["cause"], expected,
+            "{}",
+            account.label
+        );
+    }
     Ok(())
 }

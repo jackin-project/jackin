@@ -10,7 +10,7 @@ use jackin_core::{
 use jackin_usage::accounts::{AccountPreferences, CandidateIdentity, FailureKind, UsageProvider};
 use jackin_usage::view::{
     HintStatus, UsageView, ViewFilter, build_from_bundle, expected_lines, observed_lines, render,
-    spend_priority_rows,
+    spend_priority_rows, takes_hints,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -796,5 +796,49 @@ fn a_target_that_shows_only_a_balance_keeps_the_hint_past_its_old_week() -> Resu
         status(&story, &filter, soon + HOUR + 60)?,
         HintStatus::Active
     );
+    Ok(())
+}
+
+#[test]
+fn a_landed_hint_stays_landed_when_only_a_balance_is_left() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    let filter = hinted(&[story.id], RECORDED)?;
+    story.then(EMPTY, &used(0.0))?;
+    let balance = json!({"plan": "Pro", "resources": {"credits":
+        {"kind": "balance", "currency": "USD", "available": 5.0}}});
+    for at in [EMPTY + HOUR, END + HOUR] {
+        story.then(at, &Reading(balance.clone()))?;
+        assert_eq!(status(&story, &filter, at + 60)?, HintStatus::Landed);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_account_whose_week_is_missing_from_one_reading_still_takes_hints() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    let balance = json!({"plan": "Pro", "resources": {"credits":
+        {"kind": "balance", "currency": "USD", "available": 5.0}}});
+    story.then(EMPTY, &Reading(balance))?;
+    for (now, expected) in [(EMPTY + 60, true), (END + HOUR, false)] {
+        let view = story.view(&ViewFilter::default(), now)?;
+        let account = &view.groups[0].accounts[0];
+        assert_eq!(takes_hints(account, UsageProvider::ChatGpt), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plan_confirmed_after_the_fall_is_used_when_the_level_returns() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    let filter = hinted(&[story.id], RECORDED)?;
+    let unread = Reading::weekly(0.0, END)
+        .saved(&[EXPIRES])
+        .saved_read()
+        .plan(Value::Null);
+    story.then(EMPTY, &unread)?;
+    story.then(EMPTY + 600, &used(1.0))?;
+    assert_eq!(status(&story, &filter, EMPTY + 660)?, HintStatus::Landed);
+    story.then(EMPTY + 1_200, &used(85.0).plan(json!("Plus")))?;
+    assert_eq!(status(&story, &filter, EMPTY + 1_260)?, HintStatus::Landed);
     Ok(())
 }

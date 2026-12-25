@@ -1136,21 +1136,18 @@ fn lock_file(path: &Path, wait: Option<Duration>) -> Result<File, ConnectionErro
     }
 }
 
-fn with_observed_resets(
-    db: &Connection,
-    id: Uuid,
-    at: i64,
-    payload: &Value,
-) -> Result<Value, ConnectionError> {
-    let mut payload = payload.clone();
+struct StoredReading {
+    provider: UsageProvider,
+    fetched_at: i64,
+    snapshot: Value,
+    is_tracked: bool,
+}
+
+fn stored_reading(db: &Connection, id: Uuid) -> Result<Option<StoredReading>, ConnectionError> {
     let stored = db
         .query_row(
-            "SELECT provider,fetched_at,snapshot,
-                EXISTS(SELECT 1 FROM reset_facts WHERE account=own.id AND tracked_at=own.fetched_at),
-                (SELECT MAX(claimed_at) FROM reset_facts JOIN accounts AS login ON login.id=account
-                 WHERE login.id=own.id
-                    OR (login.provider=own.provider AND lower(login.email)=lower(own.email)))
-             FROM accounts AS own
+            "SELECT provider,fetched_at,snapshot,tracked_at IS fetched_at,claimed_at
+             FROM accounts LEFT JOIN reset_facts ON account=id
              WHERE id=?1 AND fetched_at IS NOT NULL AND snapshot IS NOT NULL",
             [id.to_string()],
             |row| {
@@ -1164,17 +1161,46 @@ fn with_observed_resets(
             },
         )
         .optional()?;
-    if let Some((provider, fetched_at, snapshot, is_tracked, claimed_at)) = stored {
-        let mut snapshot: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
-        if let Some(claimed_at) = claimed_at {
-            observed::note_claim(&mut snapshot, claimed_at);
-        }
-        if !is_tracked {
-            observed::doubt(&mut snapshot);
-        }
-        observed::carry(provider.parse()?, fetched_at, &snapshot, at, &mut payload);
+    let Some((provider, fetched_at, snapshot, is_tracked, claimed_at)) = stored else {
+        return Ok(None);
+    };
+    let mut snapshot: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
+    if let Some(claimed_at) = claimed_at {
+        observed::note_claim(&mut snapshot, claimed_at);
     }
-    track_reading(db, id, at)?;
+    if !is_tracked {
+        observed::doubt(&mut snapshot);
+    }
+    Ok(Some(StoredReading {
+        provider: provider.parse()?,
+        fetched_at,
+        snapshot,
+        is_tracked,
+    }))
+}
+
+fn with_observed_resets(
+    db: &Connection,
+    id: Uuid,
+    at: i64,
+    payload: &Value,
+) -> Result<Value, ConnectionError> {
+    let mut payload = payload.clone();
+    let stored = stored_reading(db, id)?;
+    if let Some(prior) = &stored {
+        observed::carry(
+            prior.provider,
+            prior.fetched_at,
+            &prior.snapshot,
+            at,
+            &mut payload,
+        );
+    }
+    let is_same_old_reading =
+        stored.is_some_and(|prior| !prior.is_tracked && prior.fetched_at == at);
+    if !is_same_old_reading {
+        track_reading(db, id, at)?;
+    }
     Ok(payload)
 }
 
@@ -1185,18 +1211,9 @@ fn with_history(
     at: i64,
     payload: &Value,
 ) -> Result<Value, ConnectionError> {
-    let stored: Option<String> = db
-        .query_row(
-            "SELECT snapshot FROM accounts WHERE id=?1",
-            [id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten();
     let mut payload = payload.clone();
-    if let Some(stored) = stored {
-        let stored: Value = serde_json::from_str(&stored).unwrap_or(Value::Null);
-        observed::keep_history(provider, &stored, at, &mut payload);
+    if let Some(prior) = stored_reading(db, id)? {
+        observed::keep_history(provider, &prior.snapshot, at, &mut payload);
     }
     track_reading(db, id, at)?;
     Ok(payload)

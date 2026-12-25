@@ -44,7 +44,11 @@ impl AccountRegistry {
 
     pub(crate) fn note_claim_time(&self, id: Uuid, at: i64) -> Result<(), ConnectionError> {
         self.db.execute(
-            "INSERT INTO reset_facts(account,claimed_at) VALUES (?1,?2)
+            "INSERT INTO reset_facts(account,claimed_at)
+             SELECT login.id,?2 FROM accounts AS own JOIN accounts AS login
+                ON login.id=own.id
+                   OR (login.provider=own.provider AND lower(login.email)=lower(own.email))
+             WHERE own.id=?1
              ON CONFLICT(account) DO UPDATE SET claimed_at=excluded.claimed_at",
             params![id.to_string(), at],
         )?;

@@ -97,6 +97,11 @@ impl SavedResets {
             .fold(0, u64::saturating_add);
         self.total == Some(listed)
     }
+
+    fn names_all(&self) -> bool {
+        let named = self.by_id.values().copied().fold(0, u64::saturating_add);
+        self.total == Some(named)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,7 +567,11 @@ impl Entitlement {
                 .as_ref()
                 .zip(now.saved.as_ref())
                 .is_some_and(|(before, now)| {
-                    !matches!(compare_saved(before, now, at), Finding::Kept)
+                    let mut before = before.clone();
+                    if !now.names_all() {
+                        before.by_id.clear();
+                    }
+                    !matches!(compare_saved(&before, now, at), Finding::Kept)
                 })
     }
 }
@@ -570,7 +579,7 @@ impl Entitlement {
 fn track_entitlement(provider: UsageProvider, prior: &Value, at: i64, snapshot: &mut Value) {
     let before = Entitlement::last_known(provider, prior);
     let now = Entitlement::read(provider, snapshot);
-    if prior[DOUBT] == true || snapshot[DOUBT] == true || before.differs(&now, at) {
+    if prior[DOUBT] == true || before.differs(&now, at) {
         snapshot[CHANGED] = json!(at);
     } else if let Some(changed_at) = prior[CHANGED].as_i64() {
         snapshot[CHANGED] = json!(changed_at);
@@ -621,9 +630,11 @@ fn settle(record: Record, at: i64, snapshot: &Value) -> Option<Record> {
     else {
         return Some(record);
     };
+    let mut measured = record.plan.clone();
     if let Some(before) = &plan
         && is_confirmed(snapshot, Fact::Plan)
     {
+        measured = measured.or_else(|| snapshot["plan"].as_str().map(str::to_owned));
         match snapshot["plan"].as_str() {
             Some(now) if now == before => {}
             Some(_) => return None,
@@ -650,7 +661,11 @@ fn settle(record: Record, at: i64, snapshot: &Value) -> Option<Record> {
             saved,
         },
     };
-    Some(Record { verdict, ..record })
+    Some(Record {
+        verdict,
+        plan: measured,
+        ..record
+    })
 }
 
 pub(crate) fn observed_resets(

@@ -285,7 +285,9 @@ fn project(
 }
 
 pub fn takes_hints(account: &AccountQuota, provider: UsageProvider) -> bool {
-    account.is_subscription_account(provider) || account.hidden_meters.iter().any(is_long_window)
+    account.is_subscription_account(provider)
+        || account.hidden_meters.iter().any(is_long_window)
+        || !account.absent_windows.is_empty()
 }
 
 fn landing_starts(hint: &Hint) -> Timestamp {
@@ -327,12 +329,18 @@ fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
     if let Some(window) = decisive {
         return was_reset(&account.provider_resets, window, created_at);
     }
-    !windows.is_empty()
-        && windows
-            .into_iter()
-            .map(|meter| &meter.key)
-            .chain(account.absent_windows.keys())
-            .all(|window| was_reset(&account.provider_resets, window, created_at))
+    let mut watched = windows
+        .into_iter()
+        .map(|meter| &meter.key)
+        .chain(account.absent_windows.keys())
+        .peekable();
+    if watched.peek().is_none() {
+        return account
+            .provider_resets
+            .values()
+            .any(|reset_at| *reset_at > created_at);
+    }
+    watched.all(|window| was_reset(&account.provider_resets, window, created_at))
 }
 
 pub(super) fn when_text(time: HintTime, now: Timestamp, utc_offset_secs: i32) -> String {

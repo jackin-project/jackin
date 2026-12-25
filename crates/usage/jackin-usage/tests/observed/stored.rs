@@ -597,7 +597,17 @@ fn a_claim_or_a_plan_change_seen_across_a_gap_is_never_a_gift() -> Result<()> {
             [named("a"), named("a"), named("b")],
             UNKNOWN,
         ),
+        (
+            "the same one without its name",
+            [named("a"), named("a"), full()],
+            PROVIDER,
+        ),
         ("doubt just ended", [full(), doubted, full()], UNKNOWN),
+        (
+            "one of two unlisted for a while",
+            [both.clone(), granted.clone(), both.clone()],
+            PROVIDER,
+        ),
         ("granted, listed later", [full(), granted, both], PROVIDER),
         ("nothing changed", [full(), full(), full()], PROVIDER),
     ] {
@@ -609,36 +619,6 @@ fn a_claim_or_a_plan_change_seen_across_a_gap_is_never_a_gift() -> Result<()> {
         fallen.0["resources"]["weekly"] = window(0.0, END);
         story.then(EMPTY, &fallen)?;
         assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{name}");
-    }
-    Ok(())
-}
-
-#[test]
-fn a_claim_on_one_connection_counts_for_the_other_one_of_the_same_login() -> Result<()> {
-    for (email, expected) in [("ONE@example.com", UNKNOWN), ("two@example.com", PROVIDER)] {
-        let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
-        let other = story.db.add_with_snapshot(
-            &CriticalWrite::begin(),
-            UsageProvider::ChatGpt,
-            None,
-            "other",
-            &CandidateIdentity::OAuth(Some("subject-two".into())),
-            &secret(),
-            (FULL, &used(90.0).0),
-        )?;
-        let store = rusqlite::Connection::open(story.path())?;
-        for (id, email) in [(story.id, "one@example.com"), (other, email)] {
-            store.execute(
-                "UPDATE accounts SET email=?1 WHERE id=?2",
-                [email.to_owned(), id.to_string()],
-            )?;
-        }
-        store.execute(
-            "UPDATE reset_facts SET claimed_at=?1 WHERE account=?2",
-            rusqlite::params![FULL + 60, other.to_string()],
-        )?;
-        story.then(EMPTY, &used(0.0))?;
-        assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{email}");
     }
     Ok(())
 }
@@ -661,6 +641,42 @@ fn a_change_is_remembered_until_an_hour_of_readings_has_passed() -> Result<()> {
             story.cause(EMPTY + fell_at + 60)?.as_deref(),
             expected,
             "read again after {readings:?} s, fell after {fell_at} s"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_old_reading_stays_doubtful_through_a_login_and_a_rewrite() -> Result<()> {
+    for logs_in in [true, false] {
+        let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+        let old_at = FULL + 60;
+        let claimed = used(90.0).saved(&[]);
+        rusqlite::Connection::open(story.path())?.execute(
+            "UPDATE accounts SET snapshot=?1,fetched_at=?2",
+            rusqlite::params![claimed.0.to_string(), old_at],
+        )?;
+        let read_at = old_at + 2 * HOUR;
+        if logs_in {
+            let version = story.version()?;
+            story.db.replace_with_snapshot(
+                &CriticalWrite::begin(),
+                story.id,
+                version,
+                &CandidateIdentity::OAuth(Some("subject-one".into())),
+                None,
+                &secret(),
+                (read_at, &claimed.0),
+            )?;
+        } else {
+            story.then(old_at, &claimed)?;
+            story.then(read_at, &claimed)?;
+        }
+        story.then(read_at + 600, &used(0.0).saved(&[]))?;
+        assert_eq!(
+            story.cause(read_at + 660)?.as_deref(),
+            UNKNOWN,
+            "new login: {logs_in}"
         );
     }
     Ok(())

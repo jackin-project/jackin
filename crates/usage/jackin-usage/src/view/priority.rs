@@ -1563,19 +1563,31 @@ fn may_land_now(view: &UsageView, scope: &[&Meter]) -> bool {
     })
 }
 
-fn held_mark(account: &AccountQuota, reset: &ReadyReset<'_>) -> Option<ExpectedMark> {
+fn held_mark(
+    view: &UsageView,
+    account: &AccountQuota,
+    reset: &ReadyReset<'_>,
+) -> Option<ExpectedMark> {
     let expected = account.expected.as_ref()?;
+    let ready = ready_resets(account, view.now);
     account
         .meters()
         .chain(&account.hidden_meters)
         .find(|meter| {
+            let burn = timing::full_burn_secs(meter.window_secs);
+            let first = expected.time.end().0.saturating_add(burn);
+            let waiting: u128 = ready
+                .iter()
+                .filter(|other| {
+                    reset_matches_meter(other.kind, meter)
+                        && (first..=reset.expires_at.0).contains(&other.expires_at.0)
+                })
+                .map(ReadyReset::count)
+                .sum();
+            let work = burn.saturating_mul(i64::try_from(waiting).unwrap_or(i64::MAX));
             expected::covers(meter, expected.at)
                 && reset_matches_meter(reset.kind, meter)
-                && reset.expires_at.0
-                    >= expected.time.end().0.saturating_add(
-                        timing::full_burn_secs(meter.window_secs)
-                            .saturating_mul(i64::try_from(reset.count()).unwrap_or(i64::MAX)),
-                    )
+                && reset.expires_at.0 >= first.max(expected.time.end().0.saturating_add(work))
         })
         .map(|meter| ExpectedMark {
             hint: expected.hint.clone(),
@@ -1598,7 +1610,7 @@ fn held_reset_step(view: &UsageView, reset: &ReadyReset<'_>, mark: ExpectedMark)
 }
 
 fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyReset<'_>) -> Step {
-    if let Some(mark) = held_mark(account, reset) {
+    if let Some(mark) = held_mark(view, account, reset) {
         return held_reset_step(view, reset, mark);
     }
     match reset_use(account, reset, view.now) {
@@ -2149,7 +2161,7 @@ fn pool_steps(
     let mut held = Vec::new();
     let mut usable = Vec::new();
     for reset in pool_resets {
-        match held_mark(account, &reset) {
+        match held_mark(view, account, &reset) {
             Some(mark) => held.push((reset, mark)),
             None => usable.push(reset),
         }
