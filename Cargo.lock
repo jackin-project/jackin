@@ -2965,6 +2965,7 @@ dependencies = [
 name = "jackin-usage-client"
 version = "0.1.0"
 dependencies = [
+ "jackin-core",
  "jackin-darwin-acl",
  "jackin-usage",
  "rustix",

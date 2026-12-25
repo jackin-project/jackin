@@ -23,6 +23,8 @@ pub(crate) struct Document {
     #[serde(default)]
     pub(crate) spend_priority: Vec<Spend>,
     #[serde(default)]
+    pub(crate) expected_resets: Vec<ExpectedReset>,
+    #[serde(default)]
     pub(crate) providers: Vec<Catalog>,
     pub(crate) summary: Option<Summary>,
 }
@@ -40,7 +42,58 @@ pub(crate) struct Account {
     pub(crate) expires_at: Option<i64>,
     pub(crate) outcome: Outcome,
     pub(crate) usage: Option<Usage>,
+    #[serde(default)]
+    pub(crate) observed_resets: Vec<ObservedReset>,
     pub(crate) details: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct ObservedReset {
+    pub(crate) window: String,
+    pub(crate) name: String,
+    #[cfg_attr(test, schemars(with = "crate::model::ResetCause"))]
+    pub(crate) cause: String,
+    pub(crate) from: i64,
+    pub(crate) until: i64,
+    pub(crate) used_percent_before: u16,
+    pub(crate) used_percent_after: u16,
+    pub(crate) returned_percent: u16,
+    pub(crate) resets_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct ExpectedReset {
+    pub(crate) id: String,
+    pub(crate) provider: String,
+    #[serde(default)]
+    pub(crate) accounts: Vec<String>,
+    #[cfg_attr(test, schemars(with = "crate::model::HintKind"))]
+    pub(crate) kind: String,
+    #[cfg_attr(test, schemars(with = "crate::model::HintForm"))]
+    pub(crate) form: String,
+    pub(crate) at: i64,
+    pub(crate) until: Option<i64>,
+    #[cfg_attr(test, schemars(with = "crate::model::HintStatus"))]
+    pub(crate) status: String,
+    pub(crate) note: Option<String>,
+    pub(crate) url: Option<String>,
+    pub(crate) created_at: i64,
+    pub(crate) zone: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct ExpectedMark {
+    pub(crate) id: String,
+    #[cfg_attr(test, schemars(with = "crate::model::HintKind"))]
+    pub(crate) kind: String,
+    #[cfg_attr(test, schemars(with = "crate::model::HintForm"))]
+    pub(crate) form: String,
+    pub(crate) at: i64,
+    pub(crate) until: Option<i64>,
+    pub(crate) provider_resets_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,6 +346,7 @@ pub(crate) struct Spend {
     pub(crate) spare: bool,
     #[serde(default)]
     pub(crate) steps: Vec<Step>,
+    pub(crate) expected_reset: Option<ExpectedMark>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -40,6 +40,9 @@ struct SpendFirstRow: Identifiable, Equatable, Sendable {
     var steps: [Step] = []
     var start: SpendStart = .now
     var spare = false
+    var isExpected = false
+
+    var deadlineText: String { isExpected ? "expected \(deadline)" : deadline }
 
     var window: SpendWindow { SpendWindow(account: account, deadlineAt: deadlineAt) }
     var id: String { "\(account.uuidString)#\(Int(deadlineAt.timeIntervalSince1970))#\(stablePoolKey)" }
@@ -120,7 +123,7 @@ extension SpendFirstRow {
                     recommendation: scrubber.scrub($0.recommendation)
                 )
             },
-            start: start, spare: spare
+            start: start, spare: spare, isExpected: isExpected
         )
     }
 }

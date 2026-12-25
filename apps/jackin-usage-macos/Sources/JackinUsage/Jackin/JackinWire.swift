@@ -436,6 +436,15 @@ struct WireSpendPriority: Decodable, Sendable {
         }
     }
 
+    struct ExpectedReset: Decodable, Sendable {
+        let at: Double
+        let until: Double?
+
+        func sets(deadlineAt: Double) -> Bool {
+            deadlineAt == at || deadlineAt == until
+        }
+    }
+
     let rank: Int
     let parallelCount: Int
     let accountId: String
@@ -452,6 +461,7 @@ struct WireSpendPriority: Decodable, Sendable {
     let recommendation: String
     let spare: Bool?
     let steps: [Step]?
+    let expectedReset: ExpectedReset?
 
     enum CodingKeys: String, CodingKey {
         case rank
@@ -470,5 +480,6 @@ struct WireSpendPriority: Decodable, Sendable {
         case recommendation
         case spare
         case steps
+        case expectedReset = "expected_reset"
     }
 }

@@ -8,10 +8,11 @@ use serde::de::DeserializeOwned;
 use crate::label::{display_label, shown};
 use crate::model::{
     Account, AccountDetails, AccountId, AccountUsage, Acquisition, Activity, Amount, Balance,
-    CatalogEntry, CatalogStatus, Consumption, EmailSource, ExtraUsageCap, FailureKind, Freshness,
-    History, KeyType, Number, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading, Recovery,
-    RefreshSummary, ResetGrant, Resource, SkipReason, Snapshot, SpendKind, SpendPriority,
-    SpendRoute, SpendStep, StartState, Status, Totals, UnixSeconds, UsageRange,
+    CatalogEntry, CatalogStatus, Consumption, EmailSource, ExpectedMark, ExpectedReset,
+    ExtraUsageCap, FailureKind, Freshness, HintForm, HintKind, HintStatus, HintTime, History,
+    KeyType, Number, ObservedReset, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading,
+    Recovery, RefreshSummary, ResetCause, ResetGrant, Resource, SkipReason, Snapshot, SpendKind,
+    SpendPriority, SpendRoute, SpendStep, StartState, Status, Totals, UnixSeconds, UsageRange,
 };
 use crate::{ClientError, SUPPORTED_SCHEMA, wire};
 
@@ -53,6 +54,11 @@ pub fn decode_snapshot(stdout: &[u8]) -> Result<Snapshot, ClientError> {
             .spend_priority
             .into_iter()
             .map(spend)
+            .collect::<Decoded<_>>()?,
+        expected_resets: document
+            .expected_resets
+            .into_iter()
+            .map(expected_reset)
             .collect::<Decoded<_>>()?,
         providers: document
             .providers
@@ -135,7 +141,62 @@ fn account(wire: wire::Account) -> Decoded<Account> {
         expires_at: wire.expires_at.map(seconds),
         outcome: outcome(wire.outcome),
         usage: usage.transpose()?,
+        observed_resets: wire
+            .observed_resets
+            .into_iter()
+            .map(observed_reset)
+            .collect(),
     })
+}
+
+fn observed_reset(wire: wire::ObservedReset) -> ObservedReset {
+    ObservedReset {
+        window: wire.window,
+        name: wire.name,
+        cause: ResetCause::from_wire(&wire.cause),
+        from: seconds(wire.from),
+        until: seconds(wire.until),
+        used_percent_before: wire.used_percent_before,
+        used_percent_after: wire.used_percent_after,
+        returned_percent: wire.returned_percent,
+        resets_at: wire.resets_at.map(seconds),
+    }
+}
+
+fn hint_time(form: &str, at: i64, until: Option<i64>) -> HintTime {
+    HintTime {
+        form: HintForm::from_wire(form),
+        at: seconds(at),
+        until: until.map(seconds),
+    }
+}
+
+fn expected_reset(wire: wire::ExpectedReset) -> Decoded<ExpectedReset> {
+    Ok(ExpectedReset {
+        provider: ProviderId::parse(&wire.provider)?,
+        accounts: wire
+            .accounts
+            .iter()
+            .map(|account| display_label(account))
+            .collect(),
+        kind: HintKind::from_wire(&wire.kind),
+        time: hint_time(&wire.form, wire.at, wire.until),
+        status: HintStatus::from_wire(&wire.status),
+        note: wire.note.as_deref().and_then(shown),
+        url: wire.url.as_deref().and_then(shown),
+        created_at: seconds(wire.created_at),
+        zone: wire.zone,
+        id: wire.id,
+    })
+}
+
+fn expected_mark(wire: wire::ExpectedMark) -> ExpectedMark {
+    ExpectedMark {
+        kind: HintKind::from_wire(&wire.kind),
+        time: hint_time(&wire.form, wire.at, wire.until),
+        provider_resets_at: wire.provider_resets_at.map(seconds),
+        hint: wire.id,
+    }
 }
 
 fn outcome(wire: wire::Outcome) -> Outcome {
@@ -291,6 +352,7 @@ fn spend(wire: wire::Spend) -> Decoded<SpendPriority> {
         recommendation: wire.recommendation,
         required_pct_per_hour: wire.required_pct_per_hour,
         spare: wire.spare,
+        expected_reset: wire.expected_reset.map(expected_mark),
         steps: wire
             .steps
             .into_iter()

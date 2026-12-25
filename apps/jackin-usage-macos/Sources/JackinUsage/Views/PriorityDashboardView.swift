@@ -135,7 +135,7 @@ struct PriorityBoardList: View {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(row.run)
                             .font(.system(size: 13, weight: .medium))
-                        Text(row.deadline)
+                        Text(row.deadlineText)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()

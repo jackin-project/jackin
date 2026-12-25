@@ -10,13 +10,14 @@ use schemars::schema::{InstanceType, Schema, SchemaObject, SubschemaValidation};
 use serde_json::{Value, json};
 
 use super::{
-    Account, AccountRef, Activity, Catalog, Days, Document, ExtraUsageCap, Fields, History, Kind,
-    Num, OneOrMany, Outcome, PeriodSpend, Range, Reading, Reset, SchemaProbe, Spend, Step, Summary,
-    Usage,
+    Account, AccountRef, Activity, Catalog, Days, Document, ExpectedMark, ExpectedReset,
+    ExtraUsageCap, Fields, History, Kind, Num, ObservedReset, OneOrMany, Outcome, PeriodSpend,
+    Range, Reading, Reset, SchemaProbe, Spend, Step, Summary, Usage,
 };
 use crate::model::{
-    Acquisition, CatalogStatus, EmailSource, FailureKind, Freshness, KeyType, Recovery, SkipReason,
-    SpendKind, SpendRoute, StartState, Status,
+    Acquisition, CatalogStatus, EmailSource, FailureKind, Freshness, HintForm, HintKind,
+    HintStatus, KeyType, Recovery, ResetCause, SkipReason, SpendKind, SpendRoute, StartState,
+    Status,
 };
 
 fn any_of(alternatives: Vec<Schema>) -> Schema {
@@ -337,17 +338,24 @@ fn schema_names_are_unique_and_cover_every_definition() {
         SpendRoute::schema_name(),
         Status::schema_name(),
         StartState::schema_name(),
+        HintForm::schema_name(),
+        HintKind::schema_name(),
+        HintStatus::schema_name(),
+        ResetCause::schema_name(),
         Account::schema_name(),
         AccountRef::schema_name(),
         Activity::schema_name(),
         Catalog::schema_name(),
         Days::schema_name(),
         Document::schema_name(),
+        ExpectedMark::schema_name(),
+        ExpectedReset::schema_name(),
         ExtraUsageCap::schema_name(),
         Fields::schema_name(),
         History::schema_name(),
         KeyType::schema_name(),
         Kind::schema_name(),
+        ObservedReset::schema_name(),
         Outcome::schema_name(),
         PeriodSpend::schema_name(),
         Range::schema_name(),

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use jackin_core::{HintId, HintKind, HintRange, HintTime, Provider};
 use jackin_usage::accounts::{AccountPreferences, FailureKind as ExportFailureKind, UsageProvider};
 use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::export::{
@@ -13,13 +14,18 @@ use jackin_usage::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason,
 };
 use jackin_usage::view::{
-    SpendKind as ExportSpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState, Tone,
+    ExpectedMark, ExpectedReset, HintStatus, ObservedReset, ResetCause,
+    SpendKind as ExportSpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState,
+    Tone, WindowPoint,
 };
 use jackin_usage_client::{
-    AccountDetails, Acquisition, ClientError, FailureKind, Freshness, KeyType, Outcome, ProviderId,
-    Recovery, SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot, SpendKind,
-    SpendRoute as ClientSpendRoute, StartState as ClientStartState, decode_details,
-    decode_snapshot,
+    AccountDetails, Acquisition, ClientError, ExpectedMark as ClientExpectedMark,
+    ExpectedReset as ClientExpectedReset, FailureKind, Freshness, HintForm,
+    HintKind as ClientHintKind, HintStatus as ClientHintStatus, HintTime as ClientHintTime,
+    KeyType, ObservedReset as ClientObservedReset, Outcome, ProviderId, Recovery,
+    ResetCause as ClientResetCause, SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot,
+    SpendKind, SpendRoute as ClientSpendRoute, StartState as ClientStartState, UnixSeconds,
+    decode_details, decode_snapshot,
 };
 use uuid::Uuid;
 
@@ -47,6 +53,7 @@ fn account(
         oldest_reset_at: None,
         outcome,
         usage: None,
+        observed_resets: Vec::new(),
         details: None,
     }
 }
@@ -67,6 +74,7 @@ fn report(accounts: Vec<AccountExport>) -> UsageExportReport {
         accounts,
         spend_priority: Vec::new(),
         spend_plan: Vec::new(),
+        expected_resets: Vec::new(),
         providers: None,
         summary: None,
     }
@@ -228,10 +236,7 @@ fn failure_kinds_and_recovery_actions_decode_to_known_variants() -> Result<(), C
             assert_eq!(&kind, expected_kind);
             assert_eq!(&recovery, expected_recovery);
             assert_eq!(message, "drift");
-            assert_eq!(
-                retry_at.map(jackin_usage_client::UnixSeconds::get),
-                Some(3_000)
-            );
+            assert_eq!(retry_at.map(UnixSeconds::get), Some(3_000));
         }
     }
     match ExportFailureKind::Parse {
@@ -341,6 +346,7 @@ fn priority_row(
         recommendation_tone: Tone::Plain,
         required_pct_per_hour,
         spare: false,
+        expected: None,
         steps: vec![
             SpendPriorityStep {
                 kind: ExportSpendKind::ResetCredit,
@@ -440,18 +446,8 @@ fn spend_priority_summary_and_account_fields_survive_a_round_trip() -> Result<()
     let decoded = &snapshot.accounts[0];
     assert_eq!(decoded.id.as_uuid(), account_id);
     assert_eq!(decoded.label, "drift");
-    assert_eq!(
-        decoded
-            .fetched_at
-            .map(jackin_usage_client::UnixSeconds::get),
-        Some(1_000)
-    );
-    assert_eq!(
-        decoded
-            .expires_at
-            .map(jackin_usage_client::UnixSeconds::get),
-        Some(1_600)
-    );
+    assert_eq!(decoded.fetched_at.map(UnixSeconds::get), Some(1_000));
+    assert_eq!(decoded.expires_at.map(UnixSeconds::get), Some(1_600));
     assert!(!decoded.stale);
     Ok(())
 }
@@ -1037,10 +1033,7 @@ fn snapshot_account_round_trips_notice_accounts_with_ok_outcome_and_keeps_limita
             recovery: Recovery::RetryOrWait,
         } => {
             assert_eq!(message, "no active GLM Coding Plan");
-            assert_eq!(
-                retry_at.map(jackin_usage_client::UnixSeconds::get),
-                Some(5_600)
-            );
+            assert_eq!(retry_at.map(UnixSeconds::get), Some(5_600));
         }
         other => {
             return Err(ClientError::Internal {
@@ -1049,5 +1042,162 @@ fn snapshot_account_round_trips_notice_accounts_with_ok_outcome_and_keeps_limita
         }
     }
     assert!(decoded.accounts[3].usage.is_none());
+    Ok(())
+}
+
+fn hint_time() -> Result<HintTime, ClientError> {
+    HintRange::new(
+        timestamp_by_inference(7_000)?,
+        timestamp_by_inference(8_000)?,
+    )
+    .map(HintTime::Between)
+    .ok_or_else(|| ClientError::Internal {
+        detail: "range".into(),
+    })
+}
+
+fn hint_id() -> Result<HintId, ClientError> {
+    HintId::parse("3f9a1c2e").map_err(|e| ClientError::Internal {
+        detail: e.to_string(),
+    })
+}
+
+fn hinted_report() -> Result<UsageExportReport, ClientError> {
+    let mut reset = plain(UsageProvider::Claude);
+    reset.observed_resets = vec![
+        ObservedReset {
+            window: "weekly".into(),
+            name: "Weekly".into(),
+            cause: ResetCause::Provider,
+            before: WindowPoint {
+                at: 1_000,
+                used_bp: 9_390,
+                ends_at: Some(9_000),
+            },
+            after: WindowPoint {
+                at: 1_500,
+                used_bp: 200,
+                ends_at: Some(9_100),
+            },
+        }
+        .into(),
+    ];
+    let mut row = priority_row(SpendRoute::RunningClient, StartState::Now, None)?;
+    row.expected_reset = Some(
+        ExpectedMark {
+            hint: hint_id()?,
+            kind: HintKind::Refill,
+            time: hint_time()?,
+            provider_resets_at: Some(timestamp_by_inference(9_000)?),
+        }
+        .into(),
+    );
+    let mut source = report(vec![reset]);
+    source.spend_priority = vec![row];
+    source.expected_resets = vec![
+        ExpectedReset {
+            id: hint_id()?,
+            provider: Provider::Claude,
+            accounts: vec!["drift".into()],
+            kind: HintKind::Unknown,
+            time: hint_time()?,
+            zone: Some("America/Los_Angeles".into()),
+            status: HintStatus::Unconfirmed,
+            note: Some("tomorrow".into()),
+            url: Some("https://status.example.com/1".into()),
+            created_at: timestamp_by_inference(6_000)?,
+        }
+        .into(),
+    ];
+    Ok(source)
+}
+
+#[test]
+fn expected_and_observed_resets_decode_with_every_value() -> Result<(), ClientError> {
+    let snapshot = decode(&hinted_report()?)?;
+    let time = ClientHintTime {
+        form: HintForm::Between,
+        at: UnixSeconds::new(7_000),
+        until: Some(UnixSeconds::new(8_000)),
+    };
+    assert_eq!(
+        snapshot.accounts[0].observed_resets,
+        [ClientObservedReset {
+            window: "weekly".into(),
+            name: "Weekly".into(),
+            cause: ClientResetCause::Provider,
+            from: UnixSeconds::new(1_000),
+            until: UnixSeconds::new(1_500),
+            used_percent_before: 94,
+            used_percent_after: 2,
+            returned_percent: 92,
+            resets_at: Some(UnixSeconds::new(9_100)),
+        }]
+    );
+    assert_eq!(
+        snapshot.expected_resets,
+        [ClientExpectedReset {
+            id: "3f9a1c2e".into(),
+            provider: ProviderId::parse("claude")?,
+            accounts: vec!["drift".into()],
+            kind: ClientHintKind::NotStated,
+            time: time.clone(),
+            status: ClientHintStatus::Unconfirmed,
+            note: Some("tomorrow".into()),
+            url: Some("https://status.example.com/1".into()),
+            created_at: UnixSeconds::new(6_000),
+            zone: Some("America/Los_Angeles".into()),
+        }]
+    );
+    assert_eq!(
+        snapshot.spend_priority[0].expected_reset,
+        Some(ClientExpectedMark {
+            hint: "3f9a1c2e".into(),
+            kind: ClientHintKind::Refill,
+            time,
+            provider_resets_at: Some(UnixSeconds::new(9_000)),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn every_word_about_a_reset_has_a_known_variant() {
+    for (cause, expected) in [
+        (ResetCause::Provider, ClientResetCause::Provider),
+        (ResetCause::Unknown, ClientResetCause::NotKnown),
+    ] {
+        assert_eq!(serde_json::json!(cause), expected.as_str());
+    }
+    for (status, expected) in [
+        (HintStatus::Active, ClientHintStatus::Active),
+        (HintStatus::Unconfirmed, ClientHintStatus::Unconfirmed),
+        (HintStatus::Landed, ClientHintStatus::Landed),
+    ] {
+        assert_eq!(status.as_str(), expected.as_str());
+    }
+    for (kind, expected) in [
+        (HintKind::Refill, ClientHintKind::Refill),
+        (HintKind::Credit, ClientHintKind::Credit),
+        (HintKind::Unknown, ClientHintKind::NotStated),
+    ] {
+        assert_eq!(kind.as_str(), expected.as_str());
+    }
+}
+
+#[test]
+fn a_later_word_about_a_reset_is_kept_as_unknown() -> Result<(), ClientError> {
+    let mut later = serde_json::json!(hinted_report()?);
+    later["accounts"][0]["observed_resets"][0]["cause"] = "later".into();
+    later["expected_resets"][0]["status"] = "later".into();
+    let snapshot = decode_snapshot(later.to_string().as_bytes())?;
+    assert_eq!(
+        snapshot.accounts[0].observed_resets[0].cause,
+        ClientResetCause::Unknown("later".into())
+    );
+    assert_eq!(
+        snapshot.expected_resets[0].status,
+        ClientHintStatus::Unknown("later".into())
+    );
     Ok(())
 }

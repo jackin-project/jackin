@@ -145,7 +145,8 @@ enum JackinMapper {
                 recommendation: row.recommendation,
                 steps: steps,
                 start: Self.mapSpendStart(row),
-                spare: row.spare ?? false
+                spare: row.spare ?? false,
+                isExpected: row.expectedReset?.sets(deadlineAt: row.deadlineAt) ?? false
             )
         }
 
