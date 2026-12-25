@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use jackin_core::{
@@ -13,7 +13,7 @@ use jackin_usage::catalog::providers;
 use jackin_usage::export::ExpectedResetExport;
 use jackin_usage::view::{
     ExpectedReset, HintStatus, UsageView, ViewFilter, build_from_bundle, expected_summary,
-    hint_baseline, hint_provider_name, recorded_hints,
+    hint_provider_name, recorded_hints,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -187,11 +187,6 @@ async fn add(app: &mut App, args: HintAddArgs) -> Result<(), CommandError> {
     let bundle = bundle(app)?.unwrap_or_default();
     let current = view(app, &bundle, &Hints::default());
     let accounts = targets(&bundle, &current, usage_provider, &args.accounts)?;
-    let observed: BTreeMap<_, _> = current
-        .accounts()
-        .filter(|(_, account)| accounts.contains(&account.id) && account.fetched_at().is_some())
-        .map(|(_, account)| (account.id, hint_baseline(account, now)))
-        .collect();
     let id = new_id()?;
     let hint = Hint {
         provider,
@@ -202,7 +197,6 @@ async fn add(app: &mut App, args: HintAddArgs) -> Result<(), CommandError> {
         note,
         url,
         created_at: now,
-        observed,
     };
     let config = app
         .store

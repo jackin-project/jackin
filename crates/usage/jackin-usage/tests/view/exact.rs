@@ -30,6 +30,8 @@ fn reading(percent: f64) -> presentation::ReadingText {
         freshness: FreshnessState::NeverRead,
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
+        observed: Vec::new(),
+        provider_reset_at: None,
         meter_trees: vec![MeterTree {
             root: meter.clone(),
             children: Vec::new(),

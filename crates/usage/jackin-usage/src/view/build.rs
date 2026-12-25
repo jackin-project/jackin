@@ -14,6 +14,7 @@ use super::model::{
     PositiveAmount, ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit, UsageView,
     Used, UsedFraction,
 };
+use super::observed;
 use crate::accounts::{
     AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, SnapshotBundle,
     UsageProvider,
@@ -316,6 +317,10 @@ fn quota(
         facts: body.map_or_default(facts),
         matched_profiles: Vec::new(),
         expected: None,
+        observed: body.map_or_default(|body| {
+            observed::observed_resets(source.account.provider, body, hidden, now)
+        }),
+        provider_reset_at: body.and_then(observed::provider_reset_at),
     }
 }
 
@@ -537,7 +542,7 @@ fn best<K: Ord>(
     found.map(|(position, _)| position)
 }
 
-fn split_meters(
+pub(super) fn split_meters(
     body: &Value,
     provider: UsageProvider,
     fetched_at: Option<i64>,

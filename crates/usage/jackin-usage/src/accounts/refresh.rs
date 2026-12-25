@@ -243,6 +243,15 @@ pub(super) fn write_failure(
         _ => default_wait,
     };
     let kind = serde_json::to_string(&kind).map_err(|_| ConnectionError::Changed)?;
+    tx.execute(
+        "UPDATE accounts SET snapshot=json_set(snapshot,'$.' || ?3,json('true'))
+            WHERE id=?1 AND slot=?2 AND snapshot IS NOT NULL",
+        params![
+            id.to_string(),
+            version.0.to_string(),
+            crate::view::observed::FAILED_SINCE
+        ],
+    )?;
     if tx.execute(
         "INSERT OR REPLACE INTO refresh_failures SELECT id,slot,?3,?4,?5,?6,?7 FROM accounts
             WHERE id=?1 AND slot=?2",

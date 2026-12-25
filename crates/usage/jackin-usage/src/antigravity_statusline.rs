@@ -7,6 +7,8 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+use crate::view::observed::{Fact, confirm};
+
 const SESSION: i64 = 5 * 60 * 60;
 const WEEK: i64 = 7 * 24 * 60 * 60;
 const WINDOWS: [(&str, &str, i64); 5] = [
@@ -136,6 +138,7 @@ pub fn antigravity_statusline(
             _ => tier,
         }
         .into();
+        confirm(&mut snapshot, Fact::Plan);
     }
     Ok(Some(AntigravityReading { email, snapshot }))
 }

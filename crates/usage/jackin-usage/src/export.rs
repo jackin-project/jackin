@@ -8,12 +8,13 @@ use crate::accounts::{ConnectedAccount, EmailSource, FailureKind, UsageProvider}
 use crate::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason, is_rolled_over,
 };
+use crate::view::observed::observed_resets;
 use crate::view::priority::round2;
 use crate::view::{
-    AccountSpendPlan, ExpectedMark, ExpectedReset, ScheduleActionKind, SchedulePhase, SpendKind,
-    SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState,
+    AccountSpendPlan, ExpectedMark, ExpectedReset, ObservedReset, ResetCause, ScheduleActionKind,
+    SchedulePhase, SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState,
 };
-use jackin_core::HintTime;
+use jackin_core::{HintTime, Timestamp};
 use jackin_usage_provider_core::Decimal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -302,8 +303,44 @@ pub struct AccountExport {
     pub oldest_reset_at: Option<i64>,
     pub outcome: OutcomeExport,
     pub usage: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub observed_resets: Vec<ObservedResetExport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ObservedResetExport {
+    pub window: String,
+    pub name: String,
+    pub cause: ResetCause,
+    pub from: i64,
+    pub until: i64,
+    pub used_percent_before: u16,
+    pub used_percent_after: u16,
+    pub returned_percent: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+}
+
+impl From<ObservedReset> for ObservedResetExport {
+    fn from(reset: ObservedReset) -> Self {
+        Self {
+            cause: reset.cause,
+            from: reset.before.at,
+            until: reset.after.at,
+            used_percent_before: percent(reset.before.used_bp),
+            used_percent_after: percent(reset.after.used_bp),
+            returned_percent: reset.returned_percent(),
+            resets_at: reset.after.ends_at,
+            window: reset.window,
+            name: reset.name,
+        }
+    }
+}
+
+fn percent(basis_points: u16) -> u16 {
+    basis_points.saturating_add(50) / 100
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -444,6 +481,17 @@ pub fn export_account(
         oldest_reset_at,
         outcome: OutcomeExport::from_outcome(account.acquisition, outcome),
         usage: snapshot.map(|s| public_usage(s, fetched_at, now)),
+        observed_resets: snapshot.map_or_default(|snapshot| {
+            observed_resets(
+                account.provider,
+                snapshot,
+                &account.preferences.hidden,
+                Timestamp(now),
+            )
+            .into_iter()
+            .map(ObservedResetExport::from)
+            .collect()
+        }),
         details: None,
     }
 }

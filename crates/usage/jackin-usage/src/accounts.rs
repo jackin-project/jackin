@@ -23,12 +23,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jackin_core::{CriticalWrite, SecretBytes};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::view::ViewFilter;
+use crate::view::{ViewFilter, observed};
 
 pub use crate::dashboard::DashboardSettings;
 pub use crate::state::AcquisitionMode;
@@ -1018,7 +1020,10 @@ impl AccountRegistry {
         fetched_at: i64,
         payload: &Value,
     ) -> Result<(), ConnectionError> {
-        write_snapshot(&self.db, id, expected, fetched_at, payload)
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        write_snapshot(&tx, id, expected, fetched_at, payload)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub(crate) fn put_browser_snapshot(
@@ -1101,6 +1106,34 @@ fn lock_file(path: &Path, wait: Option<Duration>) -> Result<File, ConnectionErro
     }
 }
 
+fn with_observed_resets(
+    db: &Connection,
+    id: Uuid,
+    at: i64,
+    payload: &Value,
+) -> Result<Value, ConnectionError> {
+    let mut payload = payload.clone();
+    let stored = db
+        .query_row(
+            "SELECT provider,fetched_at,snapshot
+             FROM accounts WHERE id=?1 AND fetched_at IS NOT NULL AND snapshot IS NOT NULL",
+            [id.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((provider, fetched_at, snapshot)) = stored {
+        let snapshot: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
+        observed::carry(provider.parse()?, fetched_at, &snapshot, at, &mut payload);
+    }
+    Ok(payload)
+}
+
 fn write_snapshot(
     db: &Connection,
     id: Uuid,
@@ -1108,6 +1141,7 @@ fn write_snapshot(
     at: i64,
     payload: &Value,
 ) -> Result<(), ConnectionError> {
+    let payload = with_observed_resets(db, id, at, payload)?;
     let count=db.execute("UPDATE accounts SET fetched_at=?1,snapshot=?2 WHERE id=?3 AND slot=?4 AND (fetched_at IS NULL OR fetched_at<=?1)",params![at,payload.to_string(),id.to_string(),expected.0.to_string()])?;
     changed(count)
 }

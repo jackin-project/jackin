@@ -941,7 +941,7 @@ pub struct Organizations { }                       // owner_of(id, email) -> Opt
 pub struct OrganizationScope { }                   // admits(id, email) -> bool: the usage account belongs to this organization
 pub enum HintKind { Refill, Credit, Unknown }       // refill | credit | unknown (default); credit moves no deadline
 pub enum HintTime { At(Timestamp), By(Timestamp), Between(HintRange), Around(Timestamp) }   // stored as UTC `at` | `by` | `between = [a, b]` | `around`
-pub struct Hint { provider: Provider, accounts: BTreeSet<Uuid>, time: HintTime, zone: Option<HintZone>, kind: HintKind, note: Option<HintNote>, url: Option<HintUrl>, created_at: Timestamp, observed: BTreeMap<Uuid, HintBaseline> }   // [hints.<id>]; accounts are frozen at add; observed holds the local readings at add
+pub struct Hint { provider: Provider, accounts: BTreeSet<Uuid>, time: HintTime, zone: Option<HintZone>, kind: HintKind, note: Option<HintNote>, url: Option<HintUrl>, created_at: Timestamp }   // [hints.<id>]; accounts are frozen at add
 pub struct Hints { }                               // get(&id) -> Option<&Hint>; iter(); is_empty()
 
 impl Config {

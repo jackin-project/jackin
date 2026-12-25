@@ -5,12 +5,14 @@ use jackin_core::{HintId, HintKind, HintTime, Timestamp};
 use uuid::Uuid;
 
 use super::expected::ExpectedReset;
+use super::observed::ObservedReset;
 use crate::accounts::{EmailSource, UsageProvider, format_account_display};
 use crate::local::{LocalProfile, LocalTool};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
 pub(super) const SHORT_ID: usize = 8;
 const COMPARE_EPSILON: f64 = 1e-9;
+const BASIS_POINTS: f64 = 10_000.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageView {
@@ -71,6 +73,8 @@ pub struct AccountQuota {
     pub facts: Vec<Fact>,
     pub matched_profiles: Vec<MatchedLocalProfile>,
     pub expected: Option<ExpectedDeadline>,
+    pub observed: Vec<ObservedReset>,
+    pub provider_reset_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -315,6 +319,13 @@ impl Meter {
             Used::Fraction(fraction) => *fraction,
             Used::Amount { used, limit, .. } => UsedFraction::new(used / limit.get()),
         }
+    }
+
+    pub fn used_bp(&self) -> u16 {
+        let scaled = (self.fraction().get() * BASIS_POINTS).round();
+        (0..=10_000u16)
+            .find(|step| f64::from(*step) >= scaled)
+            .unwrap_or(10_000)
     }
 
     pub fn live(&self, now: Timestamp) -> bool {

@@ -165,7 +165,7 @@ fn organization_block(name: &OrganizationName, organizations: &Organizations) ->
     )
 }
 
-fn hint_blocks(id: &HintId, hint: &Hint, blocks: &mut Vec<String>) {
+fn hint_block(id: &HintId, hint: &Hint) -> String {
     let table = key(id.as_str());
     let accounts: Vec<String> = hint
         .accounts
@@ -201,34 +201,7 @@ fn hint_blocks(id: &HintId, hint: &Hint, blocks: &mut Vec<String>) {
         "created_at = {}\n",
         quote(&hint.created_at.rfc3339())
     ));
-    blocks.push(block);
-    for (account, baseline) in &hint.observed {
-        let resets: Vec<String> = baseline
-            .ready_resets
-            .iter()
-            .map(|(expires, count)| format!("{} = {count}", quote(&expires.rfc3339())))
-            .collect();
-        let windows: Vec<String> = baseline
-            .windows
-            .iter()
-            .map(|(name, window)| {
-                let resets_at = window.resets_at.map_or_else(String::new, |at| {
-                    format!(", resets_at = {}", quote(&at.rfc3339()))
-                });
-                format!(
-                    "{} = {{ used_bp = {}{resets_at} }}",
-                    key(name),
-                    window.used_bp()
-                )
-            })
-            .collect();
-        blocks.push(format!(
-            "[hints.{table}.observed.{}]\nready_resets = {{ {} }}\nwindows = {{ {} }}\n",
-            quote(&account.hyphenated().to_string()),
-            resets.join(", "),
-            windows.join(", "),
-        ));
-    }
+    block
 }
 
 fn env_lines(table: &EnvTable) -> String {
@@ -279,7 +252,7 @@ impl Config {
             blocks.push(organization_block(name, &self.organizations));
         }
         for (id, hint) in self.hints.iter() {
-            hint_blocks(id, hint, &mut blocks);
+            blocks.push(hint_block(id, hint));
         }
         blocks.join("\n")
     }

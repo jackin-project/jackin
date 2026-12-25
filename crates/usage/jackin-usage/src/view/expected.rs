@@ -3,24 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jackin_core::{
-    Hint, HintBaseline, HintId, HintKind, HintTime, Hints, Provider, Timestamp, WindowBaseline,
-};
+use jackin_core::{Hint, HintId, HintKind, HintTime, Hints, Provider, Timestamp};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::model::{
-    AccountQuota, ExpectedDeadline, Meter, ProviderGroup, ResetStatus, Role, UsageView,
-};
+use super::model::{AccountQuota, ExpectedDeadline, Meter, ProviderGroup, Role, UsageView};
 use super::priority::is_long_window;
 use super::render::{Line, Span, Tone};
-use super::resets::reset_credits;
 use super::text::{self, Part};
 use crate::accounts::UsageProvider;
 
 const EPSILON: f64 = 1e-12;
-const MOVED_SECS: i64 = 3_600;
-const BASIS_POINTS: f64 = 10_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,13 +80,12 @@ pub(super) fn evaluate<'h>(
                     continue;
                 }
                 targets.insert(account.id);
-                if baseline(hint, account)
-                    .is_some_and(|before| has_landed(account, before, hint.created_at))
-                {
+                if has_landed(account, hint.created_at) {
                     landed.insert(account.id);
+                    landed.extend(&account.duplicates);
                 }
             }
-            let status = if !targets.is_empty() && targets == landed {
+            let status = if !targets.is_empty() && targets.is_subset(&landed) {
                 HintStatus::Landed
             } else {
                 passed_status(hint, now)
@@ -290,91 +282,8 @@ fn targeted(
             .any(|id| hint.accounts.contains(id))
 }
 
-fn baseline<'h>(hint: &'h Hint, account: &AccountQuota) -> Option<&'h HintBaseline> {
-    std::iter::once(&account.id)
-        .chain(&account.duplicates)
-        .find_map(|id| hint.observed.get(id))
-}
-
-fn used_bp(meter: &Meter) -> u16 {
-    let scaled = (meter.fraction().get() * BASIS_POINTS).round();
-    (0..=10_000u16)
-        .find(|step| f64::from(*step) >= scaled)
-        .unwrap_or(10_000)
-}
-
-fn ready_resets(account: &AccountQuota, after: Timestamp) -> BTreeMap<Timestamp, u64> {
-    let mut resets = BTreeMap::new();
-    for credit in reset_credits(account) {
-        if credit.status == ResetStatus::Ready && credit.remaining > 0 && credit.expires_at > after
-        {
-            let count: &mut u64 = resets.entry(credit.expires_at).or_default();
-            *count = count.saturating_add(credit.remaining);
-        }
-    }
-    resets
-}
-
-fn has_landed(account: &AccountQuota, before: &HintBaseline, created_at: Timestamp) -> bool {
-    let Some(fetched) = account.fetched_at().filter(|&at| at > created_at) else {
-        return false;
-    };
-    let ready: u64 = ready_resets(account, fetched).values().sum();
-    let kept: u64 = before
-        .ready_resets
-        .iter()
-        .filter(|(expires, _)| **expires > fetched)
-        .map(|(_, count)| count)
-        .sum();
-    if ready < kept {
-        return false;
-    }
-    before.windows.iter().any(|(key, window)| {
-        if window
-            .resets_at
-            .is_some_and(|resets_at| fetched >= resets_at)
-        {
-            return false;
-        }
-        account
-            .meters()
-            .chain(&account.hidden_meters)
-            .find(|meter| &meter.key == key)
-            .is_some_and(|meter| {
-                used_bp(meter) < window.used_bp()
-                    || matches!(
-                        (meter.resets_at, window.resets_at),
-                        (Some(after), Some(then)) if after.0 > then.0.saturating_add(MOVED_SECS)
-                    )
-            })
-    })
-}
-
-pub fn hint_baseline(account: &AccountQuota, now: Timestamp) -> HintBaseline {
-    let fetched = account.fetched_at();
-    let windows = account
-        .meters()
-        .chain(&account.hidden_meters)
-        .filter(|meter| meter.window_secs.is_some() && is_long_window(meter) && !meter.rolled_over)
-        .map(|meter| {
-            let used = used_bp(meter);
-            let floating = used == 0
-                && matches!(
-                    (meter.resets_at, fetched, meter.window_secs),
-                    (Some(resets_at), Some(fetched), Some(window))
-                        if resets_at
-                            .0
-                            .abs_diff(fetched.0.saturating_add(i64::from(window)))
-                            <= MOVED_SECS.unsigned_abs()
-                );
-            let resets_at = meter.resets_at.filter(|_| !floating);
-            (meter.key.clone(), WindowBaseline::new(used, resets_at))
-        })
-        .collect();
-    HintBaseline {
-        ready_resets: ready_resets(account, now),
-        windows,
-    }
+fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
+    account.provider_reset_at.is_some_and(|at| at > created_at)
 }
 
 pub(super) fn when_text(time: HintTime, now: Timestamp, utc_offset_secs: i32) -> String {

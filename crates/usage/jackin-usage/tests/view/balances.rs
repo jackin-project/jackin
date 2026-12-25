@@ -153,6 +153,8 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         freshness: FreshnessState::NeverRead,
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
+        observed: Vec::new(),
+        provider_reset_at: None,
         meter_trees: Vec::new(),
         hidden_meters: Vec::new(),
         notes: vec![Note::Balance {

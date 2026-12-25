@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use jackin_core::{
     Config, ConfigEdit, Hint, HintId, HintKind, HintNote, HintRange, HintTime, HintUrl, Hints,
@@ -14,7 +14,7 @@ use jackin_usage::accounts::{
 use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::view::{
     Ctx, HintStatus, SpendPriorityRow, StartState, UsageView, ViewFilter, build_from_bundle,
-    hint_baseline, render, spend_priority_lines, spend_priority_rows,
+    render, spend_priority_lines, spend_priority_rows,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -85,11 +85,6 @@ impl Reading {
             "remaining": 1, "usable": true}));
         self
     }
-
-    fn fetched(mut self, at: i64) -> Reading {
-        self.fetched_at = at;
-        self
-    }
 }
 
 fn fleet() -> Vec<Reading> {
@@ -150,7 +145,6 @@ struct Recorded {
     time: HintTime,
     kind: HintKind,
     accounts: Vec<u128>,
-    observed_from: Vec<Reading>,
     provider: Provider,
 }
 
@@ -164,7 +158,6 @@ impl Recorded {
             time,
             kind: HintKind::Unknown,
             accounts: vec![ONE, TWO, THREE],
-            observed_from: fleet(),
             provider: Provider::Codex,
         }
     }
@@ -174,17 +167,6 @@ impl Recorded {
             .accounts
             .iter()
             .map(|id| Uuid::from_u128(*id))
-            .collect();
-        let at_add = build_from_bundle(
-            &bundle(&self.observed_from, false)?,
-            &ViewFilter::default(),
-            Timestamp(ANNOUNCED),
-            OFFSET,
-        );
-        let observed: BTreeMap<_, _> = at_add
-            .accounts()
-            .filter(|(_, account)| accounts.contains(&account.id))
-            .map(|(_, account)| (account.id, hint_baseline(account, Timestamp(ANNOUNCED))))
             .collect();
         let mut config = Config::empty();
         config.apply(ConfigEdit::AddHint {
@@ -200,7 +182,6 @@ impl Recorded {
                     "https://x.com/thsottiaux/status/2134162240869916889",
                 )?),
                 created_at: Timestamp(ANNOUNCED),
-                observed,
             }),
         })?;
         Ok(config.hints().clone())
@@ -508,140 +489,6 @@ fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first
     );
     assert_eq!(hinted.len(), 1, "{hinted:?}");
     assert!(hinted.iter().all(kept), "{hinted:?}");
-    Ok(())
-}
-
-#[test]
-fn a_hint_lands_only_when_a_later_reading_shows_the_reset() -> Result<()> {
-    let baseline = || {
-        vec![
-            Reading::codex(ONE, "one@example.com", 40.0).reset(T + 10 * DAY),
-            Reading::codex(TWO, "two@example.com", 42.0),
-        ]
-    };
-    let recorded = || Recorded {
-        accounts: vec![ONE, TWO],
-        observed_from: baseline(),
-        ..Recorded::by_t()
-    };
-    let fresh = |id, email, used, resets_at, at| {
-        Reading::codex(id, email, used)
-            .with("weekly", weekly(used, resets_at))
-            .fetched(at)
-    };
-    let one = |used, resets_at, at| fresh(ONE, "one@example.com", used, resets_at, at);
-    let two = |used, resets_at, at| fresh(TWO, "two@example.com", used, resets_at, at);
-    let evaluate = |readings: &[Reading], now| -> Result<UsageView> {
-        view_of(readings, recorded().hints()?, now)
-    };
-    let after = ANNOUNCED + HOUR;
-    let now = ANNOUNCED + 2 * HOUR;
-
-    let both = [
-        one(0.0, TUESDAY, after).reset(T + 10 * DAY),
-        two(0.0, TUESDAY, after),
-    ];
-    let view = evaluate(&both, now)?;
-    assert_eq!(status(&view)?, HintStatus::Landed);
-    assert_eq!(
-        spend_priority_rows(&view),
-        spend_priority_rows(&plain_view(&both, now)?)
-    );
-    assert!(!text_of(&view).contains("Expected resets"));
-
-    let moved = [
-        one(40.0, after + WEEK, after).reset(T + 10 * DAY),
-        two(42.0, after + WEEK, after),
-    ];
-    assert_eq!(status(&evaluate(&moved, now)?)?, HintStatus::Landed);
-
-    let half = [
-        one(0.0, TUESDAY, after).reset(T + 10 * DAY),
-        two(42.0, TUESDAY, after),
-    ];
-    let view = evaluate(&half, now)?;
-    assert_eq!(status(&view)?, HintStatus::Active);
-    assert_eq!(row(&view, ONE)?.deadline_at, Timestamp(TUESDAY));
-    assert_eq!(row(&view, TWO)?.deadline_at, Timestamp(T));
-
-    let stale = [
-        one(0.0, TUESDAY, ANNOUNCED - 1).reset(T + 10 * DAY),
-        two(0.0, TUESDAY, ANNOUNCED - 1),
-    ];
-    assert_eq!(status(&evaluate(&stale, now)?)?, HintStatus::Active);
-
-    let claimed = [one(0.0, TUESDAY, after), two(42.0, TUESDAY, after)];
-    let view = evaluate(&claimed, now)?;
-    assert_eq!(row(&view, ONE)?.deadline_at, Timestamp(T));
-
-    let unchanged = [
-        one(40.0, TUESDAY, after).reset(T + 10 * DAY),
-        two(42.0, TUESDAY, after),
-    ];
-    assert_eq!(
-        status(&evaluate(&unchanged, T + HOUR)?)?,
-        HintStatus::Unconfirmed
-    );
-
-    let rollover = [
-        one(0.0, TUESDAY + WEEK, TUESDAY + HOUR).reset(T + 10 * DAY),
-        two(0.0, TUESDAY + WEEK, TUESDAY + HOUR),
-    ];
-    assert_eq!(
-        status(&evaluate(&rollover, TUESDAY + 2 * HOUR)?)?,
-        HintStatus::Unconfirmed
-    );
-    Ok(())
-}
-
-#[test]
-fn an_unstarted_window_is_not_taken_for_a_landed_reset() -> Result<()> {
-    let idle = |at: i64| {
-        vec![
-            Reading::codex(ONE, "one@example.com", 0.0)
-                .with("weekly", weekly(0.0, at + WEEK))
-                .fetched(at),
-        ]
-    };
-    let recorded = Recorded {
-        accounts: vec![ONE],
-        observed_from: idle(ANNOUNCED - HOUR),
-        ..Recorded::by_t()
-    };
-    let view = view_of(
-        &idle(ANNOUNCED + 2 * HOUR),
-        recorded.hints()?,
-        ANNOUNCED + 3 * HOUR,
-    )?;
-    assert_eq!(status(&view)?, HintStatus::Active);
-    assert_eq!(row(&view, ONE)?.deadline_at, Timestamp(T));
-    Ok(())
-}
-
-#[test]
-fn a_hint_on_one_connection_of_an_account_applies_to_the_row_that_is_shown() -> Result<()> {
-    let connection = |id, used, at| {
-        let mut reading = Reading::codex(id, "one@example.com", used).fetched(at);
-        reading.identity = Some("subject");
-        reading
-    };
-    let recorded = Recorded {
-        accounts: vec![ONE],
-        observed_from: vec![connection(ONE, 40.0, ANNOUNCED - HOUR)],
-        ..Recorded::by_t()
-    };
-    let shown = |used| {
-        vec![
-            connection(ONE, 40.0, ANNOUNCED - HOUR),
-            connection(TWO, used, ANNOUNCED + HOUR),
-        ]
-    };
-    let view = view_of(&shown(40.0), recorded.hints()?, ANNOUNCED + 2 * HOUR)?;
-    assert!(rows_of(&view, ONE).is_empty());
-    assert_eq!(row(&view, TWO)?.deadline_at, Timestamp(T));
-
-    let view = view_of(&shown(0.0), recorded.hints()?, ANNOUNCED + 2 * HOUR)?;
-    assert_eq!(row(&view, TWO)?.deadline_at, Timestamp(TUESDAY));
     Ok(())
 }
 

@@ -6,6 +6,8 @@ use jackin_usage_provider_core::{Auth, Http, ProviderError, json_integer, json_n
 use serde_json::{Value, json};
 use time::{PlainDateTime, macros::format_description};
 
+use crate::view::observed::{Fact, confirm};
+
 pub(crate) const INVENTORY: &str =
     "https://api.z.ai/api/biz/customer-package-reset/list?targetType=PERSONAL";
 pub(crate) const BOOSTER: &str = "https://api.z.ai/api/biz/boosterPack/usage/remaining";
@@ -111,6 +113,7 @@ pub(super) async fn read(
                     .and_then(crate::quota::normalize_plan_name)
                 {
                     out["plan"] = json!(plan);
+                    confirm(&mut out, Fact::Plan);
                 }
             }
             Err(_) => {
@@ -123,6 +126,7 @@ pub(super) async fn read(
             Ok(body) => match inventory(body, now) {
                 Ok(rows) => {
                     out["resets"] = json!(rows);
+                    confirm(&mut out, Fact::SavedResets);
                     true
                 }
                 Err(_) => false,

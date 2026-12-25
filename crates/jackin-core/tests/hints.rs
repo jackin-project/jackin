@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use jackin_core::{
-    Config, ConfigEdit, ConfigError, Hint, HintBaseline, HintId, HintKind, HintNote, HintRange,
-    HintTime, HintUrl, HintZone, OrganizationName, Provider, Timestamp, WindowBaseline,
+    Config, ConfigEdit, ConfigError, Hint, HintId, HintKind, HintNote, HintRange, HintTime,
+    HintUrl, HintZone, OrganizationName, Provider, Timestamp,
 };
 use uuid::Uuid;
 
@@ -27,21 +27,10 @@ fn hint(time: HintTime) -> Hint {
         note: None,
         url: None,
         created_at: CREATED,
-        observed: BTreeMap::new(),
     }
 }
 
 fn full_hint(time: HintTime) -> Fallible<Hint> {
-    let observed = HintBaseline {
-        ready_resets: BTreeMap::from([(Timestamp(T.0 + 86_400), 2)]),
-        windows: BTreeMap::from([
-            (
-                "general/weekly".to_owned(),
-                WindowBaseline::new(4_200, Some(Timestamp(T.0 + 200_000))),
-            ),
-            ("weekly".to_owned(), WindowBaseline::new(100, None)),
-        ]),
-    };
     Ok(Hint {
         zone: Some(HintZone::parse("America/Los_Angeles")?),
         kind: HintKind::Refill,
@@ -49,7 +38,6 @@ fn full_hint(time: HintTime) -> Fallible<Hint> {
         url: Some(HintUrl::parse(
             "https://x.com/thsottiaux/status/2134162240869916889",
         )?),
-        observed: BTreeMap::from([(ONE, observed), (TWO, HintBaseline::default())]),
         ..hint(time)
     })
 }

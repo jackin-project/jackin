@@ -7,9 +7,8 @@ use std::path::Path;
 
 use super::{
     Account, AllowedRoles, Config, ConfigError, CredentialSource, EnvTable, GatewayEntry, Hint,
-    HintBaseline, HintKind, HintNote, HintRange, HintTime, HintUrl, HintZone, Hints,
-    OrganizationMember, Organizations, PlainEnvValue, RoleEntry, RoleSet, RoleSource,
-    ScopedEnvName, WindowBaseline, Workspace,
+    HintKind, HintNote, HintRange, HintTime, HintUrl, HintZone, Hints, OrganizationMember,
+    Organizations, PlainEnvValue, RoleEntry, RoleSet, RoleSource, ScopedEnvName, Workspace,
 };
 use crate::agent::Agent;
 use crate::boundary::Timestamp;
@@ -465,7 +464,6 @@ fn read_hint(entry: &mut Reader<'_, '_>) -> Option<Hint> {
     let note = entry.parsed("note", HintNote::parse, |error| error.to_string());
     let url = entry.parsed("url", HintUrl::parse, |error| error.to_string());
     let created_at = entry.required_parsed("created_at", stored_time, static_message);
-    let observed = read_observed(entry);
     Some(Hint {
         provider: provider?,
         accounts: accounts?,
@@ -475,7 +473,6 @@ fn read_hint(entry: &mut Reader<'_, '_>) -> Option<Hint> {
         note,
         url,
         created_at: created_at?,
-        observed,
     })
 }
 
@@ -534,66 +531,6 @@ fn read_hint_time(entry: &mut Reader<'_, '_>) -> Option<HintTime> {
         .or_else(|| by.map(HintTime::By))
         .or_else(|| around.map(HintTime::Around))
         .or_else(|| between.map(HintTime::Between))
-}
-
-fn read_observed(entry: &mut Reader<'_, '_>) -> BTreeMap<Uuid, HintBaseline> {
-    let mut out = BTreeMap::new();
-    let Some(mut observed) = entry.table("observed") else {
-        return out;
-    };
-    for (key, value) in observed.entries() {
-        let account = match stored_account(key) {
-            Ok(account) => account,
-            Err(message) => {
-                observed.report_invalid(key, message);
-                continue;
-            }
-        };
-        let Some(mut table) = observed.entry_table(key, value) else {
-            continue;
-        };
-        let baseline = read_baseline(&mut table);
-        table.finish();
-        out.insert(account, baseline);
-    }
-    out
-}
-
-fn read_baseline(table: &mut Reader<'_, '_>) -> HintBaseline {
-    let mut baseline = HintBaseline::default();
-    if let Some(mut resets) = table.table("ready_resets") {
-        for (key, value) in resets.entries() {
-            let count = value.as_integer().and_then(|n| u64::try_from(n).ok());
-            match (stored_time(key), count) {
-                (Ok(expires), Some(count)) => {
-                    baseline.ready_resets.insert(expires, count);
-                }
-                _ => resets.report_invalid(key, "expected a UTC time and a reset count"),
-            }
-        }
-    }
-    if let Some(mut windows) = table.table("windows") {
-        for (key, value) in windows.entries() {
-            let Some(mut window) = windows.entry_table(key, value) else {
-                continue;
-            };
-            let used_bp = window.required_integer("used_bp").and_then(|number| {
-                let used = u16::try_from(number).ok().filter(|used| *used <= 10_000);
-                if used.is_none() {
-                    window.report_invalid("used_bp", "expected an integer from 0 to 10000");
-                }
-                used
-            });
-            let resets_at = window.parsed("resets_at", stored_time, static_message);
-            window.finish();
-            if let Some(used_bp) = used_bp {
-                baseline
-                    .windows
-                    .insert(key.to_owned(), WindowBaseline::new(used_bp, resets_at));
-            }
-        }
-    }
-    baseline
 }
 
 fn read_env(table: &mut Reader<'_, '_>) -> EnvTable {

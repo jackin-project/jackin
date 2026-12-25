@@ -6,6 +6,8 @@ use super::{INVALID, Read, SESSION, WEEK, blank, consumption, history, percent, 
 use jackin_usage_provider_core::{Auth, JsonReply, ProviderError, json_epoch, json_number};
 use serde_json::{Value, json};
 
+use crate::view::observed::{Fact, confirm};
+
 pub(crate) const RESET_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 
 pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
@@ -94,9 +96,11 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         };
         if let Some(plan) = super::normalize_plan_name(&normalized) {
             out["plan"] = json!(plan);
+            confirm(&mut out, Fact::Plan);
         }
     }
     ctx.restore(&mut out, &["resetDetail", "resetsReadAt"]);
+    let mut detail_is_fresh = false;
     if ctx.due("resetsReadAt", 7200, 1800) {
         let mut extra = headers.clone();
         extra.extend([("OpenAI-Beta", "codex-1"), ("originator", "Codex Desktop")]);
@@ -105,6 +109,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         {
             out["resetDetail"] = detail;
             out["resetsReadAt"] = json!(ctx.now);
+            detail_is_fresh = true;
         }
     }
     let embedded = inventory(&body["rate_limit_reset_credits"]);
@@ -114,6 +119,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         Some(entry) if !detailed.is_object() => entry,
         _ => detailed,
     };
+    let detail_is_shown = std::ptr::eq(chosen, detailed);
     if let Some(count) = chosen["count"].as_u64() {
         let rows = if count == 0 {
             json!([])
@@ -122,10 +128,37 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         };
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":count});
+        let just_read = (detail_is_fresh && detail_is_shown)
+            || embedded.as_ref().is_some_and(|entry| {
+                lists_all(&entry["items"], count) && same_expiries(&entry["items"], &rows)
+            });
+        let confirmed = just_read && lists_all(&rows, count);
         out["resets"] = rows;
+        if confirmed {
+            confirm(&mut out, Fact::SavedResets);
+        }
     }
     history::read(ctx, &headers, raw, &mut out).await;
     Ok(out)
+}
+
+fn expiries(rows: &Value) -> Vec<Option<i64>> {
+    let mut expiries: Vec<Option<i64>> = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| row["expiresAt"].as_i64())
+        .collect();
+    expiries.sort_unstable();
+    expiries
+}
+
+fn lists_all(rows: &Value, count: u64) -> bool {
+    u64::try_from(expiries(rows).len()).is_ok_and(|listed| listed == count)
+}
+
+fn same_expiries(left: &Value, right: &Value) -> bool {
+    expiries(left) == expiries(right)
 }
 
 fn recognized_quota(body: &Value) -> bool {

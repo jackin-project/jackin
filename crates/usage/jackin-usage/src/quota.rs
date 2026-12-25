@@ -13,6 +13,7 @@ use jackin_usage_provider_core::{
 use serde_json::{Value, json};
 
 use crate::accounts::UsageProvider;
+use crate::view::observed::{Fact, confirm};
 
 const SESSION: i64 = 18_000;
 const WEEK: i64 = 604_800;
@@ -171,6 +172,7 @@ async fn muse(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         .and_then(normalize_plan_name)
     {
         out["plan"] = json!(plan);
+        confirm(&mut out, Fact::Plan);
     }
     let usage = &body["subs_usage"];
     if !usage.is_null() && !usage.is_object() {
@@ -252,6 +254,7 @@ async fn opencode(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             };
             if let Some(name) = name.and_then(normalize_plan_name) {
                 out["plan"] = json!(name);
+                confirm(&mut out, Fact::Plan);
             }
         }
         if let Ok(profile) = ctx
@@ -329,6 +332,7 @@ async fn grok(ctx: &Read<'_>) -> Result<Value, ProviderError> {
                 .and_then(normalize_plan_name)
         {
             out["plan"] = json!(plan);
+            confirm(&mut out, Fact::Plan);
         }
         out["planReadAt"] = json!(ctx.now);
     } else {

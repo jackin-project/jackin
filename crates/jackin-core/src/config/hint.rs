@@ -17,7 +17,6 @@ use crate::provider::Provider;
 const NOTE_MAX: usize = 500;
 const URL_MAX: usize = 2_048;
 const ZONE_MAX: usize = 64;
-const USED_BP_MAX: u16 = 10_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HintKind {
@@ -217,31 +216,6 @@ impl fmt::Display for HintZone {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WindowBaseline {
-    used_bp: u16,
-    pub resets_at: Option<Timestamp>,
-}
-
-impl WindowBaseline {
-    pub fn new(used_bp: u16, resets_at: Option<Timestamp>) -> WindowBaseline {
-        WindowBaseline {
-            used_bp: used_bp.min(USED_BP_MAX),
-            resets_at,
-        }
-    }
-
-    pub fn used_bp(&self) -> u16 {
-        self.used_bp
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HintBaseline {
-    pub ready_resets: BTreeMap<Timestamp, u64>,
-    pub windows: BTreeMap<String, WindowBaseline>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hint {
     pub provider: Provider,
@@ -252,7 +226,6 @@ pub struct Hint {
     pub note: Option<HintNote>,
     pub url: Option<HintUrl>,
     pub created_at: Timestamp,
-    pub observed: BTreeMap<Uuid, HintBaseline>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
