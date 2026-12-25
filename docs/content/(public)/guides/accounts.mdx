@@ -54,6 +54,35 @@ jackin usage share
 
 `jackin usage details` lists saved accounts with their usage details. Use `--provider` or `--account` to filter the results. Details and snapshot commands read saved data without contacting providers. Refresh contacts the provider. `jackin usage share` prints a redacted report for sharing.
 
+### Record an announced reset
+
+A provider sometimes announces an extra reset before its usage data shows it. Record the announcement so that **Spend first** uses the quota that would otherwise be lost:
+
+```sh
+jackin usage hint add codex --by "2026-12-19 16:00" --tz America/Los_Angeles --note "Announced by the provider"
+jackin usage hint ls
+jackin usage hint rm <hint-id>
+```
+
+Give the time with `--at`, `--by`, `--around` or `--between`. A time needs a UTC offset or `--tz` with an IANA zone name. A hint covers the subscription accounts of the provider that are connected when you add it. Use `--account` to choose accounts yourself.
+
+Until the reset arrives, **Spend first** treats the hinted time as the deadline of the long windows and marks the row as your hint. The reset date from the provider stays visible. A hint with `--kind credit` announces a saved reset and does not change the order.
+
+The hint ends when a later reading shows the reset, also when the end of the window did not move. If the time passes first, the hint no longer changes the order and is shown as not reported yet. An account whose plan `jackin` cannot read, such as MiniMax or Kimi with an API key, never confirms a hint; remove that hint yourself. Hints live in the `jackin` configuration. Recording one contacts no provider and claims no saved reset.
+
+### Resets that nobody announced
+
+`jackin` compares each new reading of an account with the one before. When the used share of a weekly or longer window falls by five percentage points or more before the window ends, `jackin usage` and `jackin usage details` show it until the window ends, for at most 30 days:
+
+- **reset by the provider between 05:41 and 06:20, 94 percent came back** means that the plan is the same, no saved reset is gone, no reading failed in between, and the window did not end normally.
+- **used fell, cause not known** means that one of these facts is missing. This can change to the first text after a later reading supplies the missing fact, up to a day later.
+
+A claimed saved reset, a changed plan and the normal end of a window are not listed.
+
+One case cannot be told apart. `jackin` reads the list of saved resets up to every two hours. If a provider grants a saved reset and you claim it between two of these readings, `jackin` sees neither and can report the refill as a reset by the provider.
+
+With `--json`, accounts carry `observed_resets` with `cause` set to `provider` or `unknown`, and the report carries `expected_resets` for the recorded hints. Both fields are left out when they are empty.
+
 ## Read usage from execution accounts
 
 `jackin usage host` is a separate, read-only command for credentials configured as execution accounts. It reads credential sources on the host and checks the account providers. It does not use or modify the connected usage accounts above.
