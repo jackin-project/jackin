@@ -27,6 +27,8 @@ const GRANTED: &str = "saved_reset_granted_at";
 pub(crate) const MAX_SAVED_RESETS: usize = 256;
 const MAX_WINDOWS: usize = 64;
 const MAX_NAME_BYTES: usize = 256;
+const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
+const MAX_EVIDENCE_BYTES: usize = 256 << 10;
 const MAX_RECORDS: usize = 256;
 const MAX_LANDINGS: usize = 256;
 const ABSENT_SECS: i64 = 31 * DAY_SECS;
@@ -60,10 +62,18 @@ pub(crate) fn confirm(snapshot: &mut Value, fact: Fact) {
     snapshot[CONFIRMED][fact.key()] = json!(true);
 }
 
+fn size_of(value: &Value) -> usize {
+    value.to_string().len()
+}
+
 pub(crate) fn is_oversized(provider: UsageProvider, snapshot: &Value, at: i64) -> bool {
     let mut windows: BTreeSet<String> = last_windows(snapshot).into_keys().collect();
     windows.extend(long_windows(provider, snapshot, at).into_keys());
-    windows.len() > MAX_WINDOWS
+    size_of(snapshot) > MAX_SNAPSHOT_BYTES
+        || snapshot["plan"]
+            .as_str()
+            .is_some_and(|plan| plan.len() > MAX_NAME_BYTES)
+        || windows.len() > MAX_WINDOWS
         || windows.iter().any(|key| key.len() > MAX_NAME_BYTES)
         || snapshot["resets"].as_array().is_some_and(|grants| {
             grants.len() > MAX_SAVED_RESETS
@@ -274,6 +284,7 @@ fn advance(
             *read_at = json!(prior_at);
         }
     }
+    let own = snapshot.clone();
     let new = long_windows(provider, snapshot, at);
     let mut resets = provider_resets(prior);
     let mut records = stored(prior);
@@ -348,6 +359,30 @@ fn advance(
         } else {
             body.insert(RECORDS.to_owned(), json!(kept));
         }
+    }
+    limit_evidence(snapshot, own);
+}
+
+fn limit_evidence(snapshot: &mut Value, own: Value) {
+    let limit = size_of(&own).saturating_add(MAX_EVIDENCE_BYTES);
+    let mut excess = size_of(snapshot).saturating_sub(limit);
+    if excess == 0 {
+        return;
+    }
+    if let Some(records) = snapshot[RECORDS].as_array_mut() {
+        let oldest = records
+            .iter()
+            .take_while(|record| {
+                let is_needed = excess > 0;
+                excess = excess.saturating_sub(size_of(record));
+                is_needed
+            })
+            .count();
+        records.drain(..oldest);
+    }
+    if excess > 0 {
+        *snapshot = own;
+        doubt(snapshot);
     }
 }
 

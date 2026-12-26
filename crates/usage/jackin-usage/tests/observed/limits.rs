@@ -6,7 +6,7 @@ use jackin_usage::accounts::{CandidateIdentity, UsageProvider};
 use jackin_usage::view::ViewFilter;
 use serde_json::{Value, json};
 
-use super::story::{DAY, EMPTY, FULL, HOUR, Reading, Result, Story, secret, window};
+use super::story::{DAY, EMPTY, FULL, HOUR, PROVIDER, Reading, Result, Story, secret, window};
 
 const FAR: i64 = FULL + 400 * DAY;
 
@@ -166,5 +166,68 @@ fn rotating_names_of_saved_resets_do_not_make_the_reading_grow_without_end() -> 
     let mut long_name = reading(1);
     long_name.0["resets"][0]["id"] = json!("g".repeat(300));
     assert!(story.then(FULL + 20 * HOUR, &long_name).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_plan_name_that_is_too_long_fails_the_reading() -> Result<()> {
+    let named = |bytes| Reading::weekly(50.0, FAR).plan(json!("p".repeat(bytes)));
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &named(256))?;
+    let last = stored(&story)?;
+    let error = story
+        .then(EMPTY, &named(257))
+        .expect_err("an oversized plan name must fail");
+    assert!(error.to_string().contains("too long"), "{error}");
+    assert_eq!(stored(&story)?, last);
+    Ok(())
+}
+
+#[test]
+fn a_reading_that_is_too_large_as_a_whole_fails() -> Result<()> {
+    let mut reading = Reading::weekly(50.0, FAR);
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &reading)?;
+    reading.0["kept"] = json!("k".repeat(5 << 20));
+    assert!(story.then(EMPTY, &reading).is_err());
+    assert_eq!(stored(&story)?.get("kept"), None);
+    Ok(())
+}
+
+#[test]
+fn the_oldest_evidence_goes_first_when_it_grows_too_large() -> Result<()> {
+    let reading = |used| {
+        models(
+            (0..64).map(|number| format!("{}{number:02}", "m".repeat(240))),
+            used,
+        )
+    };
+    let own = reading(0.0).0.to_string().len();
+    let story = Story::begin(UsageProvider::MiniMax, FULL, &reading(80.0))?;
+    let (first, second) = (FULL + 2 * HOUR, FULL + 6 * HOUR);
+    story.then(first, &reading(0.0))?;
+    story.then(first + 2 * HOUR, &reading(80.0))?;
+    story.then(second, &reading(0.0))?;
+    let evidence = stored(&story)?.to_string().len() - own;
+    assert!(evidence <= 256 << 10, "{evidence} bytes");
+    let seen = story.exported(second + 60)?;
+    let seen = seen.as_array().ok_or("no resets seen")?;
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|reset| reset["until"] == second),
+        "{seen:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn evidence_that_stays_too_large_is_forgotten_and_proves_no_gift() -> Result<()> {
+    let reading = |used| Reading::weekly(used, FAR).saved(&[]).all_read();
+    let mut old = reading(80.0).plan(Value::Null);
+    old.0["last_known_entitlement"] = json!({"plan": "p".repeat(600 << 10), "saved": null});
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &old)?;
+    story.then(FULL + HOUR, &reading(80.0).plan(Value::Null))?;
+    let size = stored(&story)?.to_string().len();
+    assert!(size < 10 << 10, "{size} bytes");
+    story.then(FULL + 2 * HOUR, &reading(0.0))?;
+    assert_ne!(story.cause(FULL + 2 * HOUR + 60)?.as_deref(), PROVIDER);
     Ok(())
 }
