@@ -13,8 +13,8 @@ use jackin_usage::accounts::{
 };
 use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::view::{
-    Ctx, HintStatus, SpendPriorityRow, StartState, UsageView, ViewFilter, build_from_bundle,
-    render, spend_plan, spend_priority_lines, spend_priority_rows,
+    Ctx, HintStatus, SpendKind, SpendPriorityRow, StartState, UsageView, ViewFilter,
+    build_from_bundle, render, spend_plan, spend_priority_lines, spend_priority_rows,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -79,9 +79,13 @@ impl Reading {
             )
     }
 
-    fn reset(mut self, expires_at: i64) -> Reading {
+    fn reset(self, expires_at: i64) -> Reading {
+        self.reset_kind("weekly", expires_at)
+    }
+
+    fn reset_kind(mut self, kind: &str, expires_at: i64) -> Reading {
         self.resets
-            .push(json!({"kind": "weekly", "expiresAt": expires_at,
+            .push(json!({"kind": kind, "expiresAt": expires_at,
             "remaining": 1, "usable": true}));
         self
     }
@@ -163,14 +167,19 @@ impl Recorded {
     }
 
     fn hints(&self) -> Result<Hints> {
+        let mut config = Config::empty();
+        self.add_to(&mut config, "3f9a1c2e")?;
+        Ok(config.hints().clone())
+    }
+
+    fn add_to(&self, config: &mut Config, id: &str) -> Result<()> {
         let accounts: BTreeSet<Uuid> = self
             .accounts
             .iter()
             .map(|id| Uuid::from_u128(*id))
             .collect();
-        let mut config = Config::empty();
         config.apply(ConfigEdit::AddHint {
-            id: HintId::parse("3f9a1c2e")?,
+            id: HintId::parse(id)?,
             hint: Box::new(Hint {
                 provider: self.provider,
                 accounts,
@@ -184,7 +193,7 @@ impl Recorded {
                 created_at: Timestamp(ANNOUNCED),
             }),
         })?;
-        Ok(config.hints().clone())
+        Ok(())
     }
 }
 
@@ -318,6 +327,47 @@ fn each_time_form_sets_the_deadline_and_only_uncertain_forms_start_at_once() -> 
         (Timestamp(TUESDAY), StartState::By),
         "between stops ordering after its end"
     );
+    Ok(())
+}
+
+#[test]
+fn an_uncertain_hint_can_start_spending_before_the_selected_hint_requires_it() -> Result<()> {
+    let readings = fleet();
+    let deadline = Timestamp(ANNOUNCED + 20 * HOUR);
+    let exact = Recorded::new(HintTime::At(deadline));
+    let uncertain_time = HintTime::By(Timestamp(ANNOUNCED + 21 * HOUR));
+    for (exact_id, uncertain_id) in [("3f9a1c2e", "4f9a1c2e"), ("4f9a1c2e", "3f9a1c2e")] {
+        let mut config = Config::empty();
+        exact.add_to(&mut config, exact_id)?;
+        let fixed = row(
+            &view_of(&readings, config.hints().clone(), ANNOUNCED)?,
+            THREE,
+        )?;
+        assert_eq!(fixed.start, StartState::By);
+        let mut unrelated = Recorded::new(uncertain_time);
+        unrelated.accounts = vec![ONE];
+        unrelated.add_to(&mut config, "5f9a1c2e")?;
+        assert_eq!(
+            row(
+                &view_of(&readings, config.hints().clone(), ANNOUNCED)?,
+                THREE,
+            )?
+            .start,
+            StartState::By
+        );
+
+        Recorded::new(uncertain_time).add_to(&mut config, uncertain_id)?;
+        let joint = row(
+            &view_of(&readings, config.hints().clone(), ANNOUNCED)?,
+            THREE,
+        )?;
+        assert_eq!(joint.deadline_at, deadline);
+        assert_eq!(
+            joint.expected.ok_or("no expected mark")?.hint.as_str(),
+            exact_id
+        );
+        assert_eq!(joint.start, StartState::Now);
+    }
     Ok(())
 }
 
@@ -557,6 +607,44 @@ fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first
     );
     assert_eq!(hinted.len(), 1, "{hinted:?}");
     assert!(hinted.iter().all(kept), "{hinted:?}");
+    Ok(())
+}
+
+#[test]
+fn only_the_saved_reset_that_fits_is_held_when_two_kinds_share_an_expiry() -> Result<()> {
+    for (hours_after_hint, held_count) in [(25, 1), (48, 2)] {
+        let expires = T + hours_after_hint * HOUR;
+        let readings = [Reading::codex(ONE, "one@example.com", 100.0)
+            .reset_kind("full", expires)
+            .reset(expires)];
+        let view = view_of(&readings, Recorded::by_t().hints()?, ANNOUNCED)?;
+        let steps = row(&view, ONE)?.steps;
+        let mut saved: Vec<_> = steps
+            .iter()
+            .filter(|step| step.kind == SpendKind::ResetCredit)
+            .collect();
+        saved.sort_unstable_by(|left, right| left.spendable.cmp(&right.spendable));
+        let labels: Vec<_> = saved.iter().map(|step| step.spendable.as_str()).collect();
+        assert_eq!(labels, ["1 ready full reset", "1 ready weekly reset"]);
+        assert!(
+            saved
+                .iter()
+                .all(|step| step.deadline_at == Timestamp(expires))
+        );
+        let held = saved
+            .iter()
+            .filter(|step| {
+                step.recommendation
+                    .contains("Keep until after the expected reset")
+            })
+            .count();
+        let claimable = saved
+            .iter()
+            .filter(|step| step.recommendation.contains("Claim"))
+            .count();
+        assert_eq!(held, held_count, "{steps:?}");
+        assert_eq!(claimable, 2 - held_count, "{steps:?}");
+    }
     Ok(())
 }
 

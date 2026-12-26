@@ -147,6 +147,7 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
                     kind: evaluation.hint.kind,
                     time,
                     at,
+                    uncertain_start: (time.form() != HintForm::At).then_some(time.start()),
                 };
                 project(account, &deadline, landing_starts(evaluation.hint), now);
                 if expected.as_ref().is_none_or(|other| at < other.at) {
@@ -270,17 +271,27 @@ fn project(
         .flat_map(|tree| std::iter::once(&mut tree.root).chain(tree.children.iter_mut()))
         .chain(account.hidden_meters.iter_mut());
     for meter in meters {
-        let sooner = meter
-            .expected
-            .as_ref()
-            .is_none_or(|other| expected.at < other.at);
-        if sooner
-            && covers(meter, expected.at)
-            && !exhausted(meter)
-            && !was_reset(resets, &meter.key, landing_from)
+        if !covers(meter, expected.at)
+            || exhausted(meter)
+            || was_reset(resets, &meter.key, landing_from)
         {
-            meter.expected = Some(expected.clone());
+            continue;
         }
+        let mut uncertain_start = expected.uncertain_start;
+        if let Some(other) = &mut meter.expected {
+            uncertain_start = uncertain_start
+                .into_iter()
+                .chain(other.uncertain_start)
+                .min();
+            if other.at <= expected.at {
+                other.uncertain_start = uncertain_start;
+                continue;
+            }
+        }
+        meter.expected = Some(ExpectedDeadline {
+            uncertain_start,
+            ..expected.clone()
+        });
     }
 }
 

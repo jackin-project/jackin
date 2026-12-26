@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
-use jackin_core::{HintForm, Timestamp};
+use jackin_core::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -335,7 +335,11 @@ struct ReadyReset<'a> {
     credits: Vec<(usize, u128)>,
 }
 
-impl ReadyReset<'_> {
+impl<'a> ReadyReset<'a> {
+    fn bucket_key(&self) -> (Timestamp, &'a str) {
+        (self.expires_at, self.kind)
+    }
+
     fn count(&self) -> u128 {
         self.credits.iter().map(|(_, count)| *count).sum()
     }
@@ -730,7 +734,7 @@ fn allocate_reset_bucket<'b>(
         let rest = bucket.take(extra);
         if let Some(existing) = per_pool[first_match]
             .iter_mut()
-            .find(|entry| entry.expires_at == rest.expires_at && entry.kind == rest.kind)
+            .find(|entry| entry.bucket_key() == rest.bucket_key())
         {
             existing.merge_credits(rest);
         } else {
@@ -1555,11 +1559,13 @@ fn mark_of(meter: &Meter) -> Option<ExpectedMark> {
 
 fn may_land_now(view: &UsageView, scope: &[&Meter]) -> bool {
     scope.iter().any(|meter| {
-        meter.expected.as_ref().is_some_and(|expected| {
-            expected.time.form() != HintForm::At
-                && seconds_left(view, expected.time.start())
-                    <= timing::full_burn_secs(meter.window_secs)
-        })
+        meter
+            .expected
+            .as_ref()
+            .and_then(|expected| expected.uncertain_start)
+            .is_some_and(|start| {
+                seconds_left(view, start) <= timing::full_burn_secs(meter.window_secs)
+            })
     })
 }
 
@@ -1576,7 +1582,7 @@ fn held_mark(
         .find(|meter| {
             expected::covers(meter, expected.at)
                 && reset_matches_meter(reset.kind, meter)
-                && held_ends(&ready, meter, expected.time.end()).contains(&reset.expires_at)
+                && holds_bucket(&ready, meter, expected.time.end(), reset.bucket_key())
         })
         .map(|meter| ExpectedMark {
             hint: expected.hint.clone(),
@@ -1586,22 +1592,26 @@ fn held_mark(
         })
 }
 
-fn held_ends(ready: &[ReadyReset<'_>], meter: &Meter, reset_at: Timestamp) -> BTreeSet<Timestamp> {
+fn holds_bucket(
+    ready: &[ReadyReset<'_>],
+    meter: &Meter,
+    reset_at: Timestamp,
+    bucket: (Timestamp, &str),
+) -> bool {
     let burn = timing::full_burn_secs(meter.window_secs);
     let mut free_at = reset_at.0;
-    let mut held = BTreeSet::new();
-    for reset in ready {
-        if !reset_matches_meter(reset.kind, meter) {
-            continue;
-        }
+    for reset in matching_resets(ready, meter) {
         let count = i64::try_from(reset.count()).unwrap_or(i64::MAX);
         let done_at = free_at.saturating_add(burn.saturating_mul(count));
-        if done_at <= reset.expires_at.0 {
+        let fits = done_at <= reset.expires_at.0;
+        if reset.bucket_key() == bucket {
+            return fits;
+        }
+        if fits {
             free_at = done_at;
-            held.insert(reset.expires_at);
         }
     }
-    held
+    false
 }
 
 fn held_reset_step(view: &UsageView, reset: &ReadyReset<'_>, mark: ExpectedMark) -> Step {

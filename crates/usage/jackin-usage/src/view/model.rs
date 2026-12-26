@@ -99,6 +99,7 @@ pub struct ExpectedDeadline {
     pub kind: HintKind,
     pub time: HintTime,
     pub at: Timestamp,
+    pub(super) uncertain_start: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
