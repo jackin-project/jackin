@@ -80,11 +80,13 @@ fn starting_steps<'a>(view: &UsageView, candidate: &'a Candidate) -> Vec<&'a Ste
             .steps
             .iter()
             .take_while(|step| step.kind != SpendKind::ResetCredit || !step.carries_work());
-        starting.extend(
-            before_a_reset
-                .filter(|step| step.kind == SpendKind::QuotaWindow)
-                .find(open),
-        );
+        let (windows, balances): (Vec<&Step>, Vec<&Step>) = before_a_reset
+            .filter(open)
+            .partition(|step| step.kind == SpendKind::QuotaWindow);
+        starting.extend(windows.first());
+        if starting.is_empty() {
+            starting.extend(balances.first());
+        }
     }
     starting
 }

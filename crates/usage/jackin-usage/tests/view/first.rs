@@ -262,3 +262,22 @@ fn a_saved_reset_that_leads_a_row_leaves_the_summary_without_a_line() {
         assert_eq!(summary(&view, 160), "");
     }
 }
+
+#[test]
+fn balances_that_are_only_urgent_together_name_the_first_one() {
+    let view = view(vec![account(
+        1,
+        "money",
+        vec![
+            balance_with_key("one", "First grant", 20.0, USD, Some(at(35 * HOUR))),
+            balance_with_key("two", "Second grant", 30.0, USD, Some(at(36 * HOUR))),
+        ],
+        Vec::new(),
+    )]);
+    let text = summary(&view, 160);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.starts_with("Now      Claude · no email · money · 20 USD · First grant"),
+        "{text}"
+    );
+}
