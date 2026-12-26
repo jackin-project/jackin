@@ -360,6 +360,43 @@ fn google(gemini: f64, claude: f64) -> Reading {
 }
 
 #[test]
+fn the_overview_counts_each_reset_window_across_duplicate_connections() -> Result<()> {
+    for (first, second, same_identity, weekly, claude) in [
+        (google(0.0, 60.0), google(80.0, 0.0), true, 1, 1),
+        (google(80.0, 0.0), google(0.0, 60.0), true, 1, 1),
+        (google(0.0, 60.0), google(0.0, 0.0), true, 1, 1),
+        (google(0.0, 60.0), google(0.0, 60.0), false, 2, 0),
+    ] {
+        let initial = google(80.0, 60.0);
+        let mut story = Story::begin(UsageProvider::Antigravity, FULL, &initial)?;
+        let other = story.db.add_with_snapshot(
+            &CriticalWrite::begin(),
+            UsageProvider::Antigravity,
+            None,
+            "one@example.com",
+            &CandidateIdentity::OAuth(Some("subject-two".into())),
+            &secret(),
+            (FULL + 60, &initial.0),
+        )?;
+        story.then(EMPTY, &first)?;
+        let version = story.db.version(other)?;
+        story.db.put_snapshot(other, version, EMPTY, &second.0)?;
+        let mut bundle = story.db.snapshot_bundle()?;
+        bundle.identities.insert(story.id, "subject-one".to_owned());
+        let identity = if same_identity { "subject-one" } else { "subject-two" };
+        bundle.identities.insert(other, identity.to_owned());
+        let shown = build_from_bundle(&bundle, &ViewFilter::default(), Timestamp(EMPTY + 60), 0);
+        let text = render::plain(&observed_lines(&shown, 200));
+        assert!(text.contains("Resets seen (2)"), "{text}");
+        assert_eq!(text.matches("· Weekly").count(), weekly, "{text}");
+        assert_eq!(text.matches("80 percent came back").count(), weekly, "{text}");
+        assert_eq!(text.matches("· Claude Weekly").count(), claude, "{text}");
+        assert_eq!(text.matches("60 percent came back").count(), claude, "{text}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_reset_of_one_window_leaves_the_hint_for_the_other() -> Result<()> {
     for (gemini, later, expected) in [
         (5.0, 5.0, HintStatus::Active),

@@ -801,17 +801,19 @@ fn tone(reset: &ObservedReset) -> Tone {
 pub fn observed_lines(view: &UsageView, columns: usize) -> Vec<Line> {
     let shown: Vec<(&ProviderGroup, &AccountQuota, &ObservedReset)> = view
         .accounts()
-        .filter(|(group, account)| {
-            !group
-                .accounts
-                .iter()
-                .take_while(|other| other.id != account.id)
-                .any(|other| account.duplicates.contains(&other.id) && !other.observed.is_empty())
-        })
         .flat_map(|(group, account)| {
             account
                 .observed
                 .iter()
+                .filter(move |reset| {
+                    !group
+                        .accounts
+                        .iter()
+                        .take_while(|other| other.id != account.id)
+                        .filter(|other| account.duplicates.contains(&other.id))
+                        .flat_map(|other| &other.observed)
+                        .any(|other| other.window == reset.window)
+                })
                 .map(move |reset| (group, account, reset))
         })
         .collect();
