@@ -152,7 +152,7 @@ impl Pace {
         Self { start, burns }
     }
 
-    fn required_rate(&self) -> Option<f64> {
+    fn required_burn(&self) -> Option<(f64, Timestamp)> {
         self.burns
             .iter()
             .map(|burn| {
@@ -163,9 +163,9 @@ impl Pace {
                     .map(|other| other.windows)
                     .sum();
                 let hours = burn.due.0.saturating_sub(self.start.0).max(1) as f64 / 3600.0;
-                windows * 100.0 / hours
+                (windows * 100.0 / hours, burn.due)
             })
-            .max_by(f64::total_cmp)
+            .max_by(|left, right| left.0.total_cmp(&right.0))
     }
 }
 
@@ -231,7 +231,16 @@ impl Step {
     }
 
     pub(super) fn required_rate(&self) -> Option<f64> {
-        self.pace.as_ref().and_then(Pace::required_rate)
+        self.required_burn().map(|(rate, _)| rate)
+    }
+
+    pub(super) fn required_burn(&self) -> Option<(f64, Timestamp)> {
+        self.pace.as_ref().and_then(Pace::required_burn)
+    }
+
+    pub(super) fn is_due_now(&self, now: Timestamp) -> bool {
+        self.work
+            .is_some_and(|work| work.due.0.saturating_sub(work.secs) <= now.0)
     }
 
     pub(super) fn window(&self, now: Timestamp) -> (Timestamp, Timestamp) {
@@ -2499,7 +2508,7 @@ fn assign_ranks(mut candidates: &mut [Candidate]) {
     }
 }
 
-fn route_plan_prefix(route: SpendRoute) -> &'static str {
+pub(super) fn route_plan_prefix(route: SpendRoute) -> &'static str {
     match route {
         SpendRoute::RunningClient => "",
         SpendRoute::ApiKey => "[API key] ",
@@ -2564,6 +2573,15 @@ pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         lines.extend(expected);
     }
     lines
+}
+
+pub(super) fn windows_start_now(now: Timestamp, steps: &[Step]) -> bool {
+    let jobs: Vec<Job> = steps
+        .iter()
+        .filter(|step| step.kind != SpendKind::ExpiringBalance)
+        .filter_map(|step| step.job(now))
+        .collect();
+    timing::timeline(now, &jobs).is_some_and(|timeline| timeline.start_by <= now)
 }
 
 pub fn pace_text(rate: f64) -> String {

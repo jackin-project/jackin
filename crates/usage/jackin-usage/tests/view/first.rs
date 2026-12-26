@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_usage::accounts::FailureKind;
+use jackin_usage::accounts::{FailureKind, UsageProvider};
 use jackin_usage::state::{FreshnessState, LastOutcome};
 use jackin_usage::view::render;
 use jackin_usage::view::{
@@ -9,7 +9,7 @@ use jackin_usage::view::{
     spend_summary_lines,
 };
 
-use super::priority::{account, at, balance, meter, reset, view};
+use super::priority::{account, at, balance, balance_with_key, meter, provider_view, reset, view};
 use super::{NOW, Result};
 
 const HOUR: i64 = 3_600;
@@ -72,7 +72,7 @@ fn the_summary_names_what_to_start_and_what_to_claim_now() {
         "{text}"
     );
     assert!(
-        text.contains("money · 20 USD · Prepaid · until Wed 10:37"),
+        text.contains("money · 20 USD · Prepaid · [API key] until Wed 10:37"),
         "{text}"
     );
     assert!(lines[2].starts_with("Claim    "), "{text}");
@@ -218,4 +218,77 @@ fn the_shown_pace_is_exact_on_a_tenth_and_rounds_up_above_it() {
         let text = render::plain(&spend_priority_lines(&view, &Ctx::new(160)));
         assert!(text.contains(&format!("· {shown}")), "{left}: {text}");
     }
+}
+
+fn kimi(booster_at: i64, used: f64, weekly_at: i64) -> UsageView {
+    provider_view(
+        UsageProvider::Kimi,
+        vec![account(
+            1,
+            "weekly budget",
+            vec![balance_with_key(
+                "booster",
+                "Booster balance",
+                25.0,
+                USD,
+                Some(at(booster_at)),
+            )],
+            vec![meter("Weekly", Role::Overall, used, Some(at(weekly_at)))],
+        )],
+    )
+}
+
+#[test]
+fn a_line_under_now_takes_all_its_parts_from_one_step() {
+    let booster = "Now      Kimi · no email · weekly budget · 25 USD · Booster · until 23:37";
+    let text = summary(&kimi(HOUR, 0.59, 2 * DAY), 160);
+    assert_eq!(text.trim_end(), booster);
+
+    let both = summary(&kimi(HOUR, 0.5, 5 * HOUR), 160);
+    let lines: Vec<_> = both.lines().map(str::trim_end).collect();
+    assert_eq!(lines.len(), 2, "{both}");
+    assert_eq!(lines[0], booster);
+    assert_eq!(
+        lines[1].trim_start(),
+        "Kimi · no email · weekly budget · Weekly 50% used · needs 10.0%/h until Wed 03:37"
+    );
+}
+
+#[test]
+fn a_saved_reset_is_claimed_only_at_the_cap_or_when_it_would_be_lost() {
+    let monthly = |used, count, expires| {
+        let month = Meter {
+            window_secs: Some(30 * 86_400),
+            ..meter("Monthly", Role::Overall, used, Some(at(20 * DAY)))
+        };
+        let saved = vec![reset("full", at(expires), count)];
+        summary(&view(vec![account(1, "saver", saved, vec![month])]), 160)
+    };
+    for (name, used, expires) in [
+        ("unused", 0.0, 2 * DAY),
+        ("unused at the last hour", 0.0, HOUR),
+        ("99 percent, far", 0.99, 12 * DAY),
+        ("99 percent, cap comes first", 0.99, 20 * HOUR),
+        ("half used, days left", 0.5, 3 * DAY),
+    ] {
+        let text = monthly(used, 1, expires);
+        assert!(!text.contains("Claim"), "{name}: {text}");
+    }
+    assert_eq!(monthly(0.0, 1, 2 * DAY), "");
+    let capped = monthly(1.0, 1, 2 * DAY);
+    assert!(
+        capped.contains("Claim    Claude · no email · saver · 1 ready full reset · by Thu 22:37"),
+        "{capped}"
+    );
+    assert!(monthly(1.0, 2, 2 * DAY).contains("claim one of 2 ready full resets"));
+    let last = monthly(0.5, 1, 3 * HOUR);
+    assert!(
+        last.contains(
+            "1 ready full reset · expires before the window is used up · claim last, by Wed 01:37"
+        ),
+        "{last}"
+    );
+    let saved = vec![reset("full", at(HOUR), 1)];
+    let unknown = summary(&view(vec![account(1, "saver", saved, Vec::new())]), 160);
+    assert!(!unknown.contains("Claim"), "{unknown}");
 }
