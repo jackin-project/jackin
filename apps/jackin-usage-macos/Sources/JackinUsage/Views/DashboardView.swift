@@ -10,6 +10,7 @@ struct DashboardView: View {
     @Environment(LayoutStore.self) private var layout
     @Environment(PopoverState.self) private var popover
     @Environment(\.reduceAnimations) private var reduceAnimations
+    @Environment(\.slideClock) private var slideClock
     @State private var reorderLift: ReorderLift?
     @State private var animatedHeight: CGFloat = 0
     @State private var slideStartHeight: CGFloat = 0
@@ -61,7 +62,7 @@ struct DashboardView: View {
                     isOpening = true
                     openingSlideID = popover.screenSlideID
                     Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(300))
+                        try? await slideClock.sleep(for: .milliseconds(300))
                         isOpening = false
                     }
                 } else {
@@ -90,9 +91,7 @@ struct DashboardView: View {
                 let destination = popover.screen
                 Task { @MainActor in
                     if let target = heightTarget(for: destination) { setHeightTarget(target) }
-                    withAnimation(Motion.navigation, completionCriteria: .removed) {
-                        slideProgress = 1
-                    } completion: {
+                    slideClock.run($slideProgress, to: 1, animation: Motion.navigation) {
                         if popover.screenSlideID == id { settledSlideID = id }
                     }
                 }
@@ -128,7 +127,7 @@ struct DashboardView: View {
         guard !reduceAnimations, !isSliding else { return }
         restartSlideProgress()
         Task { @MainActor in
-            withAnimation(Motion.navigation) { slideProgress = 1 }
+            slideClock.run($slideProgress, to: 1, animation: Motion.navigation, completion: nil)
         }
     }
 
