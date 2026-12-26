@@ -15,15 +15,18 @@ const TAG_WIDTH: usize = 9;
 const NAMES_SHOWN: usize = 3;
 
 pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    summary_lines(view, ctx, false)
+    summary_lines(view, *ctx, false, &spend_priority_candidates(view))
 }
 
-pub(super) fn dashboard_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    summary_lines(view, ctx, true)
+pub(super) fn dashboard_summary_lines(
+    view: &UsageView,
+    ctx: Ctx,
+    candidates: &[Candidate],
+) -> Vec<Line> {
+    summary_lines(view, ctx, true, candidates)
 }
 
-fn summary_lines(view: &UsageView, ctx: &Ctx, compact: bool) -> Vec<Line> {
-    let candidates = spend_priority_candidates(view);
+fn summary_lines(view: &UsageView, ctx: Ctx, compact: bool, candidates: &[Candidate]) -> Vec<Line> {
     let mut now: Vec<Vec<Part>> = candidates
         .iter()
         .flat_map(|candidate| {

@@ -1,4 +1,4 @@
-[bold]Usage[/] · Sat 19 Dec 2026 12:41 (+07) · 5 accounts · 3 providers
+[bold]Usage[/] · Sat 19 Dec 2026 12:41 (+07) · 7 accounts · 3 providers
 
 [bold]Announcements (your hints)[/][dim] · remove: jackin usage hint rm <id>[/]
   [bold]Claude · assumed refill around Mon 21 Dec 07:00[/] · in about 1d 18h
@@ -13,18 +13,25 @@
 
 [bold]Now      [/]OpenAI[bold] · north@example.test[/] · Weekly[bold] · until Sun 07:00[/] · needs 3.7%/h
 [bold]         [/]OpenAI[bold] · south@example.test[/] · Weekly[bold] · until Sun 07:00[/] · needs 3.5%/h
-[yellow]Look at  [/][yellow]5 old readings[/]
+[yellow]Look at  [/][yellow]7 old readings[/]
 
-[yellow]Stale[/]  all 5 readings, fetched 1h 0m ago · jackin usage refresh
+[bold]Needs attention (1)[/]
+[yellow]EXPIRING  [/]  OpenAI API · billing-with-a-long-identity@example.test
+            Wallet 12 USD · expires 22 Dec (in 3d)
+[yellow]Stale[/]  all 7 readings, fetched 1h 0m ago · jackin usage refresh
 
-[bold]Spend first (4)[/]
+[bold]Spend first (6)[/]
   [bold]#[/]  [bold]Account[/]                                                                         [bold]Spend[/]             [bold]Start[/]            [bold]Until[/]           [bold]Time left[/]  [bold]Needs[/]    [bold]Pace[/]
   [bold]1[/]  OpenAI · north@example.test                                                     Weekly 34% used   [bold]now[/]              Sun 07:00 hint    [yellow]18h 19m[/]   [yellow]~16h[/]  [yellow]3.7%/h[/]
   [bold]1[/]  OpenAI · south@example.test                                                     Weekly 36% used   [bold]now[/]              Sun 07:00 hint    [yellow]18h 19m[/]   [yellow]~15h[/]  [yellow]3.5%/h[/]
   [bold]2[/]  Claude · west@example.test                                                      Weekly >99% used  by Mon 06:59     Mon 07:00 hint     [yellow]1d 18h[/]    [yellow]~1m[/]  [yellow]0.1%/h[/]
      [yellow]1. Burn weekly; needs ~1m[/]
-     [dim]└─ [/]1 ready weekly reset · in 6d 0h · Fri 12:41[dim] · 2. Keep until after the expected reset; claim at cap, before Fri 12:41[/]
+     [dim]└─ [/]1 ready weekly reset · in 6d 0h · Fri 12:41 · 2. Keep until after the expected reset; claim at cap, before Fri 12:41
   [bold]3[/]  OpenAI API · billing-with-a-long-identity@example.test                          500 USD Balance   by 28 Dec 12:41  [yellow]29 Dec[/]             [yellow]10d 0h[/]      [yellow]-[/]       [yellow]-[/]
+     [yellow][API key] Spend before 29 Dec[/]
+  [bold]3[/]  OpenAI API · billing-with-an-extra-long-identity@example.a                      500 USD Balance   by 28 Dec 12:41  [yellow]29 Dec[/]             [yellow]10d 0h[/]      [yellow]-[/]       [yellow]-[/]
+     [yellow][API key] Spend before 29 Dec[/]
+  [bold]3[/]  OpenAI API · billing-with-an-extra-long-identity@example.b                      500 USD Balance   by 28 Dec 12:41  [yellow]29 Dec[/]             [yellow]10d 0h[/]      [yellow]-[/]       [yellow]-[/]
      [yellow][API key] Spend before 29 Dec[/]
   [dim]Ordered by latest safe start · Equal ranks can run in parallel · Needs: burn time if a full weekly window takes 24h[/]
   [dim]Pace: %/h that uses the window up in time · until … hint: your hint, not the provider[/]
@@ -48,12 +55,15 @@
 │          │                    │ [dim]└─ [/]Session      │ [green]█[/][dim]░░░░░░░[/]  10% │ [red]3h 0m[/] │ Today 15:41               │             │
 └──────────┴────────────────────┴─────────────────┴───────────────┴───────┴───────────────────────────┴─────────────┘
 
-[bold]Balances (1)[/]
-┌────────────┬───────────────────────────────────────────┬─────────┬─────────┬────────┬────────┬─────────────┐
-│ [bold]Provider  [/] │ [bold]Account                                  [/] │ [bold]Wallet [/] │ [bold]Balance[/] │ [bold]    In[/] │ [bold]Date  [/] │ [bold]Updated    [/] │
-├────────────┼───────────────────────────────────────────┼─────────┼─────────┼────────┼────────┼─────────────┤
-│ OpenAI API │ [bold]billing-with-a-long-identity@example.test[/] │ Balance │ [bold]500 USD[/] │ [yellow]10d 0h[/] │ [yellow]29 Dec[/] │ [dim]stale 1h 0m[/] │
-└────────────┴───────────────────────────────────────────┴─────────┴─────────┴────────┴────────┴─────────────┘
+[bold]Balances (4)[/]
+┌────────────┬───────────────────────────────────────────────┬─────────┬─────────┬────────┬───────────┬─────────────┐
+│ [bold]Provider  [/] │ [bold]Account                                      [/] │ [bold]Wallet [/] │ [bold]Balance[/] │ [bold]    In[/] │ [bold]Date     [/] │ [bold]Updated    [/] │
+├────────────┼───────────────────────────────────────────────┼─────────┼─────────┼────────┼───────────┼─────────────┤
+│ OpenAI API │ [bold]billing-with-a-long-identity@example.test    [/] │ Wallet  │ [bold] 12 USD[/] │ [yellow] 3d 0h[/] │ [yellow]Tue 12:41[/] │ [dim]stale 1h 0m[/] │
+│ OpenAI API │ [bold]billing-with-a-long-identity@example.test    [/] │ Balance │ [bold]500 USD[/] │ [yellow]10d 0h[/] │ [yellow]29 Dec   [/] │ [dim]stale 1h 0m[/] │
+│ OpenAI API │ [bold]billing-with-an-extra-long-identity@example.a[/] │ Balance │ [bold]500 USD[/] │ [yellow]10d 0h[/] │ [yellow]29 Dec   [/] │ [dim]stale 1h 0m[/] │
+│ OpenAI API │ [bold]billing-with-an-extra-long-identity@example.b[/] │ Balance │ [bold]500 USD[/] │ [yellow]10d 0h[/] │ [yellow]29 Dec   [/] │ [dim]stale 1h 0m[/] │
+└────────────┴───────────────────────────────────────────────┴─────────┴─────────┴────────┴───────────┴─────────────┘
 
 [bold]Usage[/] · Sat 19 Dec 2026 12:41 (+07) · 3 accounts · 1 provider
 

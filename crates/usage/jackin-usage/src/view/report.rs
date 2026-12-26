@@ -10,6 +10,7 @@ use super::model::{
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, DeadlineKind, Part};
 use super::{accounts, balances, expected, first, observed, priority};
+use crate::accounts::FailureKind;
 use crate::fx;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
@@ -46,13 +47,18 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
             ctx.columns(),
         ));
     }
+    let candidates = if kind == Report::Details {
+        Vec::new()
+    } else {
+        priority::spend_priority_candidates(view)
+    };
     if kind != Report::Details {
         let announcements = expected::announcement_lines(view, ctx.columns());
         if !announcements.is_empty() {
             lines.push(Line::blank());
             lines.extend(announcements);
         }
-        let summary = first::dashboard_summary_lines(view, ctx);
+        let summary = first::dashboard_summary_lines(view, *ctx, &candidates);
         if !summary.is_empty() {
             lines.push(Line::blank());
             lines.extend(summary);
@@ -60,7 +66,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
     }
     let mut before = Vec::new();
     if kind != Report::Details {
-        before.extend(attention_lines(view, ctx));
+        before.extend(render_attention(view, *ctx, &candidates));
     }
     before.extend(stale_lines(view, ctx));
     if !before.is_empty() {
@@ -68,7 +74,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         lines.extend(before);
     }
     if kind != Report::Details {
-        let spend = priority::dashboard_priority_lines(view, ctx);
+        let spend = priority::dashboard_priority_lines(view, *ctx, &candidates);
         if !spend.is_empty() {
             lines.push(Line::blank());
             lines.extend(spend);
@@ -355,47 +361,83 @@ struct CliAttentionRow {
     deadline_at: Option<Timestamp>,
 }
 
-fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
+fn cli_failure_row(view: &UsageView, id: uuid::Uuid) -> Option<CliAttentionRow> {
+    let (group, account) = view.account(id)?;
+    let LastOutcome::Failed {
+        kind,
+        message,
+        retry_at,
+        failed_at,
+        ..
+    } = &account.outcome
+    else {
+        return None;
+    };
+    let command = text::failure_recovery_command(account, text::IdForm::Hyphenated);
+    let mut detail = message.clone();
+    if command.is_some()
+        && account.acquisition == AcquisitionMode::BrowserCapture
+        && !message.to_ascii_lowercase().contains("browser capture")
+    {
+        detail.push_str(" · browser capture needed");
+    }
+    if let Some(at) = failed_at {
+        let date = text::date(Timestamp(*at), view.now, view.utc_offset_secs);
+        detail.push_str(&format!(" · since {date}"));
+    }
+    if let Some(at) = retry_at {
+        let at = Timestamp(*at);
+        let date = text::deadline_date(at, view.now, view.utc_offset_secs);
+        match account.acquisition {
+            AcquisitionMode::PolledApi if at > view.now => {
+                let left = text::rel(at.0.saturating_sub(view.now.0));
+                detail.push_str(&format!(" · next retry in {left} · {date}"));
+            }
+            AcquisitionMode::PolledApi => {
+                detail.push_str(&format!(" · retry due since {date}"));
+            }
+            AcquisitionMode::BrowserCapture
+                if *kind == FailureKind::RateLimited && at > view.now =>
+            {
+                detail.push_str(&format!(" · capture held until {date}"));
+            }
+            AcquisitionMode::BrowserCapture | AcquisitionMode::PushStatusLine => {}
+        }
+    }
+    Some(CliAttentionRow {
+        tag: "FAILING",
+        tone: Tone::Crit,
+        provider: group.name,
+        account: text::account_identity_text(group, account),
+        detail,
+        command,
+        deadline_at: None,
+    })
+}
+
+fn cli_expiry_row(view: &UsageView, item: &Attention, id: uuid::Uuid) -> Option<CliAttentionRow> {
+    let (group, account) = view.account(id)?;
+    let entry = attention_text(view, item)?;
+    Some(CliAttentionRow {
+        tag: entry.tag,
+        tone: entry.tone,
+        provider: group.name,
+        account: text::account_identity_text(group, account),
+        detail: entry.detail,
+        command: None,
+        deadline_at: None,
+    })
+}
+
+fn cli_attention_rows(
+    view: &UsageView,
+    candidates: &[priority::Candidate],
+) -> Vec<CliAttentionRow> {
     let mut rows = Vec::new();
     for item in &view.attention {
         match item {
             Attention::Failing { account } => {
-                let Some((group, account)) = view.account(*account) else {
-                    continue;
-                };
-                let LastOutcome::Failed {
-                    message,
-                    retry_at,
-                    failed_at,
-                    ..
-                } = &account.outcome
-                else {
-                    continue;
-                };
-                let command = text::failure_recovery_command(account, text::IdForm::Hyphenated);
-                let detail = if command.is_some()
-                    && account.acquisition == AcquisitionMode::BrowserCapture
-                    && !message.to_ascii_lowercase().contains("browser capture")
-                {
-                    format!("{message} · browser capture needed")
-                } else {
-                    message.clone()
-                };
-                let detail = if let Some(at) = failed_at {
-                    let date = text::date(Timestamp(*at), view.now, view.utc_offset_secs);
-                    format!("{detail} · since {date}")
-                } else {
-                    detail
-                };
-                rows.push(CliAttentionRow {
-                    tag: "FAILING",
-                    tone: Tone::Crit,
-                    provider: group.name,
-                    account: text::account_identity_text(group, account),
-                    detail,
-                    command,
-                    deadline_at: retry_at.map(Timestamp),
-                });
+                rows.extend(cli_failure_row(view, *account));
             }
             Attention::Claimable { accounts, meter } => {
                 let Some(first_id) = accounts.first() else {
@@ -482,7 +524,18 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                     deadline_at: None,
                 });
             }
-            Attention::NearLimit { .. } | Attention::ExpiringBalance { .. } => {}
+            Attention::ExpiringBalance { account, key } => {
+                if !candidates.iter().any(|candidate| {
+                    candidate.row.account_id == *account
+                        && candidate
+                            .steps
+                            .iter()
+                            .any(|step| step.balance_key.as_ref() == Some(key))
+                }) {
+                    rows.extend(cli_expiry_row(view, item, *account));
+                }
+            }
+            Attention::NearLimit { .. } => {}
         }
     }
     for (group, account) in view.accounts() {
@@ -511,7 +564,11 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
 }
 
 pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    let entries = cli_attention_rows(view);
+    render_attention(view, *ctx, &priority::spend_priority_candidates(view))
+}
+
+fn render_attention(view: &UsageView, ctx: Ctx, candidates: &[priority::Candidate]) -> Vec<Line> {
+    let entries = cli_attention_rows(view, candidates);
     if entries.is_empty() {
         return Vec::new();
     }

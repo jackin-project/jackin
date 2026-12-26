@@ -8,7 +8,7 @@ Look at  1 failed reading · Google AI · personal@example.com #a0000014
 
 Needs attention (3)
 FAILING     Google AI · personal@example.com #a0000014
-            HTTP 403 SERVICE_DISABLED · since 23 Nov · now · 23 Nov
+            HTTP 403 SERVICE_DISABLED · since 23 Nov · retry due since 23 Nov
 
 DUPLICATE   Google AI · personal@example.com #a0000014
             Duplicate of #a0000013

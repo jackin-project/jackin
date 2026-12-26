@@ -1,4 +1,4 @@
-Usage · Sat 19 Dec 2026 12:41 (+07) · 5 accounts · 3 providers
+Usage · Sat 19 Dec 2026 12:41 (+07) · 7 accounts · 3 providers
 
 Announcements (your hints) · remove: jackin usage hint rm <id>
   Claude · assumed refill around Mon 21 Dec 07:00 · in about 1d 18h
@@ -14,11 +14,14 @@ Announcements (your hints) · remove: jackin usage hint rm <id>
 
 Now      OpenAI · north@example.test · Weekly · until Sun 07:00 · needs 3.7%/h
          OpenAI · south@example.test · Weekly · until Sun 07:00 · needs 3.5%/h
-Look at  5 old readings
+Look at  7 old readings
 
-Stale  all 5 readings, fetched 1h 0m ago · jackin usage refresh
+Needs attention (1)
+EXPIRING    OpenAI API · billing-with-a-long-identity@example.test
+            Wallet 12 USD · expires 22 Dec (in 3d)
+Stale  all 7 readings, fetched 1h 0m ago · jackin usage refresh
 
-Spend first (4)
+Spend first (6)
   1  OpenAI · north@example.test · Weekly 34% used
      Start now · until Sun 07:00 (hint) · 18h 19m left · needs ~16h · 3.7%/h
   1  OpenAI · south@example.test · Weekly 36% used
@@ -30,6 +33,14 @@ Spend first (4)
      └─ 1 ready weekly reset · in 6d 0h · Fri 12:41
         2. Keep until after the expected reset; claim at cap, before Fri 12:41
   3  OpenAI API · billing-with-a-long-identity@example.test · 500 USD Balance
+     Start by 28 Dec 12:41 · until 29 Dec · 10d 0h left
+     [API key] Spend before 29 Dec
+  3  OpenAI API · billing-with-an-extra-long-identity@example.a
+     500 USD Balance
+     Start by 28 Dec 12:41 · until 29 Dec · 10d 0h left
+     [API key] Spend before 29 Dec
+  3  OpenAI API · billing-with-an-extra-long-identity@example.b
+     500 USD Balance
      Start by 28 Dec 12:41 · until 29 Dec · 10d 0h left
      [API key] Spend before 29 Dec
   Ordered by latest safe start · Equal ranks can run in parallel
@@ -58,10 +69,15 @@ OpenAI                                                                3 accounts
                      at limit · hint Sun 07:00
     └─ Session       █░░░░░░░  10% used   3h 0m  Today 15:41
 
-Balances (1)
+Balances (4)
 
-OpenAI API                                                             1 account
+OpenAI API                                                            3 accounts
   billing-with-a-long-identity@example.test                          stale 1h 0m
+    Wallet  12 USD  3d 0h · Tue 12:41
+    Balance  500 USD  10d 0h · 29 Dec
+  billing-with-an-extra-long-identity@example.a                      stale 1h 0m
+    Balance  500 USD  10d 0h · 29 Dec
+  billing-with-an-extra-long-identity@example.b                      stale 1h 0m
     Balance  500 USD  10d 0h · 29 Dec
 
 Usage · Sat 19 Dec 2026 12:41 (+07) · 3 accounts · 1 provider

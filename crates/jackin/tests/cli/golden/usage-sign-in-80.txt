@@ -1,15 +1,16 @@
 Usage · Tue 24 Nov 2026 22:37 (+07) · 3 accounts · 2 providers
 
+Now      No spending scheduled
 Look at  2 failed readings
 
 Needs attention (3)
 FAILING     Claude · work@example.com
-            the credential is missing; sign in again · since 24 Nov
+            the credential is missing; sign in again · since 24 Nov · next retry
             in 59m · Today 23:36
            ↳ jackin account usage reconnect a0000001-0000-4000-8000-000000000001
 
 FAILING     Google AI · personal@example.com #a0000003
-            refresh timed out · since 24 Nov · in 4m · Today 22:41
+            refresh timed out · since 24 Nov · next retry in 4m · Today 22:41
 
 DUPLICATE   Google AI · personal@example.com #a0000003
             Duplicate of #a0000002

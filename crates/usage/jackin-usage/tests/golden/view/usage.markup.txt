@@ -7,7 +7,7 @@
 
 [bold]Needs attention (2)[/]
 [red]FAILING   [/]  Google AI · personal@example.com #a0000014
-            HTTP 403 SERVICE_DISABLED · since 23 Nov[red] · now · 23 Nov[/]
+            HTTP 403 SERVICE_DISABLED · since 23 Nov · retry due since 23 Nov
 
 [yellow]DUPLICATE [/]  Google AI · personal@example.com #a0000014
             Duplicate of #a0000013

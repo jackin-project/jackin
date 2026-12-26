@@ -9,7 +9,7 @@ Look at  1 failed reading
 Needs attention (2)
 FAILING     Google AI · personal@example.com #a0000014
             the credential is missing; sign in again · since
-            23 Nov · in 10m · Today 22:47
+            23 Nov · next retry in 10m · Today 22:47
 jackin account usage reconnect a0000014-0000-4000-8000-000000000014
 
 DUPLICATE   Google AI · personal@example.com #a0000014

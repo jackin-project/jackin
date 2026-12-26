@@ -177,6 +177,7 @@ pub(super) struct Unlock {
 
 pub(super) struct Step {
     pub(super) kind: SpendKind,
+    pub(super) balance_key: Option<String>,
     remaining: Remaining,
     spendable_spans: Vec<Span>,
     pub(super) plain_label: String,
@@ -2357,6 +2358,7 @@ fn quota_step(
     };
     Step {
         kind: SpendKind::QuotaWindow,
+        balance_key: None,
         remaining: Remaining::Fraction(quota.left),
         spendable_spans: vec![
             Span::plain(format!("{name}  ")),
@@ -2406,6 +2408,7 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
     }
     Step {
         kind: SpendKind::ExpiringBalance,
+        balance_key: Some(balance.key.to_owned()),
         remaining: balance.remaining,
         spendable_spans,
         plain_label,
@@ -2448,6 +2451,7 @@ fn reset_step(
     let reset_credits = reset.credits.clone();
     Step {
         kind: SpendKind::ResetCredit,
+        balance_key: None,
         remaining: Remaining::Count(count),
         spendable_spans: vec![Span::new(&plain_label, spendable_tone)],
         plain_label,
@@ -2633,6 +2637,17 @@ fn dashboard_fields(view: &UsageView, candidate: &Candidate) -> [Span; 8] {
     ]
 }
 
+fn dashboard_plan_tone(step: &Step) -> Tone {
+    if step.kind == SpendKind::ResetCredit
+        && step.plan_tone == Tone::Dim
+        && (step.is_obligation() || step.expected.is_some())
+    {
+        Tone::Plain
+    } else {
+        step.plan_tone
+    }
+}
+
 fn dashboard_details(
     view: &UsageView,
     candidate: &Candidate,
@@ -2662,7 +2677,7 @@ fn dashboard_details(
         lines.extend(text::wrap_hanging(
             prefix(),
             &" ".repeat(indent),
-            &[Part::new(plan, first.plan_tone)],
+            &[Part::new(plan, dashboard_plan_tone(first))],
             columns,
         ));
     }
@@ -2679,7 +2694,12 @@ fn dashboard_details(
             ),
             Part::new(format!("{}{hint}", deadline.date), deadline.date_tone),
         ];
-        parts.extend(plan_parts(candidate, index));
+        let tone = dashboard_plan_tone(step);
+        if tone == step.plan_tone {
+            parts.extend(plan_parts(candidate, index));
+        } else {
+            parts.push(Part::new(&step.plan, tone));
+        }
         lines.extend(text::wrap_hanging(
             head,
             &" ".repeat(indent + 3),
@@ -2772,22 +2792,39 @@ fn dashboard_table(
     let mut lines = vec![dashboard_table_row(&headers, &widths)];
     let indent = widths[0] + 4;
     for (candidate, fields) in candidates.iter().zip(rows) {
-        let identity = text::split_parts(&fields[1].text, Tone::Plain);
-        let mut names = text::wrap_hanging(Vec::new(), "", &identity, widths[1]).into_iter();
-        let mut main = fields.clone();
-        main[1] = Span::plain(names.next()?.text());
-        lines.push(dashboard_table_row(&main, &widths));
-        for mut name in names {
-            name.0.insert(0, Span::plain(" ".repeat(indent)));
-            lines.push(name);
+        if fields[1].width() <= widths[1] {
+            lines.push(dashboard_table_row(fields, &widths));
+        } else {
+            let mut main = fields.clone();
+            let room = widths[1];
+            let provider = &candidate.row.provider;
+            let identity = &candidate.row.account;
+            let continuation = if text::width(provider) <= room {
+                main[1] = Span::plain(provider);
+                identity.as_str()
+            } else {
+                main[1] = Span::plain("");
+                fields[1].text.as_str()
+            };
+            lines.push(dashboard_table_row(&main, &widths));
+            let padding = " ".repeat(indent);
+            lines.extend(text::wrap_hanging(
+                vec![Span::plain(&padding)],
+                &padding,
+                &[Part::new(continuation, Tone::Plain)],
+                columns,
+            ));
         }
         lines.extend(dashboard_details(view, candidate, indent, columns, false));
     }
     Some(lines)
 }
 
-pub(super) fn dashboard_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    let candidates = spend_priority_candidates(view);
+pub(super) fn dashboard_priority_lines(
+    view: &UsageView,
+    ctx: Ctx,
+    candidates: &[Candidate],
+) -> Vec<Line> {
     let Some(last) = candidates.last() else {
         return Vec::new();
     };
@@ -2802,7 +2839,7 @@ pub(super) fn dashboard_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line>
         .map(|candidate| dashboard_fields(view, candidate))
         .collect();
     if columns >= 120
-        && let Some(table) = dashboard_table(view, &candidates, &rows, columns)
+        && let Some(table) = dashboard_table(view, candidates, &rows, columns)
     {
         lines.extend(table);
     } else {

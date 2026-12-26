@@ -479,24 +479,36 @@ fn gauge(
         let mut spans = head.clone();
         spans.extend(reset_spans(meter, view, *clock, *was));
         let mut line = Line::of(spans);
-        if line.width() <= ctx.columns() {
-            if let Some(mark) = mark {
-                if line.width() + 2 + text::width(mark) <= ctx.columns() {
-                    line.0.push(Span::new(format!("  {mark}"), Tone::Warn));
-                } else {
-                    let indent = " ".repeat(SUB_INDENT);
-                    let mut lines = vec![line];
-                    lines.extend(text::wrap_hanging(
-                        vec![Span::plain(&indent)],
-                        &indent,
-                        &[Part::new(mark, Tone::Warn)],
-                        ctx.columns(),
-                    ));
-                    return lines;
-                }
-            }
+        if line.width() > ctx.columns() {
+            continue;
+        }
+        let Some(mark) = mark else {
+            return vec![line];
+        };
+        let provider_date = (!clock).then(|| {
+            meter.resets_at.map_or_else(
+                || "provider reset not reported".to_owned(),
+                |at| text::deadline_date(at, view.now, view.utc_offset_secs),
+            )
+        });
+        if provider_date.is_none() && line.width() + 2 + text::width(mark) <= ctx.columns() {
+            line.0.push(Span::new(format!("  {mark}"), Tone::Warn));
             return vec![line];
         }
+        let indent = " ".repeat(SUB_INDENT);
+        let mut parts: Vec<_> = provider_date
+            .into_iter()
+            .map(|date| Part::new(date, Tone::Plain))
+            .collect();
+        parts.push(Part::new(mark, Tone::Warn));
+        let mut lines = vec![line];
+        lines.extend(text::wrap_hanging(
+            vec![Span::plain(&indent)],
+            &indent,
+            &parts,
+            ctx.columns(),
+        ));
+        return lines;
     }
     let mut lines = vec![Line::of(head)];
     let mut phrase = reset_phrase(meter.resets_at, view, true);

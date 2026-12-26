@@ -104,7 +104,7 @@ fn the_details_report_matches_the_golden_at_60_columns() -> Result<()> {
 #[test]
 fn the_sign_in_view_matches_the_goldens_at_60_and_80_columns() -> Result<()> {
     let seeded = Seeded::new()?;
-    let view = needing_sign_in(&seeded)?;
+    let mut view = needing_sign_in(&seeded)?;
     assert_golden(
         "tests/golden/view/usage-sign-in-60.txt",
         &text(&view, 60, Report::Usage),
@@ -119,7 +119,47 @@ fn the_sign_in_view_matches_the_goldens_at_60_and_80_columns() -> Result<()> {
         "tests/golden/view/details-sign-in-60.txt",
         &text(&view, 60, Report::Details),
         &seeded.ids(),
-    )
+    )?;
+    let failed = view
+        .groups
+        .iter_mut()
+        .flat_map(|group| &mut group.accounts)
+        .find(|account| matches!(account.outcome, LastOutcome::Failed { .. }))
+        .ok_or("failed credential fixture")?;
+    failed.acquisition = AcquisitionMode::BrowserCapture;
+    let id = failed.id;
+    for (kind, held) in [
+        (FailureKind::Timeout, false),
+        (FailureKind::RateLimited, true),
+    ] {
+        let account = view
+            .groups
+            .iter_mut()
+            .flat_map(|group| &mut group.accounts)
+            .find(|account| account.id == id)
+            .ok_or("browser account")?;
+        if let LastOutcome::Failed { kind: failure, .. } = &mut account.outcome {
+            *failure = kind;
+        }
+        let shown = text(&view, 80, Report::Usage);
+        let (_, failure) = shown.split_once("FAILING").ok_or("browser failure")?;
+        let failure = failure.split("\n\n").next().ok_or("failure body")?;
+        let failure = failure.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            failure.contains(&format!("jackin usage capture {id}")),
+            "{failure}"
+        );
+        assert_eq!(
+            failure.contains("capture held until Today 22:47"),
+            held,
+            "{failure}"
+        );
+        assert!(
+            !failure.contains("next retry") && !failure.contains("retry due since"),
+            "{failure}"
+        );
+    }
+    Ok(())
 }
 
 fn with_long_model_names(seeded: &Seeded, names: &[&str]) -> Result<UsageView> {

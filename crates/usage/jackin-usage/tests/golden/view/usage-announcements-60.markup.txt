@@ -1,4 +1,4 @@
-[bold]Usage[/] · 19 Dec 12:41 (+07) · 5 accounts · 3 providers
+[bold]Usage[/] · 19 Dec 12:41 (+07) · 7 accounts · 3 providers
 
 [bold]Announcements (your hints)[/]
   [dim]remove: jackin usage hint rm <id>[/]
@@ -23,12 +23,16 @@
          [bold]until Sun 07:00[/] · needs 3.7%/h
 [bold]         [/]OpenAI[bold] · south@example.test[/] · Weekly
          [bold]until Sun 07:00[/] · needs 3.5%/h
-[yellow]Look at  [/][yellow]5 old readings[/]
+[yellow]Look at  [/][yellow]7 old readings[/]
 
-[yellow]Stale[/]  all 5 readings, fetched 1h 0m ago
+[bold]Needs attention (1)[/]
+[yellow]EXPIRING  [/]  OpenAI API
+[dim]            [/]billing-with-a-long-identity@example.test
+            Wallet 12 USD · expires 22 Dec (in 3d)
+[yellow]Stale[/]  all 7 readings, fetched 1h 0m ago
        jackin usage refresh
 
-[bold]Spend first (4)[/]
+[bold]Spend first (6)[/]
 [bold]  1  [/]OpenAI · north@example.test · Weekly 34% used
      [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left[/]
      [yellow]needs ~16h · 3.7%/h[/]
@@ -40,9 +44,19 @@
      [yellow]1d 18h left · needs ~1m · 0.1%/h[/]
      [yellow]1. Burn weekly; needs ~1m[/]
      [dim]└─ [/]1 ready weekly reset · in 6d 0h · Fri 12:41
-[dim]        [/][dim]2. Keep until after the expected reset; claim at[/]
-[dim]        [/][dim]cap, before Fri 12:41[/]
+[dim]        [/]2. Keep until after the expected reset; claim at
+[dim]        [/]cap, before Fri 12:41
 [bold]  3  [/]OpenAI API · billing-with-a-long-identity@example.test
+[dim]     [/]500 USD Balance
+     Start by 28 Dec 12:41[yellow] · until 29 Dec · 10d 0h left[/]
+     [yellow][API key] Spend before 29 Dec[/]
+[bold]  3  [/]OpenAI API
+[dim]     [/]billing-with-an-extra-long-identity@example.a
+[dim]     [/]500 USD Balance
+     Start by 28 Dec 12:41[yellow] · until 29 Dec · 10d 0h left[/]
+     [yellow][API key] Spend before 29 Dec[/]
+[bold]  3  [/]OpenAI API
+[dim]     [/]billing-with-an-extra-long-identity@example.b
 [dim]     [/]500 USD Balance
      Start by 28 Dec 12:41[yellow] · until 29 Dec · 10d 0h left[/]
      [yellow][API key] Spend before 29 Dec[/]
@@ -57,29 +71,34 @@
 [bold]Claude[/]                                             [dim]1 account[/]
   [bold]west@example.test[/]                              [dim]stale 1h 0m[/]
     Weekly           [red]███████[/][dim]░[/] [red]>99%[/] used   3d 3h
-                     [yellow]hint Mon 07:00[/]
+                     Tue 16:00[yellow] · hint Mon 07:00[/]
     [dim]└─ [/]Weekly reset  1 ready              6d 0h  Fri 12:41
 
 [bold]OpenAI[/]                                            [dim]3 accounts[/]
   [bold]north@example.test[/]                             [dim]stale 1h 0m[/]
     Weekly           [green]███[/][dim]░░░░░[/]  34% used   3d 3h
-                     [yellow]hint Sun 07:00[/]
+                     Tue 16:00[yellow] · hint Sun 07:00[/]
     [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
 
   [bold]south@example.test[/]                             [dim]stale 1h 0m[/]
     Weekly           [green]███[/][dim]░░░░░[/]  36% used   3d 3h
-                     [yellow]hint Sun 07:00[/]
+                     Tue 16:00[yellow] · hint Sun 07:00[/]
     [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
 
   [bold]east@example.test[/]                              [dim]stale 1h 0m[/]
     Weekly           [red]████████[/] [red]100%[/] used   3d 3h
-                     [yellow]at limit · hint Sun 07:00[/]
+                     Tue 16:00[yellow] · at limit · hint Sun 07:00[/]
     [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
 
-[bold]Balances (1)[/]
+[bold]Balances (4)[/]
 
-[bold]OpenAI API[/]                                         [dim]1 account[/]
+[bold]OpenAI API[/]                                        [dim]3 accounts[/]
   [bold]billing-with-a-long-identity@example.test[/]      [dim]stale 1h 0m[/]
+    Wallet  [bold]12 USD[/]  [yellow]3d 0h[/][dim] · [/][yellow]Tue 12:41[/]
+    Balance  [bold]500 USD[/]  [yellow]10d 0h[/][dim] · [/][yellow]29 Dec[/]
+  [bold]billing-with-an-extra-long-identity@example.a[/]  [dim]stale 1h 0m[/]
+    Balance  [bold]500 USD[/]  [yellow]10d 0h[/][dim] · [/][yellow]29 Dec[/]
+  [bold]billing-with-an-extra-long-identity@example.b[/]  [dim]stale 1h 0m[/]
     Balance  [bold]500 USD[/]  [yellow]10d 0h[/][dim] · [/][yellow]29 Dec[/]
 
 [bold]Usage[/] · 19 Dec 12:41 (+07) · 3 accounts · 1 provider
@@ -251,7 +270,7 @@
 
   [bold]south@example.test[/]                            [yellow]reset 5h 52m[/]
     Weekly           [yellow]██████[/][dim]░░[/] [yellow] 80%[/] used  [yellow]2d 22h[/]
-                     [yellow]hint Sun 07:00[/]
+                     Tue 16:00[yellow] · hint Sun 07:00[/]
     [dim]└─ [/]Session       [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1h 52m ago[/]
 
 [bold]Usage[/] · 19 Dec 12:41 (+07) · 3 accounts · 2 providers
@@ -297,10 +316,10 @@
 [bold]OpenAI[/]                                            [dim]2 accounts[/]
   [bold]Account 1[/]                                      [dim]stale 1h 0m[/]
     Weekly           [green]███[/][dim]░░░░░[/]  34% used   3d 3h
-                     [yellow]hint Sun 07:00[/]
+                     Tue 16:00[yellow] · hint Sun 07:00[/]
     [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
 
   [bold]Account 2[/]                                      [dim]stale 1h 0m[/]
     Weekly           [yellow]██████[/][dim]░░[/] [yellow] 80%[/] used   3d 3h
-                     [yellow]hint Sun 07:00[/]
+                     Tue 16:00[yellow] · hint Sun 07:00[/]
     [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]

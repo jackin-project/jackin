@@ -136,9 +136,11 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
                 }
                 if let Some(label) = labels.get(&account.id) {
                     listed[position].push(label.clone());
-                    if !evaluation.landed.contains(&account.id) {
-                        pending[position].push(label.clone());
-                    }
+                }
+                if let Some(label) = labels.get(&account.id)
+                    && !evaluation.landed.contains(&account.id)
+                {
+                    pending[position].push(label.clone());
                 }
                 if evaluation.status != HintStatus::Active
                     || !evaluation.hint.kind.moves_deadlines()

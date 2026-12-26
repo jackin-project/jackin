@@ -1,4 +1,4 @@
-Usage · Sat 19 Dec 2026 12:41 (+07) · 5 accounts · 3 providers
+Usage · Sat 19 Dec 2026 12:41 (+07) · 7 accounts · 3 providers
 
 Announcements (your hints) · remove: jackin usage hint rm <id>
   Claude · assumed refill around Mon 21 Dec 07:00 · in about 1d 18h
@@ -13,11 +13,14 @@ Announcements (your hints) · remove: jackin usage hint rm <id>
 
 Now      OpenAI · north@example.test · Weekly · until Sun 07:00 · needs 3.7%/h
          OpenAI · south@example.test · Weekly · until Sun 07:00 · needs 3.5%/h
-Look at  5 old readings
+Look at  7 old readings
 
-Stale  all 5 readings, fetched 1h 0m ago · jackin usage refresh
+Needs attention (1)
+EXPIRING    OpenAI API · billing-with-a-long-identity@example.test
+            Wallet 12 USD · expires 22 Dec (in 3d)
+Stale  all 7 readings, fetched 1h 0m ago · jackin usage refresh
 
-Spend first (4)
+Spend first (6)
   #  Account                                 Spend             Start            Until           Time left  Needs    Pace
   1  OpenAI · north@example.test             Weekly 34% used   now              Sun 07:00 hint    18h 19m   ~16h  3.7%/h
   1  OpenAI · south@example.test             Weekly 36% used   now              Sun 07:00 hint    18h 19m   ~15h  3.5%/h
@@ -26,8 +29,13 @@ Spend first (4)
      └─ 1 ready weekly reset · in 6d 0h · Fri 12:41
         2. Keep until after the expected reset; claim at cap, before Fri 12:41
   3  OpenAI API                              500 USD Balance   by 28 Dec 12:41  29 Dec             10d 0h      -       -
-     billing-with-a-long-identity@example.t
-     est
+     billing-with-a-long-identity@example.test
+     [API key] Spend before 29 Dec
+  3  OpenAI API                              500 USD Balance   by 28 Dec 12:41  29 Dec             10d 0h      -       -
+     billing-with-an-extra-long-identity@example.a
+     [API key] Spend before 29 Dec
+  3  OpenAI API                              500 USD Balance   by 28 Dec 12:41  29 Dec             10d 0h      -       -
+     billing-with-an-extra-long-identity@example.b
      [API key] Spend before 29 Dec
   Ordered by latest safe start · Equal ranks can run in parallel · Needs: burn time if a full weekly window takes 24h
   Pace: %/h that uses the window up in time · until … hint: your hint, not the provider
@@ -51,12 +59,15 @@ Subscriptions (4)
 │          │                    │ └─ Session      │ █░░░░░░░  10% │ 3h 0m │ Today 15:41               │             │
 └──────────┴────────────────────┴─────────────────┴───────────────┴───────┴───────────────────────────┴─────────────┘
 
-Balances (1)
-┌────────────┬───────────────────────────────────────────┬─────────┬─────────┬────────┬────────┬─────────────┐
-│ Provider   │ Account                                   │ Wallet  │ Balance │     In │ Date   │ Updated     │
-├────────────┼───────────────────────────────────────────┼─────────┼─────────┼────────┼────────┼─────────────┤
-│ OpenAI API │ billing-with-a-long-identity@example.test │ Balance │ 500 USD │ 10d 0h │ 29 Dec │ stale 1h 0m │
-└────────────┴───────────────────────────────────────────┴─────────┴─────────┴────────┴────────┴─────────────┘
+Balances (4)
+┌────────────┬───────────────────────────────────────────────┬─────────┬─────────┬────────┬───────────┬─────────────┐
+│ Provider   │ Account                                       │ Wallet  │ Balance │     In │ Date      │ Updated     │
+├────────────┼───────────────────────────────────────────────┼─────────┼─────────┼────────┼───────────┼─────────────┤
+│ OpenAI API │ billing-with-a-long-identity@example.test     │ Wallet  │  12 USD │  3d 0h │ Tue 12:41 │ stale 1h 0m │
+│ OpenAI API │ billing-with-a-long-identity@example.test     │ Balance │ 500 USD │ 10d 0h │ 29 Dec    │ stale 1h 0m │
+│ OpenAI API │ billing-with-an-extra-long-identity@example.a │ Balance │ 500 USD │ 10d 0h │ 29 Dec    │ stale 1h 0m │
+│ OpenAI API │ billing-with-an-extra-long-identity@example.b │ Balance │ 500 USD │ 10d 0h │ 29 Dec    │ stale 1h 0m │
+└────────────┴───────────────────────────────────────────────┴─────────┴─────────┴────────┴───────────┴─────────────┘
 
 Usage · Sat 19 Dec 2026 12:41 (+07) · 3 accounts · 1 provider
 

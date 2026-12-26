@@ -909,7 +909,12 @@ pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
     let columns = ctx.columns().min(MAX_BALANCES_WIDTH);
     for (provider, group_rows) in by_provider {
         lines.push(Line::blank());
-        lines.push(card::heading(provider, group_rows.len(), &ctx));
+        let account_count = group_rows
+            .iter()
+            .map(|row| row.account_id)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        lines.push(card::heading(provider, account_count, &ctx));
         let mut last_account: Option<Uuid> = None;
         for row in group_rows {
             if let Some((_, account)) = view.account(row.account_id)
