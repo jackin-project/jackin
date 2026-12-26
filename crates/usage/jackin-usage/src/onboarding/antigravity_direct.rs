@@ -11,9 +11,10 @@ use tokio::sync::mpsc;
 
 use super::{Candidate, LoginError, LoginPrompt, open_browser};
 use crate::accounts::{CandidateIdentity, Email, EmailSource};
-use crate::antigravity_quota::{is_complete, merge, plan_name, project_id};
+use crate::antigravity_quota::{holds_banked_resets, is_complete, merge, plan_name, project_id};
 use crate::browser::BrowserLogin;
 use crate::grants::{GrantError, Tokens};
+use crate::view::observed::{DOUBT, Fact, confirm};
 
 const CLIENT_ID: &str = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 const CLIENT_SECRET: &str = concat!("GOCSPX-K58FWR486LdLJ1mLB8", "sXC4z6qDAf");
@@ -150,6 +151,7 @@ impl Credential {
         now: Timestamp,
     ) -> Result<Value, ReadError> {
         let cached = cached_plan(previous, now.0);
+        let mut plan_is_fresh = false;
         let (project, plan, plan_read_at) = if let Some(saved) = cached {
             saved
         } else {
@@ -161,12 +163,14 @@ impl Credential {
                             .and_then(Value::as_str)
                             .map(str::to_owned)
                     }),
-                    plan_name(&body).or_else(|| {
-                        previous
-                            .and_then(|value| value.get("plan"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    }),
+                    plan_name(&body)
+                        .inspect(|_| plan_is_fresh = true)
+                        .or_else(|| {
+                            previous
+                                .and_then(|value| value.get("plan"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        }),
                     Some(now.0),
                 ),
                 Err(LoadFailure::RateLimited(retry_after_seconds)) => {
@@ -183,8 +187,14 @@ impl Credential {
         let bodies = quota_bodies(http, self.tokens.access.expose(), project.as_deref()).await?;
         let resources = merge(&bodies).map_err(|error| ReadError::Failed(error.into()))?;
         let mut snapshot = json!({"resources": resources});
+        if holds_banked_resets(&bodies) {
+            snapshot[DOUBT] = true.into();
+        }
         if let Some(plan) = plan {
             snapshot["plan"] = plan.into();
+            if plan_is_fresh {
+                confirm(&mut snapshot, Fact::Plan);
+            }
         }
         if let Some(project) = project {
             snapshot["project"] = project.into();

@@ -8,6 +8,7 @@ use jackin_usage_provider_mimo::{Region, fetch_token_plan};
 use serde_json::{Value, json};
 
 use crate::ProviderEndpoints;
+use crate::view::observed::{Fact, confirm};
 
 mod extensions;
 pub(crate) use extensions::kimi as kimi_snapshot;
@@ -158,12 +159,12 @@ impl KeyConnection {
         match self {
             Self::Mimo(region) => {
                 let plan = fetch_token_plan(&http, region, key.expose()).await?;
-                Ok(
-                    json!({"region":self.region(),"authMethod":"key","plan":plan.plan_code,"period_start":plan.starts_at,"auto_renew":plan.auto_renew,
+                let mut snapshot = json!({"region":self.region(),"authMethod":"key","plan":plan.plan_code,"period_start":plan.starts_at,"auto_renew":plan.auto_renew,
                     "claw_enabled":plan.claw_enabled,"resources":{"tokenPlan":{"kind":"consumption",
                     "unit":"credits","limit":plan.quota.total_credits,"used":plan.quota.used_credits,
-                    "remaining":plan.quota.remaining_credits,"resets_at":plan.ends_at,"starts_at":plan.starts_at}}}),
-                )
+                    "remaining":plan.quota.remaining_credits,"resets_at":plan.ends_at,"starts_at":plan.starts_at}}});
+                confirm(&mut snapshot, Fact::Plan);
+                Ok(snapshot)
             }
             Self::MimoBalance => {
                 let mut snapshot = extensions::balance(&http, key.expose()).await?;

@@ -13,6 +13,7 @@ use jackin_usage_provider_core::{
 use serde_json::{Value, json};
 
 use crate::accounts::UsageProvider;
+use crate::view::observed::{DOUBT, Fact, carry_window, confirm};
 
 const SESSION: i64 = 18_000;
 const WEEK: i64 = 604_800;
@@ -171,6 +172,7 @@ async fn muse(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         .and_then(normalize_plan_name)
     {
         out["plan"] = json!(plan);
+        confirm(&mut out, Fact::Plan);
     }
     let usage = &body["subs_usage"];
     if !usage.is_null() && !usage.is_object() {
@@ -189,6 +191,7 @@ async fn muse(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             && previous.is_object()
             && previous["resetsAt"].as_i64().is_none_or(|t| t > ctx.now)
         {
+            carry_window(&mut out, ctx.prior, key);
             previous.clone()
         } else {
             percent(0.0, None, period)
@@ -252,6 +255,7 @@ async fn opencode(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             };
             if let Some(name) = name.and_then(normalize_plan_name) {
                 out["plan"] = json!(name);
+                confirm(&mut out, Fact::Plan);
             }
         }
         if let Ok(profile) = ctx
@@ -306,6 +310,9 @@ async fn grok(ctx: &Read<'_>) -> Result<Value, ProviderError> {
             .ok_or(INVALID)?;
         if kind == "USAGE_PERIOD_TYPE_WEEKLY" {
             out["resources"]["weekly"] = percent(used, Some(end), end - start);
+            if config.get("creditUsagePercent").is_none() {
+                out[DOUBT] = json!(true);
+            }
         }
         if let Some(cap) = config.get("onDemandCap") {
             let cap = cap
@@ -329,6 +336,7 @@ async fn grok(ctx: &Read<'_>) -> Result<Value, ProviderError> {
                 .and_then(normalize_plan_name)
         {
             out["plan"] = json!(plan);
+            confirm(&mut out, Fact::Plan);
         }
         out["planReadAt"] = json!(ctx.now);
     } else {

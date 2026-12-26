@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Candidate, DeviceLoginError, LoginError, LoginPrompt};
 use crate::accounts::CandidateIdentity;
+use crate::view::observed::{Fact, confirm};
 
 const PROFILE_TTL_SECONDS: i64 = 3600;
 
@@ -163,6 +164,7 @@ fn profile_snapshot(
         .and_then(crate::quota::normalize_plan_name)
     {
         snap["plan"] = plan.into();
+        confirm(&mut snap, Fact::Plan);
     }
     let nickname = profile
         .nickname

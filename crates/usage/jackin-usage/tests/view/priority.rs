@@ -71,6 +71,7 @@ pub(super) fn provider_view(provider: UsageProvider, accounts: Vec<AccountQuota>
             accounts,
         }],
         attention: Vec::new(),
+        expected_resets: Vec::new(),
     }
 }
 
@@ -90,6 +91,7 @@ pub(super) fn meter(name: &str, role: Role, used: f64, resets_at: Option<Timesta
         resets_at,
         used: Used::Fraction(UsedFraction::new(used)),
         rolled_over: false,
+        expected: None,
     }
 }
 
@@ -123,11 +125,17 @@ pub(super) fn account(id: u128, label: &str, notes: Vec<Note>, meters: Vec<Meter
         },
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
+        observed: Vec::new(),
+        provider_resets: std::collections::BTreeMap::new(),
+        saved_reset_granted_at: None,
+        absent_windows: std::collections::BTreeMap::new(),
+        last_windows: std::collections::BTreeMap::new(),
         meter_trees,
         hidden_meters: Vec::new(),
         notes,
         facts: Vec::new(),
         matched_profiles: Vec::new(),
+        expected: None,
     }
 }
 
@@ -144,6 +152,7 @@ pub(super) fn view(accounts: Vec<AccountQuota>) -> UsageView {
             accounts,
         }],
         attention: Vec::new(),
+        expected_resets: Vec::new(),
     }
 }
 
@@ -340,6 +349,7 @@ fn spend_priority_includes_exact_90_percent_amount_meter_and_deduplicates_connec
                 unit: USD,
             },
             rolled_over: false,
+            expected: None,
         }],
     );
     dup_a.duplicates = vec![id_b];
@@ -387,6 +397,7 @@ fn spend_priority_includes_exact_90_percent_amount_meter_and_deduplicates_connec
                 unit: USD,
             },
             rolled_over: false,
+            expected: None,
         }],
     );
     let single = view(vec![
@@ -406,6 +417,7 @@ fn spend_priority_includes_exact_90_percent_amount_meter_and_deduplicates_connec
                     unit: USD,
                 },
                 rolled_over: false,
+                expected: None,
             }],
         ),
         over_limit,
@@ -1959,6 +1971,7 @@ fn route_classification_view() -> UsageView {
             },
         ],
         attention: Vec::new(),
+        expected_resets: Vec::new(),
     }
 }
 
@@ -2373,6 +2386,7 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
             },
         ],
         attention: Vec::new(),
+        expected_resets: Vec::new(),
     };
 
     let rows = spend_priority_rows(&view);

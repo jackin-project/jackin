@@ -1320,6 +1320,20 @@ final class JackinAdapterTests: XCTestCase {
         XCTAssertFalse(try mappedRow(times).spare)
     }
 
+    func testOnlyADeadlineThatAnAnnouncedResetSetIsExpected() throws {
+        let times = #""start": "now", "start_by": 1797040000, "available_at": 1797041087"#
+        let mark = { (when: String) in
+            #"\#(times), "expected_reset": {"id": "3f9a1c2e", "kind": "refill", "form": "by", \#(when)}"#
+        }
+        XCTAssertFalse(try mappedRow(times).isExpected)
+        XCTAssertTrue(try mappedRow(mark(#""at": 1797500000"#)).isExpected)
+        XCTAssertTrue(try mappedRow(mark(#""at": 1797400000, "until": 1797500000"#)).isExpected)
+        XCTAssertFalse(
+            try mappedRow(mark(#""at": 1797600000"#)).isExpected,
+            "an earlier window of the account set the deadline"
+        )
+    }
+
     func testMapsEachSpendStartCase() throws {
         XCTAssertEqual(
             try mappedStart(#""start": "now", "start_by": 1797040000, "available_at": 1797041087"#),

@@ -2737,6 +2737,7 @@ dependencies = [
  "jackin-tui",
  "jackin-usage",
  "jackin-usage-client",
+ "jiff",
  "rustix",
  "serde",
  "serde_json",

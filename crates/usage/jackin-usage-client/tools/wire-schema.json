@@ -43,6 +43,12 @@
         "freshness": {
           "$ref": "#/definitions/Freshness"
         },
+        "observed_resets": {
+          "items": {
+            "$ref": "#/definitions/ObservedReset"
+          },
+          "type": "array"
+        },
         "outcome": {
           "$ref": "#/definitions/Outcome"
         },
@@ -218,6 +224,12 @@
           },
           "type": "array"
         },
+        "expected_resets": {
+          "items": {
+            "$ref": "#/definitions/ExpectedReset"
+          },
+          "type": "array"
+        },
         "generated_at": {
           "format": "int64",
           "type": "integer"
@@ -256,6 +268,113 @@
         "user"
       ],
       "type": "string"
+    },
+    "ExpectedMark": {
+      "properties": {
+        "at": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "form": {
+          "$ref": "#/definitions/HintForm"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/HintKind"
+        },
+        "provider_resets_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "until": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "form",
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ExpectedReset": {
+      "properties": {
+        "accounts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "at": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "created_at": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "form": {
+          "$ref": "#/definitions/HintForm"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/HintKind"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/HintStatus"
+        },
+        "until": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "created_at",
+        "form",
+        "id",
+        "kind",
+        "provider",
+        "status"
+      ],
+      "type": "object"
     },
     "ExtraUsageCap": {
       "properties": {
@@ -496,6 +615,31 @@
       ],
       "type": "string"
     },
+    "HintForm": {
+      "enum": [
+        "at",
+        "by",
+        "between",
+        "around"
+      ],
+      "type": "string"
+    },
+    "HintKind": {
+      "enum": [
+        "refill",
+        "credit",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "HintStatus": {
+      "enum": [
+        "active",
+        "unconfirmed",
+        "landed"
+      ],
+      "type": "string"
+    },
     "History": {
       "properties": {
         "counts": {
@@ -555,6 +699,60 @@
           "type": "string"
         }
       ]
+    },
+    "ObservedReset": {
+      "properties": {
+        "cause": {
+          "$ref": "#/definitions/ResetCause"
+        },
+        "from": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "resets_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "returned_percent": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "until": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "used_percent_after": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "used_percent_before": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "window": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "from",
+        "name",
+        "returned_percent",
+        "until",
+        "used_percent_after",
+        "used_percent_before",
+        "window"
+      ],
+      "type": "object"
     },
     "OneOrMany": {
       "anyOf": [
@@ -772,6 +970,13 @@
       },
       "type": "object"
     },
+    "ResetCause": {
+      "enum": [
+        "provider",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "SchemaProbe": {
       "properties": {
         "schema": {
@@ -815,6 +1020,16 @@
         "deadline_at": {
           "format": "int64",
           "type": "integer"
+        },
+        "expected_reset": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ExpectedMark"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "kind": {
           "$ref": "#/definitions/SpendKind"

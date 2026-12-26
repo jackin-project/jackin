@@ -23,12 +23,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jackin_core::{CriticalWrite, SecretBytes};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::view::ViewFilter;
+use crate::view::{ViewFilter, observed};
 
 pub use crate::dashboard::DashboardSettings;
 pub use crate::state::AcquisitionMode;
@@ -82,6 +84,12 @@ CREATE TABLE IF NOT EXISTS reset_claims (
 CREATE TRIGGER IF NOT EXISTS clear_removed_claims AFTER DELETE ON accounts BEGIN
     DELETE FROM reset_claims WHERE account=OLD.id;
 END;
+CREATE TABLE IF NOT EXISTS reset_facts (
+    account TEXT PRIMARY KEY, tracked_at INTEGER, claimed_at INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS clear_reset_facts AFTER DELETE ON accounts BEGIN
+    DELETE FROM reset_facts WHERE account=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS dashboard_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage_proxy(id INTEGER PRIMARY KEY CHECK(id=1),slot TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hubs(id TEXT PRIMARY KEY,address TEXT UNIQUE NOT NULL,slot TEXT NOT NULL,refused INTEGER NOT NULL DEFAULT 0);
@@ -105,6 +113,8 @@ pub enum ConnectionError {
     Private,
     #[error("this Google account is already being connected")]
     EnrollmentPending,
+    #[error("the provider listed too many usage windows or saved resets")]
+    Oversized,
     #[error("usage metadata is invalid")]
     Invalid,
     #[error("unknown usage provider")]
@@ -236,6 +246,15 @@ impl AccountRegistry {
             [],
             |row| row.get(0),
         )?)
+    }
+
+    pub(crate) fn can_store_readings(&self) -> Result<bool, ConnectionError> {
+        let has_reset_facts: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('reset_facts'))",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(has_reset_facts && !self.needs_schema_migration()?)
     }
 
     pub(crate) fn open_existing(
@@ -632,13 +651,28 @@ impl AccountRegistry {
                 .ok_or(ConnectionError::Changed)?;
             let provider = provider.parse()?;
             let (kind, candidate) = identity.parts(provider)?;
+            let same_account = known
+                .as_deref()
+                .zip(candidate)
+                .is_some_and(|(known, candidate)| known.eq_ignore_ascii_case(candidate));
+            let snapshot = match snapshot {
+                Some((at, payload)) if same_account => {
+                    Some((at, with_history(tx, id, provider, at, payload)?))
+                }
+                Some((at, payload)) => Some((at, payload.clone())),
+                None => None,
+            };
             if converts_statusline(provider, &old_kind, kind) {
                 convert_statusline(tx, id, expected, slot, known.as_deref(), candidate)?;
+                tx.execute(
+                    "UPDATE accounts SET fetched_at=NULL, snapshot=NULL WHERE id=?1",
+                    [id.to_string()],
+                )?;
                 if let Some((email, source)) = email {
                     apply_candidate_email(tx, id, provider, email, source)?;
                 }
-                if let Some((at, payload)) = snapshot {
-                    write_snapshot(tx, id, CredentialVersion(slot), at, payload)?;
+                if let Some((at, payload)) = &snapshot {
+                    write_snapshot(tx, id, CredentialVersion(slot), *at, payload)?;
                 }
                 return Ok(());
             }
@@ -657,8 +691,8 @@ impl AccountRegistry {
                 apply_candidate_email(tx, id, provider, email, source)?;
             }
             replace_slot(tx, id, expected, slot)?;
-            if let Some((at, payload)) = snapshot {
-                write_snapshot(tx, id, CredentialVersion(slot), at, payload)?;
+            if let Some((at, payload)) = &snapshot {
+                write_snapshot(tx, id, CredentialVersion(slot), *at, payload)?;
             }
             Ok(())
         })
@@ -1018,7 +1052,10 @@ impl AccountRegistry {
         fetched_at: i64,
         payload: &Value,
     ) -> Result<(), ConnectionError> {
-        write_snapshot(&self.db, id, expected, fetched_at, payload)
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        write_snapshot(&tx, id, expected, fetched_at, payload)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub(crate) fn put_browser_snapshot(
@@ -1101,6 +1138,128 @@ fn lock_file(path: &Path, wait: Option<Duration>) -> Result<File, ConnectionErro
     }
 }
 
+struct StoredReading {
+    fetched_at: i64,
+    snapshot: Value,
+    is_tracked: bool,
+}
+
+fn stored_reading(db: &Connection, id: Uuid) -> Result<Option<StoredReading>, ConnectionError> {
+    let stored = db
+        .query_row(
+            "SELECT fetched_at,snapshot,
+                EXISTS(SELECT 1 FROM reset_facts WHERE account=own.id AND tracked_at=own.fetched_at),
+                (SELECT MAX(claimed_at) FROM reset_facts JOIN accounts AS login ON login.id=account
+                 WHERE login.id=own.id
+                    OR (login.provider=own.provider AND lower(login.email)=lower(own.email)))
+             FROM accounts AS own
+             WHERE id=?1 AND fetched_at IS NOT NULL AND snapshot IS NOT NULL",
+            [id.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((fetched_at, snapshot, is_tracked, claimed_at)) = stored else {
+        return Ok(None);
+    };
+    let mut snapshot: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
+    if let Some(claimed_at) = claimed_at {
+        observed::note_claim(&mut snapshot, claimed_at);
+    }
+    if !is_tracked {
+        observed::doubt(&mut snapshot);
+    }
+    Ok(Some(StoredReading {
+        fetched_at,
+        snapshot,
+        is_tracked,
+    }))
+}
+
+fn ensure_bounded(
+    provider: UsageProvider,
+    snapshot: &Value,
+    at: i64,
+) -> Result<(), ConnectionError> {
+    if observed::is_oversized(provider, snapshot, at) {
+        return Err(ConnectionError::Oversized);
+    }
+    Ok(())
+}
+
+fn with_observed_resets(
+    db: &Connection,
+    id: Uuid,
+    at: i64,
+    payload: &Value,
+) -> Result<Value, ConnectionError> {
+    let provider = db
+        .query_row(
+            "SELECT provider FROM accounts WHERE id=?1",
+            [id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .ok_or(ConnectionError::Changed)?
+        .parse()?;
+    ensure_bounded(provider, payload, at)?;
+    let mut payload = payload.clone();
+    let stored = stored_reading(db, id)?;
+    if let Some(prior) = &stored {
+        observed::carry(
+            provider,
+            prior.fetched_at,
+            &prior.snapshot,
+            at,
+            &mut payload,
+        );
+        ensure_bounded(provider, &payload, at)?;
+    }
+    let is_same_old_reading =
+        stored.is_some_and(|prior| !prior.is_tracked && prior.fetched_at == at);
+    if !is_same_old_reading {
+        track_reading(db, id, at)?;
+    }
+    Ok(payload)
+}
+
+fn with_history(
+    db: &Connection,
+    id: Uuid,
+    provider: UsageProvider,
+    at: i64,
+    payload: &Value,
+) -> Result<Value, ConnectionError> {
+    ensure_bounded(provider, payload, at)?;
+    let mut payload = payload.clone();
+    if let Some(prior) = stored_reading(db, id)? {
+        let mut merged = payload.clone();
+        observed::keep_history(provider, &prior.snapshot, at, &mut merged);
+        if ensure_bounded(provider, &merged, at).is_ok() {
+            payload = merged;
+        } else {
+            observed::doubt(&mut payload);
+        }
+    }
+    track_reading(db, id, at)?;
+    Ok(payload)
+}
+
+fn track_reading(db: &Connection, id: Uuid, at: i64) -> Result<(), ConnectionError> {
+    db.execute(
+        "INSERT INTO reset_facts(account,tracked_at) VALUES (?1,?2)
+         ON CONFLICT(account) DO UPDATE SET tracked_at=excluded.tracked_at",
+        params![id.to_string(), at],
+    )?;
+    Ok(())
+}
+
 fn write_snapshot(
     db: &Connection,
     id: Uuid,
@@ -1108,6 +1267,7 @@ fn write_snapshot(
     at: i64,
     payload: &Value,
 ) -> Result<(), ConnectionError> {
+    let payload = with_observed_resets(db, id, at, payload)?;
     let count=db.execute("UPDATE accounts SET fetched_at=?1,snapshot=?2 WHERE id=?3 AND slot=?4 AND (fetched_at IS NULL OR fetched_at<=?1)",params![at,payload.to_string(),id.to_string(),expected.0.to_string()])?;
     changed(count)
 }
@@ -1155,7 +1315,7 @@ fn convert_statusline(
         )?;
     }
     changed(tx.execute(
-        "UPDATE accounts SET kind='oauth', identity=?1, slot=?2, fetched_at=NULL, snapshot=NULL
+        "UPDATE accounts SET kind='oauth', identity=?1, slot=?2
          WHERE id=?3 AND slot=?4 AND kind='statusline'",
         params![
             candidate,

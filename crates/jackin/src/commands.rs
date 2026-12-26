@@ -26,7 +26,7 @@ mod workspace;
 use crate::app::App;
 use jackin_openshell::PowerAction;
 
-use crate::cli::{Command, UsageArgs, UsageCommand, merge_org, reject_org};
+use crate::cli::{Command, HintCommand, UsageArgs, UsageCommand, merge_org, reject_org};
 use crate::error::CommandError;
 
 pub(crate) async fn dispatch(app: &mut App, command: Command) -> Result<(), CommandError> {
@@ -73,6 +73,15 @@ async fn usage_command(app: &mut App, arg: UsageArgs) -> Result<(), CommandError
                 merge_org(org, inner)?,
             )
             .await
+        }
+        Some(UsageCommand::Hint(mut hint)) => {
+            reject_org(org.as_ref())?;
+            match &mut hint {
+                HintCommand::Add(args) => args.json = args.json || json,
+                HintCommand::Ls(args) => args.json = args.json || json,
+                HintCommand::Rm(args) => args.json = args.json || json,
+            }
+            connections::hints(app, hint).await
         }
         Some(UsageCommand::Share { org: inner }) => {
             connections::usage(

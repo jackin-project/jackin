@@ -213,6 +213,16 @@ final class QuotaNotificationEvaluatorTests: XCTestCase {
         XCTAssertEqual(posts.first?.body, "Weekly 45% used · in 15h 28m · 23:59")
     }
 
+    func testADeadlineFromAnAnnouncedResetIsCalledExpectedAlsoWithHiddenNames() async {
+        var row = spendRow(deadlineIn: 90_000)
+        row.isExpected = true
+        let hidden = SpendFirst([row]).concealing(AccountConcealment.accounts.scrubber(labels: [row.accountLabel]))
+        await spend(row)
+        await spend(row, at: row.deadlineAt.addingTimeInterval(-day))
+        XCTAssertEqual(posts.map(\.body), ["Weekly 45% used · expected in 15h 28m · 23:59"])
+        XCTAssertEqual(hidden.rows.map(\.deadlineText), ["expected in 15h 28m · 23:59"])
+    }
+
     func testPrivacyModeKeepsEveryAccountLabelOutOfTheSpendNotification() async {
         let tail = "in 15h 28m · 23:59"
         for (label, spendable, body) in [

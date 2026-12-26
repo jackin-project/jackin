@@ -3,16 +3,18 @@
 
 use std::collections::BTreeSet;
 
-use jackin_core::{OrganizationScope, Timestamp, plain};
+use jackin_core::{Hints, OrganizationScope, Timestamp, plain};
 use jackin_usage_provider_core::Decimal;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::expected;
 use super::model::{
     AccountQuota, Activity, Attention, Currency, Fact, Meter, MeterTree, Note, OfferState,
     PositiveAmount, ProviderGroup, ResetCredit, ResetStatus, Role, TodayTokens, Unit, UsageView,
     Used, UsedFraction,
 };
+use super::observed;
 use crate::accounts::{
     AccountRegistry, ConnectedAccount, ConnectionError, RefreshFailure, SnapshotBundle,
     UsageProvider,
@@ -64,6 +66,7 @@ pub struct ViewFilter {
     pub provider: Option<UsageProvider>,
     pub account: Option<Uuid>,
     pub organization: Option<OrganizationScope>,
+    pub hints: Hints,
 }
 
 impl ViewFilter {
@@ -113,7 +116,34 @@ pub fn build_from_bundle(
     now: Timestamp,
     utc_offset_secs: i32,
 ) -> UsageView {
-    let sources: Vec<Source> = bundle
+    let mut view = assemble(
+        &bundle.settings,
+        &sources(bundle, filter),
+        filter
+            .organization
+            .as_ref()
+            .map(|scope| scope.name().to_string()),
+        now,
+        utc_offset_secs,
+    );
+    if !filter.hints.is_empty() {
+        let all = filter.narrows().then(|| {
+            assemble(
+                &bundle.settings,
+                &sources(bundle, &ViewFilter::default()),
+                None,
+                now,
+                utc_offset_secs,
+            )
+        });
+        let evaluations = expected::evaluate(&filter.hints, all.as_ref().unwrap_or(&view), now);
+        expected::apply(&mut view, &evaluations, bundle.settings.conceal_names);
+    }
+    view
+}
+
+fn sources(bundle: &SnapshotBundle, filter: &ViewFilter) -> Vec<Source> {
+    bundle
         .selected(filter)
         .map(
             |(index, ((account, fetched_at, payload), failure))| Source {
@@ -125,17 +155,7 @@ pub fn build_from_bundle(
                 failure: failure.clone(),
             },
         )
-        .collect();
-    assemble(
-        &bundle.settings,
-        &sources,
-        filter
-            .organization
-            .as_ref()
-            .map(|scope| scope.name().to_string()),
-        now,
-        utc_offset_secs,
-    )
+        .collect()
 }
 
 fn threshold(remaining_percent: u8) -> UsedFraction {
@@ -184,6 +204,7 @@ fn assemble(
         critical_at,
         attention: attention(&groups, critical_at, now),
         groups,
+        expected_resets: Vec::new(),
     }
 }
 
@@ -295,6 +316,14 @@ fn quota(
         }),
         facts: body.map_or_default(facts),
         matched_profiles: Vec::new(),
+        expected: None,
+        observed: body.map_or_default(|body| {
+            observed::observed_resets(source.account.provider, body, hidden, now)
+        }),
+        provider_resets: body.map_or_default(observed::provider_resets),
+        saved_reset_granted_at: body.and_then(observed::saved_reset_granted_at),
+        absent_windows: body.map_or_default(|body| observed::absent_windows(body, now)),
+        last_windows: body.map_or_default(observed::last_windows),
     }
 }
 
@@ -516,7 +545,7 @@ fn best<K: Ord>(
     found.map(|(position, _)| position)
 }
 
-fn split_meters(
+pub(super) fn split_meters(
     body: &Value,
     provider: UsageProvider,
     fetched_at: Option<i64>,
@@ -574,6 +603,7 @@ fn meter(
             .filter(|_| visible_resource_reset(provider, key, resource, now.0).is_some()),
         used,
         rolled_over: is_rolled_over(fetched_at, resets_at.map(|t| t.0), now.0),
+        expected: None,
     })
 }
 

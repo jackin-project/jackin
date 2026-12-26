@@ -1,15 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::Timestamp;
+use std::collections::BTreeMap;
+
+use jackin_core::{HintId, HintKind, HintTime, Timestamp};
 use uuid::Uuid;
 
+use super::expected::ExpectedReset;
+use super::observed::{AbsentWindow, ObservedReset};
 use crate::accounts::{EmailSource, UsageProvider, format_account_display};
 use crate::local::{LocalProfile, LocalTool};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 
 pub(super) const SHORT_ID: usize = 8;
 const COMPARE_EPSILON: f64 = 1e-9;
+const BASIS_POINTS: f64 = 10_000.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageView {
@@ -20,6 +25,7 @@ pub struct UsageView {
     pub critical_at: UsedFraction,
     pub groups: Vec<ProviderGroup>,
     pub attention: Vec<Attention>,
+    pub expected_resets: Vec<ExpectedReset>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +74,12 @@ pub struct AccountQuota {
     pub notes: Vec<Note>,
     pub facts: Vec<Fact>,
     pub matched_profiles: Vec<MatchedLocalProfile>,
+    pub expected: Option<ExpectedDeadline>,
+    pub observed: Vec<ObservedReset>,
+    pub provider_resets: BTreeMap<String, Timestamp>,
+    pub saved_reset_granted_at: Option<Timestamp>,
+    pub absent_windows: BTreeMap<String, AbsentWindow>,
+    pub last_windows: BTreeMap<String, AbsentWindow>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +91,16 @@ pub struct Meter {
     pub resets_at: Option<Timestamp>,
     pub used: Used,
     pub rolled_over: bool,
+    pub expected: Option<ExpectedDeadline>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpectedDeadline {
+    pub hint: HintId,
+    pub kind: HintKind,
+    pub time: HintTime,
+    pub at: Timestamp,
+    pub(super) uncertain_start: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -305,8 +327,22 @@ impl Meter {
         }
     }
 
+    pub fn used_bp(&self) -> u16 {
+        let scaled = (self.fraction().get() * BASIS_POINTS).round();
+        (0..=10_000u16)
+            .find(|step| f64::from(*step) >= scaled)
+            .unwrap_or(10_000)
+    }
+
     pub fn live(&self, now: Timestamp) -> bool {
         self.resets_at.is_none_or(|at| at > now)
+    }
+
+    pub fn deadline(&self) -> Option<Timestamp> {
+        match (self.resets_at, self.expected.as_ref()) {
+            (Some(resets_at), Some(expected)) => Some(resets_at.min(expected.at)),
+            (resets_at, expected) => resets_at.or_else(|| expected.map(|expected| expected.at)),
+        }
     }
 }
 

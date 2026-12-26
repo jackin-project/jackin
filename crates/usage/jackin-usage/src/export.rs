@@ -8,11 +8,13 @@ use crate::accounts::{ConnectedAccount, EmailSource, FailureKind, UsageProvider}
 use crate::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason, is_rolled_over,
 };
+use crate::view::observed::observed_resets;
 use crate::view::priority::round2;
 use crate::view::{
-    AccountSpendPlan, ScheduleActionKind, SchedulePhase, SpendKind, SpendPriorityRow,
-    SpendPriorityStep, SpendRoute, StartState,
+    AccountSpendPlan, ExpectedMark, ExpectedReset, ObservedReset, ResetCause, ScheduleActionKind,
+    SchedulePhase, SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState,
 };
+use jackin_core::{HintTime, Timestamp};
 use jackin_usage_provider_core::Decimal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -29,10 +31,85 @@ pub struct UsageExportReport {
     pub spend_priority: Vec<SpendPriorityExport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spend_plan: Vec<SpendPlanExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_resets: Vec<ExpectedResetExport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub providers: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<RefreshSummaryExport>,
+}
+
+fn bounds(time: HintTime) -> (i64, Option<i64>) {
+    match time {
+        HintTime::At(at) | HintTime::By(at) | HintTime::Around(at) => (at.0, None),
+        HintTime::Between(range) => (range.from().0, Some(range.until().0)),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExpectedMarkExport {
+    pub id: String,
+    pub kind: &'static str,
+    pub form: &'static str,
+    pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_resets_at: Option<i64>,
+}
+
+impl From<ExpectedMark> for ExpectedMarkExport {
+    fn from(mark: ExpectedMark) -> Self {
+        let (at, until) = bounds(mark.time);
+        Self {
+            id: mark.hint.as_str().to_owned(),
+            kind: mark.kind.as_str(),
+            form: mark.time.form().as_str(),
+            at,
+            until,
+            provider_resets_at: mark.provider_resets_at.map(|ts| ts.0),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExpectedResetExport {
+    pub id: String,
+    pub provider: String,
+    pub accounts: Vec<String>,
+    pub kind: &'static str,
+    pub form: &'static str,
+    pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+}
+
+impl From<ExpectedReset> for ExpectedResetExport {
+    fn from(reset: ExpectedReset) -> Self {
+        let (at, until) = bounds(reset.time);
+        Self {
+            id: reset.id.as_str().to_owned(),
+            provider: reset.provider.as_str().to_owned(),
+            accounts: reset.accounts,
+            kind: reset.kind.as_str(),
+            form: reset.time.form().as_str(),
+            at,
+            until,
+            status: reset.status.as_str(),
+            note: reset.note,
+            url: reset.url,
+            created_at: reset.created_at.0,
+            zone: reset.zone,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -79,6 +156,8 @@ pub struct SpendPriorityExport {
     pub spare: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<SpendPriorityStepExport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_reset: Option<ExpectedMarkExport>,
 }
 
 impl From<SpendPriorityRow> for SpendPriorityExport {
@@ -110,6 +189,7 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             required_pct_per_hour: row.required_pct_per_hour.map(round2),
             spare: row.spare,
             steps,
+            expected_reset: row.expected.map(ExpectedMarkExport::from),
         }
     }
 }
@@ -165,6 +245,8 @@ pub struct SpendPlanExport {
     pub available_at: i64,
     pub current_action: String,
     pub phases: Vec<SchedulePhaseExport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_reset: Option<ExpectedMarkExport>,
 }
 
 impl From<AccountSpendPlan> for SpendPlanExport {
@@ -184,6 +266,7 @@ impl From<AccountSpendPlan> for SpendPlanExport {
                 .into_iter()
                 .map(SchedulePhaseExport::from)
                 .collect(),
+            expected_reset: plan.expected.map(ExpectedMarkExport::from),
         }
     }
 }
@@ -193,6 +276,8 @@ pub struct UsagePlanExport {
     pub schema: u32,
     pub generated_at: i64,
     pub spend_plan: Vec<SpendPlanExport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_resets: Vec<ExpectedResetExport>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -218,8 +303,44 @@ pub struct AccountExport {
     pub oldest_reset_at: Option<i64>,
     pub outcome: OutcomeExport,
     pub usage: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub observed_resets: Vec<ObservedResetExport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ObservedResetExport {
+    pub window: String,
+    pub name: String,
+    pub cause: ResetCause,
+    pub from: i64,
+    pub until: i64,
+    pub used_percent_before: u16,
+    pub used_percent_after: u16,
+    pub returned_percent: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+}
+
+impl From<ObservedReset> for ObservedResetExport {
+    fn from(reset: ObservedReset) -> Self {
+        Self {
+            cause: reset.cause,
+            from: reset.before.at,
+            until: reset.after.at,
+            used_percent_before: percent(reset.before.used_bp),
+            used_percent_after: percent(reset.after.used_bp),
+            returned_percent: reset.returned_percent(),
+            resets_at: reset.after.ends_at,
+            window: reset.window,
+            name: reset.name,
+        }
+    }
+}
+
+fn percent(basis_points: u16) -> u16 {
+    basis_points.saturating_add(50) / 100
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -360,6 +481,17 @@ pub fn export_account(
         oldest_reset_at,
         outcome: OutcomeExport::from_outcome(account.acquisition, outcome),
         usage: snapshot.map(|s| public_usage(s, fetched_at, now)),
+        observed_resets: snapshot.map_or_default(|snapshot| {
+            observed_resets(
+                account.provider,
+                snapshot,
+                &account.preferences.hidden,
+                Timestamp(now),
+            )
+            .into_iter()
+            .map(ObservedResetExport::from)
+            .collect()
+        }),
         details: None,
     }
 }

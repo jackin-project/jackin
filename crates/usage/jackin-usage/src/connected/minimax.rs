@@ -10,6 +10,8 @@ use jackin_usage_provider_core::{Http, PostFields, ProviderError};
 use jackin_usage_provider_minimax::{Region, ResetCard, fetch_reset_cards};
 use serde_json::{Map, Value, json};
 
+use crate::view::observed::{Fact, confirm};
+
 const SECONDARY_TTL_SECONDS: i64 = 3600;
 const HOST_REFRESH_BUFFER_SECONDS: i64 = 600;
 const HOST_CLIENT: &str = "mcode-public";
@@ -43,6 +45,7 @@ pub(crate) async fn read(
         match fetch_reset_cards(http, region, key, now.0).await {
             Ok(cards) => {
                 out["resets"] = json!(rows(&cards, region));
+                confirm(&mut out, Fact::SavedResets);
                 out["secondaryReadAt"] = json!(now.0);
             }
             Err(error) if keeps_previous(&error) => {
@@ -136,6 +139,7 @@ pub(crate) async fn attach_host_resets(
         Ok(cards) => {
             apply_reset_rows(snapshot, rows(&cards, region), now.0);
             snapshot["secondaryReadAt"] = json!(now.0);
+            confirm(snapshot, Fact::SavedResets);
         }
         Err(error) if keeps_previous(&error) => {
             carry_previous(snapshot, previous, now.0);

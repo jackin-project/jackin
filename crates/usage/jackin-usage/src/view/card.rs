@@ -3,7 +3,6 @@
 
 use jackin_core::Timestamp;
 
-use super::detail;
 use super::model::{
     AccountQuota, Meter, Note, OfferState, ResetCredit, ResetStatus, TodayTokens, Unit, UsageView,
     Used,
@@ -11,6 +10,7 @@ use super::model::{
 use super::render::{self, Ctx, Depth, Line, Span, Tone};
 use super::resets;
 use super::text::{self, Part};
+use super::{detail, observed};
 use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
@@ -71,6 +71,12 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
             ));
         }
     }
+    lines.extend(observed::card_lines(
+        account,
+        view,
+        MAIN_INDENT,
+        ctx.columns(),
+    ));
     lines.extend(failure_lines(account, view, ctx));
     lines.extend(feed_lines(account, view, ctx, depth));
     lines.extend(duplicate_lines(account, ctx));

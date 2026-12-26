@@ -75,6 +75,8 @@ impl Config {
                 organization,
                 members,
             } => self.organizations.unassign(&organization, &members),
+            ConfigEdit::AddHint { id, hint } => self.hints.add(id, *hint),
+            ConfigEdit::RemoveHint(id) => self.hints.remove(&id),
         }
     }
 

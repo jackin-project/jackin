@@ -4,15 +4,15 @@
 use jackin_core::{OrganizationName, Timestamp};
 use jackin_usage::accounts::{AccountRegistry, FailureKind, SnapshotBundle};
 use jackin_usage::export::{
-    EXPORT_SCHEMA, RefreshSummaryExport, SpendPlanExport, SpendPriorityExport, UsageExportReport,
-    UsagePlanExport, export_account,
+    EXPORT_SCHEMA, ExpectedResetExport, RefreshSummaryExport, SpendPlanExport, SpendPriorityExport,
+    UsageExportReport, UsagePlanExport, export_account,
 };
 use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
 use jackin_usage::{LastOutcome, SkipReason};
 use serde::Serialize;
 use std::sync::Arc;
 
-use super::{RefreshOutcome, database, failure, local, organization_filter, providers};
+use super::{RefreshOutcome, database, failure, hinted, local, organization_filter, providers};
 use crate::app::App;
 use crate::error::CommandError;
 
@@ -22,6 +22,7 @@ pub(in crate::commands) async fn overview(
     org: Option<OrganizationName>,
 ) -> Result<(), CommandError> {
     let filter = organization_filter(app, org.as_ref()).await?;
+    let filter = hinted(app, filter).await;
     if json {
         let db = AccountRegistry::open_read_only_with_vault(
             &database(app)?,
@@ -254,13 +255,18 @@ pub(super) fn emit(
             hubs_failed: r.hubs_failed,
         }
     });
-    let (spend_priority, spend_plan) = export_spend(app, bundle.as_ref(), filter, now, refresh);
+    let SpendExport {
+        spend_priority,
+        spend_plan,
+        expected_resets,
+    } = export_spend(app, bundle.as_ref(), filter, now, refresh);
     let report = UsageExportReport {
         schema: EXPORT_SCHEMA,
         generated_at: now.0,
         accounts: rows,
         spend_priority,
         spend_plan,
+        expected_resets,
         providers,
         summary,
     };
@@ -336,6 +342,11 @@ pub(super) fn plan(app: &mut App, filter: &ViewFilter, json: bool) -> Result<(),
                     .into_iter()
                     .map(SpendPlanExport::from)
                     .collect(),
+                expected_resets: view
+                    .expected_resets
+                    .into_iter()
+                    .map(ExpectedResetExport::from)
+                    .collect(),
             },
         ));
     }
@@ -354,9 +365,17 @@ fn empty_plan_json(app: &mut App, filter: &ViewFilter, now: Timestamp) -> Result
             schema: EXPORT_SCHEMA,
             generated_at: now.0,
             spend_plan: Vec::new(),
+            expected_resets: Vec::new(),
         },
     ))?;
     Err(CommandError::NoUsageSnapshot)
+}
+
+#[derive(Default)]
+struct SpendExport {
+    spend_priority: Vec<SpendPriorityExport>,
+    spend_plan: Vec<SpendPlanExport>,
+    expected_resets: Vec<ExpectedResetExport>,
 }
 
 fn export_spend(
@@ -365,9 +384,9 @@ fn export_spend(
     filter: &ViewFilter,
     now: Timestamp,
     refresh: Option<&RefreshOutcome>,
-) -> (Vec<SpendPriorityExport>, Vec<SpendPlanExport>) {
+) -> SpendExport {
     let Some(bundle) = bundle else {
-        return (Vec::new(), Vec::new());
+        return SpendExport::default();
     };
     let mut view =
         view::build_from_bundle(bundle, filter, now, app.deps.host.clock.utc_offset_secs());
@@ -376,15 +395,24 @@ fn export_spend(
             group.accounts.retain(|account| !refresh.failed(account.id));
         }
     }
-    let priority = view::spend_priority_rows(&view)
+    let spend_priority = view::spend_priority_rows(&view)
         .into_iter()
         .map(SpendPriorityExport::from)
         .collect();
-    let plan = view::spend_plan(&view)
+    let spend_plan = view::spend_plan(&view)
         .into_iter()
         .map(SpendPlanExport::from)
         .collect();
-    (priority, plan)
+    let expected_resets = view
+        .expected_resets
+        .into_iter()
+        .map(ExpectedResetExport::from)
+        .collect();
+    SpendExport {
+        spend_priority,
+        spend_plan,
+        expected_resets,
+    }
 }
 
 pub(super) fn refreshed(

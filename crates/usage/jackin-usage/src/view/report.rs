@@ -10,7 +10,7 @@ use super::model::{
 };
 use super::render::{self, Align, Cell, Ctx, Depth, Line, Report, RowKind, Segment, Span, Tone};
 use super::text::{self, DeadlineKind, Part};
-use super::{accounts, balances, priority};
+use super::{accounts, balances, observed, priority};
 use crate::fx;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
@@ -63,6 +63,11 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         if !spend.is_empty() {
             lines.push(Line::blank());
             lines.extend(spend);
+        }
+        let observed = observed::observed_lines(view, ctx.columns());
+        if !observed.is_empty() {
+            lines.push(Line::blank());
+            lines.extend(observed);
         }
     }
     if kind != Report::Details && ctx.width >= accounts::ACCOUNTS_TABLE_MIN_WIDTH {

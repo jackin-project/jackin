@@ -7,6 +7,7 @@ use jackin_usage_provider_core::{ProviderError, json_epoch, json_number};
 use serde_json::{Value, json};
 
 use super::{INVALID, Read, SESSION, WEEK, blank, consumption, percent};
+use crate::view::observed::{Fact, confirm};
 
 pub(crate) const HEADERS: [(&str, &str); 3] = [
     ("anthropic-beta", "oauth-2025-04-20"),
@@ -61,9 +62,13 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     if ctx.due("resetsReadAt", 7200, 1800) {
         match ctx.get(GRANTS, &HEADERS).await {
             Ok(v) => {
-                if let Some((rows, next)) = inventory(&v["cedar_ember"]) {
-                    out["resets"] = Value::Array(rows);
-                    out["nextGrantId"] = next;
+                let block = &v["cedar_ember"];
+                if let Some((rows, next)) = inventory(block) {
+                    if lists_grants(block) {
+                        out["resets"] = Value::Array(rows);
+                        out["nextGrantId"] = next;
+                        confirm(&mut out, Fact::SavedResets);
+                    }
                 } else if let Some(obj) = out.as_object_mut() {
                     obj.remove("resets");
                     obj.remove("nextGrantId");
@@ -105,6 +110,7 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
                     plan(&profile["organization"]).and_then(|p| super::normalize_plan_name(&p))
                 {
                     out["plan"] = json!(name);
+                    confirm(&mut out, Fact::Plan);
                 }
                 if let Some(email) = profile["account"]["email"]
                     .as_str()
@@ -633,6 +639,14 @@ fn plan(org: &Value) -> Option<String> {
         return Some(format!("{base} {multiplier}"));
     }
     Some(base)
+}
+
+fn lists_grants(block: &Value) -> bool {
+    match block["eligible"].as_bool() {
+        Some(true) => block["grants"].is_array(),
+        Some(false) => block["grants"].as_array().is_none_or(Vec::is_empty),
+        None => false,
+    }
 }
 
 pub(crate) fn inventory(block: &Value) -> Option<(Vec<Value>, Value)> {

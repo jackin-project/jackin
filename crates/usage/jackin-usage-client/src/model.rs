@@ -129,6 +129,30 @@ string_enum!(EmailSource {
     User => "user",
 });
 
+string_enum!(ResetCause {
+    Provider => "provider",
+    NotKnown => "unknown",
+});
+
+string_enum!(HintKind {
+    Refill => "refill",
+    Credit => "credit",
+    NotStated => "unknown",
+});
+
+string_enum!(HintForm {
+    At => "at",
+    By => "by",
+    Between => "between",
+    Around => "around",
+});
+
+string_enum!(HintStatus {
+    Active => "active",
+    Unconfirmed => "unconfirmed",
+    Landed => "landed",
+});
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProviderId(String);
 
@@ -285,6 +309,49 @@ pub struct Account {
     pub expires_at: Option<UnixSeconds>,
     pub outcome: Outcome,
     pub usage: Option<AccountUsage>,
+    pub observed_resets: Vec<ObservedReset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedReset {
+    pub window: String,
+    pub name: String,
+    pub cause: ResetCause,
+    pub from: UnixSeconds,
+    pub until: UnixSeconds,
+    pub used_percent_before: u16,
+    pub used_percent_after: u16,
+    pub returned_percent: u16,
+    pub resets_at: Option<UnixSeconds>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HintTime {
+    pub form: HintForm,
+    pub at: UnixSeconds,
+    pub until: Option<UnixSeconds>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpectedReset {
+    pub id: String,
+    pub provider: ProviderId,
+    pub accounts: Vec<String>,
+    pub kind: HintKind,
+    pub time: HintTime,
+    pub status: HintStatus,
+    pub note: Option<String>,
+    pub url: Option<String>,
+    pub created_at: UnixSeconds,
+    pub zone: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpectedMark {
+    pub hint: String,
+    pub kind: HintKind,
+    pub time: HintTime,
+    pub provider_resets_at: Option<UnixSeconds>,
 }
 
 impl Account {
@@ -328,6 +395,7 @@ pub struct SpendPriority {
     pub required_pct_per_hour: Option<f64>,
     pub spare: bool,
     pub steps: Vec<SpendStep>,
+    pub expected_reset: Option<ExpectedMark>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,6 +420,7 @@ pub struct Snapshot {
     pub generated_at: UnixSeconds,
     pub accounts: Vec<Account>,
     pub spend_priority: Vec<SpendPriority>,
+    pub expected_resets: Vec<ExpectedReset>,
     pub providers: Vec<CatalogEntry>,
     pub summary: Option<RefreshSummary>,
     pub has_usage: bool,

@@ -6,7 +6,11 @@ use super::{INVALID, Read, SESSION, WEEK, blank, consumption, history, percent, 
 use jackin_usage_provider_core::{Auth, JsonReply, ProviderError, json_epoch, json_number};
 use serde_json::{Value, json};
 
+use crate::view::observed::{DOUBT, Fact, MAX_SAVED_RESETS, confirm};
+
 pub(crate) const RESET_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+
+const TOO_MANY: ProviderError = ProviderError::Decode("the provider listed too many saved resets");
 
 pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     let mut headers = Vec::new();
@@ -94,9 +98,11 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         };
         if let Some(plan) = super::normalize_plan_name(&normalized) {
             out["plan"] = json!(plan);
+            confirm(&mut out, Fact::Plan);
         }
     }
     ctx.restore(&mut out, &["resetDetail", "resetsReadAt"]);
+    let mut detail_is_fresh = false;
     if ctx.due("resetsReadAt", 7200, 1800) {
         let mut extra = headers.clone();
         extra.extend([("OpenAI-Beta", "codex-1"), ("originator", "Codex Desktop")]);
@@ -105,15 +111,26 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         {
             out["resetDetail"] = detail;
             out["resetsReadAt"] = json!(ctx.now);
+            detail_is_fresh = true;
         }
     }
     let embedded = inventory(&body["rate_limit_reset_credits"]);
-    let detailed = &out["resetDetail"];
+    let detailed = &out["resetDetail"].clone();
+    if embedded.iter().chain([detailed]).any(is_oversized) {
+        return Err(TOO_MANY);
+    }
     let chosen = match &embedded {
         Some(entry) if entry["count"] != detailed["count"] => entry,
         Some(entry) if !detailed.is_object() => entry,
         _ => detailed,
     };
+    let detail_is_shown = std::ptr::eq(chosen, detailed);
+    let agrees = embedded
+        .as_ref()
+        .is_none_or(|entry| detail_is_shown && holds_all(detailed, entry));
+    if detail_is_fresh {
+        out["resetDetail"]["disputed"] = json!(!agrees);
+    }
     if let Some(count) = chosen["count"].as_u64() {
         let rows = if count == 0 {
             json!([])
@@ -122,10 +139,64 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
         };
         out["resources"]["rateLimitResets"] =
             json!({"kind":"balance","unit":"resets","available":count});
+        let embedded_list = embedded
+            .as_ref()
+            .map(|entry| &entry["items"])
+            .filter(|items| lists_all(items, count));
+        let just_read = match embedded_list {
+            _ if detail_is_fresh => agrees,
+            Some(items) => {
+                same_grants(items, &rows) && (detail_is_shown || detailed["disputed"] != true)
+            }
+            None => false,
+        };
+        let confirmed = just_read && lists_all(&rows, count);
         out["resets"] = rows;
+        if confirmed {
+            confirm(&mut out, Fact::SavedResets);
+        } else if out["resetDetail"]["disputed"] == true {
+            out[DOUBT] = json!(true);
+        }
     }
     history::read(ctx, &headers, raw, &mut out).await;
     Ok(out)
+}
+
+fn is_oversized(entry: &Value) -> bool {
+    entry["items"]
+        .as_array()
+        .is_some_and(|grants| grants.len() > MAX_SAVED_RESETS)
+}
+
+fn grants(rows: &Value) -> Vec<(Option<i64>, Option<&str>)> {
+    let mut grants: Vec<_> = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| (row["expiresAt"].as_i64(), row["id"].as_str()))
+        .collect();
+    grants.sort_unstable();
+    grants
+}
+
+fn lists_all(rows: &Value, count: u64) -> bool {
+    u64::try_from(grants(rows).len()).is_ok_and(|listed| listed == count)
+}
+
+fn holds_all(detailed: &Value, listed: &Value) -> bool {
+    let mut left = grants(&detailed["items"]);
+    let mut wanted = grants(&listed["items"]);
+    wanted.sort_unstable_by_key(|(_, id)| id.is_none());
+    wanted.into_iter().all(|(expiry, id)| {
+        left.iter()
+            .position(|(at, name)| *at == expiry && (id.is_none() || *name == id))
+            .map(|found| left.swap_remove(found))
+            .is_some()
+    })
+}
+
+fn same_grants(left: &Value, right: &Value) -> bool {
+    grants(left) == grants(right)
 }
 
 fn recognized_quota(body: &Value) -> bool {

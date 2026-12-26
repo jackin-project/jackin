@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use super::{
-    AllowedRoles, Config, CredentialSource, EnvTable, GatewayEntry, Organizations, RoleEntry,
-    RoleSource, Workspace,
+    AllowedRoles, Config, CredentialSource, EnvTable, GatewayEntry, Hint, HintTime, Organizations,
+    RoleEntry, RoleSource, Workspace,
 };
 use crate::agent::Agent;
-use crate::ids::OrganizationName;
+use crate::ids::{HintId, OrganizationName};
 use crate::paths::HostPath;
 use crate::provider::Provider;
 use crate::tomlkit::{key, quote};
@@ -165,6 +165,45 @@ fn organization_block(name: &OrganizationName, organizations: &Organizations) ->
     )
 }
 
+fn hint_block(id: &HintId, hint: &Hint) -> String {
+    let table = key(id.as_str());
+    let accounts: Vec<String> = hint
+        .accounts
+        .iter()
+        .map(|account| quote(&account.hyphenated().to_string()))
+        .collect();
+    let time = match hint.time {
+        HintTime::At(at) => format!("at = {}", quote(&at.rfc3339())),
+        HintTime::By(at) => format!("by = {}", quote(&at.rfc3339())),
+        HintTime::Around(at) => format!("around = {}", quote(&at.rfc3339())),
+        HintTime::Between(range) => format!(
+            "between = [{}, {}]",
+            quote(&range.from().rfc3339()),
+            quote(&range.until().rfc3339())
+        ),
+    };
+    let mut block = format!(
+        "[hints.{table}]\nprovider = {}\naccounts = [{}]\n{time}\n",
+        quote(hint.provider.as_str()),
+        accounts.join(", "),
+    );
+    if let Some(zone) = &hint.zone {
+        block.push_str(&format!("zone = {}\n", quote(zone.as_str())));
+    }
+    block.push_str(&format!("kind = {}\n", quote(hint.kind.as_str())));
+    if let Some(note) = &hint.note {
+        block.push_str(&format!("note = {}\n", quote(note.as_str())));
+    }
+    if let Some(url) = &hint.url {
+        block.push_str(&format!("url = {}\n", quote(url.as_str())));
+    }
+    block.push_str(&format!(
+        "created_at = {}\n",
+        quote(&hint.created_at.rfc3339())
+    ));
+    block
+}
+
 fn env_lines(table: &EnvTable) -> String {
     table
         .iter()
@@ -211,6 +250,9 @@ impl Config {
         }
         for name in self.organizations.names() {
             blocks.push(organization_block(name, &self.organizations));
+        }
+        for (id, hint) in self.hints.iter() {
+            blocks.push(hint_block(id, hint));
         }
         blocks.join("\n")
     }

@@ -3,9 +3,10 @@
 
 use super::{
     AccountRegistry, ConnectionError, CredentialVault, CredentialVersion, Email, EmailSource,
-    changed, replace_slot, uuid,
+    UsageProvider, changed, replace_slot, track_reading, uuid, with_history, with_observed_resets,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::Value;
 use std::{path::Path, sync::Arc};
 use uuid::Uuid;
 
@@ -119,22 +120,30 @@ impl AccountRegistry {
             ),
             params![snapshot, now, email],
         )?;
-        let linked = tx.execute(
-            &format!(
-                "UPDATE accounts SET snapshot={reading},fetched_at=?2,
+        let mut linked = 0;
+        for (id, plan) in statusline_plans(&tx, email, now)? {
+            let mut payload: Value =
+                serde_json::from_str(snapshot).map_err(|_| ConnectionError::Invalid)?;
+            if payload["plan"].is_null()
+                && let Some(plan) = plan
+            {
+                payload["plan"] = plan.into();
+            }
+            let payload = with_observed_resets(&tx, id, now, &payload)?;
+            linked += tx.execute(
+                "UPDATE accounts SET snapshot=?1,fetched_at=?2,
                         email=COALESCE(?4,email),
                         email_source=CASE WHEN ?4 IS NOT NULL THEN 'provider' ELSE email_source END,
                         label=CASE WHEN ?4 IS NOT NULL AND lower(trim(label))=lower(?4) THEN '' ELSE label END
-                      WHERE provider='antigravity' AND kind='statusline' AND identity=?3
-                        AND (fetched_at IS NULL OR fetched_at<=?2)"
-            ),
-            params![
-                snapshot,
-                now,
-                email,
-                Email::parse(email).as_ref().map(Email::as_str),
-            ],
-        )?;
+                      WHERE id=?3",
+                params![
+                    payload.to_string(),
+                    now,
+                    id.to_string(),
+                    Email::parse(email).as_ref().map(Email::as_str),
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(enrolled + linked > 0)
     }
@@ -193,6 +202,7 @@ impl AccountRegistry {
                  FROM accounts",
                     params![id.to_string(), email_value, email_source, email, fetched, snapshot],
                 )?;
+                track_reading(&tx, id, fetched)?;
                 id
             }
         };
@@ -203,6 +213,22 @@ impl AccountRegistry {
         tx.commit()?;
         Ok(id)
     }
+}
+
+fn statusline_plans(
+    db: &Connection,
+    email: &str,
+    now: i64,
+) -> Result<Vec<(Uuid, Option<String>)>, ConnectionError> {
+    let mut stmt = db.prepare(
+        "SELECT id,CASE json_type(snapshot,'$.plan') WHEN 'text' THEN json_extract(snapshot,'$.plan') END
+         FROM accounts
+         WHERE provider='antigravity' AND kind='statusline' AND identity=?1
+           AND (fetched_at IS NULL OR fetched_at<=?2)",
+    )?;
+    Ok(stmt
+        .query_map(params![email, now], |row| Ok((uuid(row, 0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?)
 }
 
 fn statusline_account(db: &Connection, email: &str) -> Result<Option<Uuid>, ConnectionError> {
@@ -259,6 +285,8 @@ fn convert_direct(
     fetched: i64,
     snapshot: &str,
 ) -> Result<(), ConnectionError> {
+    let reading: Value = serde_json::from_str(snapshot).map_err(|_| ConnectionError::Invalid)?;
+    let snapshot = with_history(tx, id, UsageProvider::Antigravity, fetched, &reading)?.to_string();
     replace_slot(tx, id, expected, id)?;
     let parsed = Email::parse(email);
     let email_value = parsed.as_ref().map(Email::as_str);

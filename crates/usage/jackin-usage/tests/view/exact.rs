@@ -16,6 +16,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         resets_at: None,
         used: Used::Fraction(UsedFraction::new(percent / 100.0)),
         rolled_over: false,
+        expected: None,
     };
     let account = AccountQuota {
         id: Uuid::nil(),
@@ -29,6 +30,11 @@ fn reading(percent: f64) -> presentation::ReadingText {
         freshness: FreshnessState::NeverRead,
         outcome: LastOutcome::Ok,
         duplicates: Vec::new(),
+        observed: Vec::new(),
+        provider_resets: std::collections::BTreeMap::new(),
+        saved_reset_granted_at: None,
+        absent_windows: std::collections::BTreeMap::new(),
+        last_windows: std::collections::BTreeMap::new(),
         meter_trees: vec![MeterTree {
             root: meter.clone(),
             children: Vec::new(),
@@ -37,6 +43,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         notes: Vec::new(),
         facts: Vec::new(),
         matched_profiles: Vec::new(),
+        expected: None,
     };
     let view = UsageView {
         organization: None,
@@ -46,6 +53,7 @@ fn reading(percent: f64) -> presentation::ReadingText {
         critical_at: UsedFraction::new(0.95),
         groups: Vec::new(),
         attention: Vec::new(),
+        expected_resets: Vec::new(),
     };
     presentation::meter_reading(&view, &account, &meter)
 }
