@@ -6,9 +6,11 @@ use super::{INVALID, Read, SESSION, WEEK, blank, consumption, history, percent, 
 use jackin_usage_provider_core::{Auth, JsonReply, ProviderError, json_epoch, json_number};
 use serde_json::{Value, json};
 
-use crate::view::observed::{DOUBT, Fact, confirm};
+use crate::view::observed::{DOUBT, Fact, MAX_SAVED_RESETS, confirm};
 
 pub(crate) const RESET_URL: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+
+const TOO_MANY: ProviderError = ProviderError::Decode("the provider listed too many saved resets");
 
 pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     let mut headers = Vec::new();
@@ -114,6 +116,9 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     }
     let embedded = inventory(&body["rate_limit_reset_credits"]);
     let detailed = &out["resetDetail"].clone();
+    if embedded.iter().chain([detailed]).any(is_oversized) {
+        return Err(TOO_MANY);
+    }
     let chosen = match &embedded {
         Some(entry) if entry["count"] != detailed["count"] => entry,
         Some(entry) if !detailed.is_object() => entry,
@@ -155,6 +160,12 @@ pub(super) async fn read(ctx: &Read<'_>) -> Result<Value, ProviderError> {
     }
     history::read(ctx, &headers, raw, &mut out).await;
     Ok(out)
+}
+
+fn is_oversized(entry: &Value) -> bool {
+    entry["items"]
+        .as_array()
+        .is_some_and(|grants| grants.len() > MAX_SAVED_RESETS)
 }
 
 fn grants(rows: &Value) -> Vec<(Option<i64>, Option<&str>)> {

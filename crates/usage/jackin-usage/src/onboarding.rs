@@ -1744,6 +1744,7 @@ impl LoginError {
             },
             Self::Store(ConnectionError::MissingCredential)
             | Self::Grant(GrantError::SignInAgain) => FailureKind::Authentication,
+            Self::Store(ConnectionError::Oversized) => FailureKind::Service,
             Self::Capture(_) => FailureKind::Parse,
             Self::Bridge {
                 code: BridgeFailureCode::RateLimited,

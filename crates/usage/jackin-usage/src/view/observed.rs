@@ -24,6 +24,11 @@ const CHANGED: &str = "entitlement_changed_at";
 const ENTITLEMENT: &str = "last_known_entitlement";
 const PROVIDER_RESETS: &str = "provider_resets";
 const GRANTED: &str = "saved_reset_granted_at";
+pub(crate) const MAX_SAVED_RESETS: usize = 256;
+const MAX_WINDOWS: usize = 64;
+const MAX_WINDOW_KEY_BYTES: usize = 256;
+const MAX_RECORDS: usize = 256;
+const ABSENT_SECS: i64 = 31 * DAY_SECS;
 const CLEAR_FALL_BP: u16 = 500;
 const CLOCK_SKEW_SECS: i64 = 300;
 const MOVED_SECS: i64 = 3_600;
@@ -52,6 +57,16 @@ impl Fact {
 
 pub(crate) fn confirm(snapshot: &mut Value, fact: Fact) {
     snapshot[CONFIRMED][fact.key()] = json!(true);
+}
+
+pub(crate) fn is_oversized(provider: UsageProvider, snapshot: &Value, at: i64) -> bool {
+    let mut windows: BTreeSet<String> = last_windows(snapshot).into_keys().collect();
+    windows.extend(long_windows(provider, snapshot, at).into_keys());
+    windows.len() > MAX_WINDOWS
+        || windows.iter().any(|key| key.len() > MAX_WINDOW_KEY_BYTES)
+        || snapshot["resets"]
+            .as_array()
+            .is_some_and(|grants| grants.len() > MAX_SAVED_RESETS)
 }
 
 pub(crate) fn carry_window(snapshot: &mut Value, prior: &Value, window: &str) {
@@ -280,6 +295,7 @@ fn advance(
     if let Some(prior_at) = compared_at {
         let fresh = restarts(provider, prior_at, prior, at, snapshot, &new, &records);
         records.extend(fresh);
+        records.drain(..records.len().saturating_sub(MAX_RECORDS));
     }
     track_entitlement(provider, prior, at, snapshot);
     let mut absent = last_windows(prior);
@@ -287,7 +303,10 @@ fn advance(
     let decisive = decisive_window(known.values()).map(|meter| meter.key.clone());
     absent.extend(known.into_iter().filter_map(|(window, meter)| {
         let latest = at.saturating_add(i64::from(meter.window_secs?));
-        let ends_at = meter.resets_at.map_or(latest, |end| end.0);
+        let ends_at = meter
+            .resets_at
+            .map_or(latest, |end| end.0)
+            .min(at.saturating_add(ABSENT_SECS));
         let decides = decisive.as_ref() == Some(&window);
         Some((window, AbsentWindow { ends_at, decides }))
     }));

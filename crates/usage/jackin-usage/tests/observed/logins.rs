@@ -217,6 +217,49 @@ async fn minimax_without_a_plan_name_never_claims_a_gift() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_refresh_with_too_many_models_is_a_failed_refresh() -> Result<()> {
+    let mut minimax = Login::new().await?;
+    let end = minimax.start + 3 * DAY;
+    let reading = json!({"region": "global", "authMethod": "device", "resources": {
+        "general/weekly": {"kind": "consumption", "remaining_percent": 10.0, "resets_at": end}}});
+    let id = minimax.add(
+        UsageProvider::MiniMax,
+        "one",
+        &json!({"region": "global", "client": "registered", "access": "access",
+            "refresh": "refresh", "expires_at_ms": (minimax.start + WEEK) * 1000}),
+        &reading,
+    )?;
+    let models: Vec<Value> = (0..65)
+        .map(|number| {
+            json!({"model_name": format!("model-{number}"),
+                "current_weekly_remaining_percent": 100, "weekly_end_time": end * 1000})
+        })
+        .collect();
+    minimax.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        "/v1/token_plan/remains",
+        ok(&json!({"base_resp": {"status_code": 0}, "model_remains": models})),
+    );
+    minimax.server.serve(
+        Provider::Minimax,
+        Method::Get,
+        "/backend/account/reset_card/list?page=1&size=20",
+        ok(&json!({"total": 0, "cards": [], "base_resp": {"status_code": 0}})),
+    );
+    assert!(minimax.refresh_after(2).await.is_err());
+    let failure = minimax.db.failure(id)?.ok_or("no failure recorded")?;
+    assert!(failure.message.contains("too many"), "{failure:?}");
+    let (_, at, snapshot) = minimax.db.snapshots()?.pop().ok_or("no account")?;
+    assert_eq!(at, Some(minimax.start));
+    assert_eq!(
+        snapshot.ok_or("no reading")?["resources"],
+        reading["resources"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_status_line_report_is_compared_like_any_other_reading() -> Result<()> {
     let google = Login::new().await?;
     let email = "one@example.com";

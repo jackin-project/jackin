@@ -299,6 +299,26 @@ async fn openai_needs_the_full_list_of_saved_resets_not_only_their_number() -> R
     Ok(())
 }
 
+#[tokio::test]
+async fn openai_with_too_many_saved_resets_fails_the_reading() -> Result<()> {
+    let list = |count: usize| openai_resets(&vec![EXPIRES; count], count);
+    for (name, embedded, detail, expected) in [
+        ("at the limit", 256, 256, true),
+        ("too many with the usage", 257, 256, false),
+        ("too many in the list", 256, 257, false),
+    ] {
+        let mut openai = Reader::new(UsageProvider::ChatGpt, Provider::Codex).await?;
+        openai.get(OPENAI_USAGE, openai_week(90, Some(list(embedded))));
+        openai.get(OPENAI_RESETS, ok(&list(detail)));
+        let read = openai.read(FULL).await;
+        assert_eq!(read.is_ok(), expected, "{name}: {read:?}");
+        if let Err(error) = read {
+            assert!(error.to_string().contains("too many"), "{name}: {error}");
+        }
+    }
+    Ok(())
+}
+
 const ZAI_PLAN: &str = "/api/biz/subscription/list";
 const ZAI_RESETS: &str = "/api/biz/customer-package-reset/list?targetType=PERSONAL";
 

@@ -113,6 +113,8 @@ pub enum ConnectionError {
     Private,
     #[error("this Google account is already being connected")]
     EnrollmentPending,
+    #[error("the provider listed too many usage windows or saved resets")]
+    Oversized,
     #[error("usage metadata is invalid")]
     Invalid,
     #[error("unknown usage provider")]
@@ -1137,7 +1139,6 @@ fn lock_file(path: &Path, wait: Option<Duration>) -> Result<File, ConnectionErro
 }
 
 struct StoredReading {
-    provider: UsageProvider,
     fetched_at: i64,
     snapshot: Value,
     is_tracked: bool,
@@ -1146,7 +1147,7 @@ struct StoredReading {
 fn stored_reading(db: &Connection, id: Uuid) -> Result<Option<StoredReading>, ConnectionError> {
     let stored = db
         .query_row(
-            "SELECT provider,fetched_at,snapshot,
+            "SELECT fetched_at,snapshot,
                 EXISTS(SELECT 1 FROM reset_facts WHERE account=own.id AND tracked_at=own.fetched_at),
                 (SELECT MAX(claimed_at) FROM reset_facts JOIN accounts AS login ON login.id=account
                  WHERE login.id=own.id
@@ -1156,16 +1157,15 @@ fn stored_reading(db: &Connection, id: Uuid) -> Result<Option<StoredReading>, Co
             [id.to_string()],
             |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, bool>(3)?,
-                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
                 ))
             },
         )
         .optional()?;
-    let Some((provider, fetched_at, snapshot, is_tracked, claimed_at)) = stored else {
+    let Some((fetched_at, snapshot, is_tracked, claimed_at)) = stored else {
         return Ok(None);
     };
     let mut snapshot: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
@@ -1176,11 +1176,21 @@ fn stored_reading(db: &Connection, id: Uuid) -> Result<Option<StoredReading>, Co
         observed::doubt(&mut snapshot);
     }
     Ok(Some(StoredReading {
-        provider: provider.parse()?,
         fetched_at,
         snapshot,
         is_tracked,
     }))
+}
+
+fn ensure_bounded(
+    provider: UsageProvider,
+    snapshot: &Value,
+    at: i64,
+) -> Result<(), ConnectionError> {
+    if observed::is_oversized(provider, snapshot, at) {
+        return Err(ConnectionError::Oversized);
+    }
+    Ok(())
 }
 
 fn with_observed_resets(
@@ -1189,16 +1199,27 @@ fn with_observed_resets(
     at: i64,
     payload: &Value,
 ) -> Result<Value, ConnectionError> {
+    let provider = db
+        .query_row(
+            "SELECT provider FROM accounts WHERE id=?1",
+            [id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .ok_or(ConnectionError::Changed)?
+        .parse()?;
+    ensure_bounded(provider, payload, at)?;
     let mut payload = payload.clone();
     let stored = stored_reading(db, id)?;
     if let Some(prior) = &stored {
         observed::carry(
-            prior.provider,
+            provider,
             prior.fetched_at,
             &prior.snapshot,
             at,
             &mut payload,
         );
+        ensure_bounded(provider, &payload, at)?;
     }
     let is_same_old_reading =
         stored.is_some_and(|prior| !prior.is_tracked && prior.fetched_at == at);
@@ -1215,6 +1236,7 @@ fn with_history(
     at: i64,
     payload: &Value,
 ) -> Result<Value, ConnectionError> {
+    ensure_bounded(provider, payload, at)?;
     let mut payload = payload.clone();
     if let Some(prior) = stored_reading(db, id)? {
         observed::keep_history(provider, &prior.snapshot, at, &mut payload);

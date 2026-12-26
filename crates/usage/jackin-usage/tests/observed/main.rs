@@ -3,6 +3,7 @@
 
 mod credits;
 mod hints;
+mod limits;
 mod logins;
 mod readers;
 mod stored;
