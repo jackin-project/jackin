@@ -74,19 +74,15 @@ fn starting_steps<'a>(view: &UsageView, candidate: &'a Candidate) -> Vec<&'a Ste
         .filter(open)
         .filter(|step| step.is_due_now(view.now))
         .collect();
-    let is_window_due = starting.is_empty() || windows_start_now(view.now, &candidate.steps);
-    if is_window_due {
-        let before_a_reset = candidate
-            .steps
-            .iter()
-            .take_while(|step| step.kind != SpendKind::ResetCredit || !step.carries_work());
-        let (windows, balances): (Vec<&Step>, Vec<&Step>) = before_a_reset
-            .filter(open)
-            .partition(|step| step.kind == SpendKind::QuotaWindow);
-        starting.extend(windows.first());
-        if starting.is_empty() {
-            starting.extend(balances.first());
-        }
+    let mut before_a_reset = candidate
+        .steps
+        .iter()
+        .take_while(|step| step.kind != SpendKind::ResetCredit || !step.carries_work())
+        .filter(open);
+    if windows_start_now(view.now, &candidate.steps) {
+        starting.extend(before_a_reset.find(|step| step.kind == SpendKind::QuotaWindow));
+    } else if starting.is_empty() {
+        starting.extend(before_a_reset.next());
     }
     starting
 }

@@ -281,3 +281,19 @@ fn balances_that_are_only_urgent_together_name_the_first_one() {
         "{text}"
     );
 }
+
+#[test]
+fn balances_that_make_a_plan_urgent_come_before_a_calm_window() {
+    let mut view = kimi(35 * HOUR, 0.5, 5 * DAY);
+    view.groups[0].accounts[0].notes.push(balance_with_key(
+        "second",
+        "Second booster",
+        25.0,
+        USD,
+        Some(at(36 * HOUR)),
+    ));
+    let text = summary(&view, 160);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("25 USD · Booster · until"), "{text}");
+    assert!(!text.contains("Weekly"), "{text}");
+}
