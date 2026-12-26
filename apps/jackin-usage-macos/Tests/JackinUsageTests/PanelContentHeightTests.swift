@@ -51,6 +51,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         for editing in [true, false] {
             hosted.popover.isCustomizingMenuBar = editing
             try await waitForCustomizeButton(editing: editing, hosted)
+            try await Task.sleep(for: .milliseconds(400))
             XCTAssertEqual(hosted.popover.screenSlideID, slideID)
             XCTAssertTrue(scrollViews(in: hosted.host).first === dashboard)
             XCTAssertGreaterThan(dashboard.contentInsets.bottom, 0)
@@ -100,6 +101,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         let index = CGFloat(DashboardTab.allCases.firstIndex(of: to) ?? 0)
         click(CGPoint(x: PanelMetrics.margin + segmentWidth * (index + 0.5), y: PanelMetrics.margin + 14), hosted.panel, hosted.host)
         try await eventually { hosted.popover.dashboardTab == to && abs(hosted.panel.frame.height - start) > 1 && self.fitsContent(hosted) }
+        try await Task.sleep(for: .milliseconds(700))
 
         XCTAssertNil(clock.requested, "a tab switch started a slide")
         XCTAssertEqual(log.heights.count, 1, "the panel animated through \(log.heights)")
@@ -207,6 +209,13 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await eventually { completed }
         XCTAssertEqual(progress.wrappedValue, 1)
         XCTAssertEqual(observed.value, .easeInOut(duration: 0.25))
+    }
+
+    func testSystemClockDoesNotSleepLessThanRequested() async throws {
+        let duration: Duration = .milliseconds(100)
+        let start = ContinuousClock.now
+        try await SystemSlideClock.shared.sleep(for: duration)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, duration)
     }
 
     func testOpeningWindowExpiresAfter300MillisecondsWithoutChangingScreens() async throws {

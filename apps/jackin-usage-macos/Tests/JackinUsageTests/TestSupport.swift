@@ -247,7 +247,7 @@ struct SteppedAnimation: CustomAnimation {
         hasher.combine(ObjectIdentifier(dial))
     }
 
-    func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
+    func animate<V: VectorArithmetic>(value: V, time _: TimeInterval, context _: inout AnimationContext<V>) -> V? {
         let fraction = dial.sample()
         guard fraction < 1 else { return nil }
         var result = value
