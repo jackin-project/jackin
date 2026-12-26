@@ -82,7 +82,12 @@ pub(super) fn evaluate<'h>(
                     continue;
                 }
                 targets.insert(account.id);
-                if hint.kind != HintKind::Credit && has_landed(account, landing_starts(hint)) {
+                let from = landing_starts(hint);
+                let is_landed = match hint.kind {
+                    HintKind::Credit => account.saved_reset_granted_at.is_some_and(|at| at > from),
+                    HintKind::Refill | HintKind::Unknown => has_landed(account, from),
+                };
+                if is_landed {
                     landed.insert(account.id);
                     landed.extend(&account.duplicates);
                 }

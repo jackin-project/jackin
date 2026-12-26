@@ -321,6 +321,7 @@ fn quota(
             observed::observed_resets(source.account.provider, body, hidden, now)
         }),
         provider_resets: body.map_or_default(observed::provider_resets),
+        saved_reset_granted_at: body.and_then(observed::saved_reset_granted_at),
         absent_windows: body.map_or_default(|body| observed::absent_windows(body, now)),
         last_windows: body.map_or_default(observed::last_windows),
     }

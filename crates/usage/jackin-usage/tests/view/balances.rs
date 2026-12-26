@@ -155,6 +155,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         duplicates: Vec::new(),
         observed: Vec::new(),
         provider_resets: std::collections::BTreeMap::new(),
+        saved_reset_granted_at: None,
         absent_windows: std::collections::BTreeMap::new(),
         last_windows: std::collections::BTreeMap::new(),
         meter_trees: Vec::new(),

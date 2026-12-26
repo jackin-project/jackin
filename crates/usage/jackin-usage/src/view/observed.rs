@@ -23,6 +23,7 @@ const ABSENT: &str = "absent_windows";
 const CHANGED: &str = "entitlement_changed_at";
 const ENTITLEMENT: &str = "last_known_entitlement";
 const PROVIDER_RESETS: &str = "provider_resets";
+const GRANTED: &str = "saved_reset_granted_at";
 const CLEAR_FALL_BP: u16 = 500;
 const CLOCK_SKEW_SECS: i64 = 300;
 const MOVED_SECS: i64 = 3_600;
@@ -123,6 +124,16 @@ impl SavedResets {
             self.by_id = names;
         }
         self
+    }
+
+    fn has_grant_since(&self, before: &Self) -> bool {
+        if self.names_all() && before.names_all() {
+            self.by_id
+                .iter()
+                .any(|(id, count)| before.by_id.get(id).is_none_or(|known| known < count))
+        } else {
+            self.total > before.total
+        }
     }
 
     fn contradicts_names(&self, before: &Self) -> bool {
@@ -597,7 +608,14 @@ impl Entitlement {
         Entitlement {
             plan: snapshot["plan"].as_str().map(str::to_owned),
             saved: keeps_saved_resets(provider)
-                .then(|| saved_resets(snapshot))
+                .then(|| {
+                    let saved = saved_resets(snapshot);
+                    let none = is_confirmed(snapshot, Fact::SavedResets).then_some(0);
+                    SavedResets {
+                        total: saved.total.or(none),
+                        ..saved
+                    }
+                })
                 .filter(SavedResets::is_complete),
         }
     }
@@ -640,6 +658,16 @@ fn track_entitlement(provider: UsageProvider, prior: &Value, at: i64, snapshot: 
         snapshot[CHANGED] = json!(at);
     } else if let Some(changed_at) = prior[CHANGED].as_i64() {
         snapshot[CHANGED] = json!(changed_at);
+    }
+    let is_granted = before
+        .saved
+        .as_ref()
+        .zip(now.saved.as_ref())
+        .is_some_and(|(before, now)| now.has_grant_since(before));
+    if is_granted {
+        snapshot[GRANTED] = json!(at);
+    } else if let Some(granted_at) = saved_reset_granted_at(prior) {
+        snapshot[GRANTED] = json!(granted_at.0);
     }
     let known = Entitlement {
         plan: now.plan.clone().or(before.plan),
@@ -777,6 +805,10 @@ pub(crate) fn provider_resets(snapshot: &Value) -> BTreeMap<String, Timestamp> {
         .flatten()
         .filter_map(|(window, reset_at)| Some((window.clone(), Timestamp(reset_at.as_i64()?))))
         .collect()
+}
+
+pub(crate) fn saved_reset_granted_at(snapshot: &Value) -> Option<Timestamp> {
+    snapshot[GRANTED].as_i64().map(Timestamp)
 }
 
 pub(super) fn decisive_window<'a>(

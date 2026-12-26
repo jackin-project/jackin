@@ -77,6 +77,7 @@ pub struct AccountQuota {
     pub expected: Option<ExpectedDeadline>,
     pub observed: Vec<ObservedReset>,
     pub provider_resets: BTreeMap<String, Timestamp>,
+    pub saved_reset_granted_at: Option<Timestamp>,
     pub absent_windows: BTreeMap<String, AbsentWindow>,
     pub last_windows: BTreeMap<String, AbsentWindow>,
 }
