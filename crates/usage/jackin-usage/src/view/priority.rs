@@ -25,6 +25,7 @@ use super::timing::{self, Claims, Job, StartState, Timeline, Timing, Work};
 const ORDER_NOTE: &str =
     "Ordered by latest safe start: deadline minus burn time, if a full weekly window takes 24h.";
 const PARALLEL_NOTE: &str = "Rows with the same # can run in parallel; higher numbers come next.";
+const PACE_NOTE: &str = "%/h is the pace that uses a window up by its deadline.";
 const EXPECTED_NOTE: &str = "An expected reset you recorded counts as the deadline.";
 
 pub(super) const DAY: i64 = 86_400;
@@ -151,7 +152,7 @@ impl Pace {
         Self { start, burns }
     }
 
-    fn required_rate(&self) -> Option<f64> {
+    fn required_burn(&self) -> Option<(f64, Timestamp)> {
         self.burns
             .iter()
             .map(|burn| {
@@ -162,9 +163,9 @@ impl Pace {
                     .map(|other| other.windows)
                     .sum();
                 let hours = burn.due.0.saturating_sub(self.start.0).max(1) as f64 / 3600.0;
-                windows * 100.0 / hours
+                (windows * 100.0 / hours, burn.due)
             })
-            .max_by(f64::total_cmp)
+            .max_by(|left, right| left.0.total_cmp(&right.0))
     }
 }
 
@@ -230,7 +231,16 @@ impl Step {
     }
 
     pub(super) fn required_rate(&self) -> Option<f64> {
-        self.pace.as_ref().and_then(Pace::required_rate)
+        self.required_burn().map(|(rate, _)| rate)
+    }
+
+    pub(super) fn required_burn(&self) -> Option<(f64, Timestamp)> {
+        self.pace.as_ref().and_then(Pace::required_burn)
+    }
+
+    pub(super) fn is_due_now(&self, now: Timestamp) -> bool {
+        self.work
+            .is_some_and(|work| work.due.0.saturating_sub(work.secs) <= now.0)
     }
 
     pub(super) fn window(&self, now: Timestamp) -> (Timestamp, Timestamp) {
@@ -1051,6 +1061,15 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
 }
 
 fn spend_accounts(view: &UsageView) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
+    canonical_accounts(view).filter(|(_, account)| {
+        !matches!(account.outcome, LastOutcome::Failed { .. })
+            || !expiring_balances(account, view.now).is_empty()
+    })
+}
+
+pub(super) fn canonical_accounts(
+    view: &UsageView,
+) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
     let mut seen = HashSet::new();
     view.groups
         .iter()
@@ -1062,10 +1081,7 @@ fn spend_accounts(view: &UsageView) -> impl Iterator<Item = (&ProviderGroup, &Ac
                 .map(move |(index, account)| (group, index, account))
         })
         .filter_map(move |(group, index, account)| {
-            let eligible = !matches!(account.outcome, LastOutcome::Failed { .. })
-                || !expiring_balances(account, view.now).is_empty();
-            (eligible
-                && canonical_duplicate(group, account, index) == Some(account.id)
+            (canonical_duplicate(group, account, index) == Some(account.id)
                 && seen.insert((group.provider.as_str(), account.id)))
             .then_some((group, account))
         })
@@ -2492,7 +2508,7 @@ fn assign_ranks(mut candidates: &mut [Candidate]) {
     }
 }
 
-fn route_plan_prefix(route: SpendRoute) -> &'static str {
+pub(super) fn route_plan_prefix(route: SpendRoute) -> &'static str {
     match route {
         SpendRoute::RunningClient => "",
         SpendRoute::ApiKey => "[API key] ",
@@ -2539,12 +2555,17 @@ pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         &[Part::new(order_note, Tone::Dim)],
         ctx.columns(),
     ));
-    lines.extend(text::wrap(
-        Vec::new(),
-        0,
-        &[Part::new(PARALLEL_NOTE, Tone::Dim)],
-        ctx.columns(),
-    ));
+    let is_paced = candidates
+        .iter()
+        .any(|candidate| candidate.row.required_pct_per_hour.is_some());
+    for note in std::iter::once(PARALLEL_NOTE).chain(is_paced.then_some(PACE_NOTE)) {
+        lines.extend(text::wrap(
+            Vec::new(),
+            0,
+            &[Part::new(note, Tone::Dim)],
+            ctx.columns(),
+        ));
+    }
     lines.extend(section_lines(view, &candidates, rank_width, *ctx));
     let expected = expected::expected_lines(view, ctx.columns());
     if !expected.is_empty() {
@@ -2552,6 +2573,42 @@ pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         lines.extend(expected);
     }
     lines
+}
+
+pub(super) fn windows_start_now(now: Timestamp, steps: &[Step]) -> bool {
+    let jobs: Vec<Job> = steps
+        .iter()
+        .filter(|step| step.kind != SpendKind::ExpiringBalance)
+        .filter_map(|step| step.job(now))
+        .collect();
+    timing::timeline(now, &jobs).is_some_and(|timeline| timeline.start_by <= now)
+}
+
+pub fn pace_text(rate: f64) -> String {
+    format!("{:.1}%/h", (rate * 10.0 - 1e-9).ceil() / 10.0)
+}
+
+fn plan_parts(candidate: &Candidate, index: usize) -> Vec<Part> {
+    let step = &candidate.steps[index];
+    let route = if index == 0 {
+        route_plan_prefix(candidate.row.route)
+    } else {
+        ""
+    };
+    let is_paced = candidate
+        .steps
+        .iter()
+        .position(|step| step.kind == SpendKind::QuotaWindow && step.required_rate().is_some())
+        == Some(index);
+    let pace = candidate
+        .row
+        .required_pct_per_hour
+        .filter(|_| is_paced)
+        .map(pace_text);
+    std::iter::once(format!("{route}{}", step.plan))
+        .chain(pace)
+        .map(|text| Part::new(text, step.plan_tone))
+        .collect()
 }
 
 fn branches(candidate: &Candidate) -> usize {
@@ -2644,7 +2701,7 @@ fn narrow_lines(
     let deadline = Deadline::new(view, first);
     let indent = " ".repeat(indent_width);
     let (start, start_tone) = start_text(view, row.start, row.start_by, row.available_at);
-    let mut timing = vec![
+    let timing = vec![
         Span::plain(indent.clone()),
         Span::new(start, start_tone),
         Span::dim(" · "),
@@ -2655,22 +2712,22 @@ fn narrow_lines(
             first.deadline_tone_override.unwrap_or(Tone::Dim),
         ),
     ];
-    let timing_width: usize = timing.iter().map(Span::width).sum();
-    let plan = Span::new(
-        format!("{}{}", route_plan_prefix(row.route), row.recommendation),
-        row.recommendation_tone,
-    );
+    let plan = plan_parts(candidate, 0);
     let mut lines = vec![Line::of(render::truncate_spans(header, columns))];
-    if timing_width + text::width(" · ") + plan.width() <= columns {
-        timing.push(Span::plain(" · "));
-        timing.push(plan);
-        lines.push(Line::of(timing));
+    let whole = text::wrap(Vec::new(), 0, &plan, usize::MAX)
+        .into_iter()
+        .flat_map(|line| line.0);
+    let mut single = timing.clone();
+    single.push(Span::plain(" · "));
+    single.extend(whole);
+    if single.iter().map(Span::width).sum::<usize>() <= columns {
+        lines.push(Line::of(single));
     } else {
         lines.push(Line::of(render::truncate_spans(timing, columns)));
         lines.extend(text::wrap(
             vec![Span::plain(indent.clone())],
             indent_width,
-            &[Part::new(plan.text, plan.tone)],
+            &plan,
             columns,
         ));
     }
@@ -2682,7 +2739,8 @@ fn narrow_lines(
             .skip(1)
             .flat_map(|(index, step)| {
                 let deadline = Deadline::new(view, step);
-                let single = vec![
+                let plan = plan_parts(candidate, index);
+                let mut single = vec![
                     Span::plain(&indent),
                     tree_connector(index, branches(candidate)),
                     Span::plain(&step.plain_label),
@@ -2694,8 +2752,12 @@ fn narrow_lines(
                         step.deadline_tone_override.unwrap_or(Tone::Dim),
                     ),
                     Span::plain(" · "),
-                    Span::new(&step.plan, step.plan_tone),
                 ];
+                single.extend(
+                    text::wrap(Vec::new(), 0, &plan, usize::MAX)
+                        .into_iter()
+                        .flat_map(|line| line.0),
+                );
                 if single.iter().map(Span::width).sum::<usize>() <= columns {
                     vec![Line::of(single)]
                 } else {
@@ -2711,8 +2773,10 @@ fn narrow_lines(
                                 format!("in {} · {}", deadline.relative, deadline.date),
                                 deadline.relative_tone,
                             ),
-                            Part::new(&step.plan, step.plan_tone),
-                        ],
+                        ]
+                        .into_iter()
+                        .chain(plan)
+                        .collect::<Vec<_>>(),
                         columns,
                     )
                 }
@@ -2766,19 +2830,11 @@ fn spendable_cell(step: &Step, index: usize, count: usize) -> Cell {
     }
 }
 
-fn plan_cells(step: &Step, plan_text: String, plan_width: usize) -> Vec<Cell> {
-    if text::width(&plan_text) <= plan_width {
-        return vec![Cell::styled(plan_text, step.plan_tone)];
-    }
-    text::wrap(
-        Vec::new(),
-        0,
-        &[Part::new(&plan_text, step.plan_tone)],
-        plan_width,
-    )
-    .into_iter()
-    .map(|line| Cell::from_spans(line.0))
-    .collect()
+fn plan_cells(parts: &[Part], plan_width: usize) -> Vec<Cell> {
+    text::wrap(Vec::new(), 0, parts, plan_width)
+        .into_iter()
+        .map(|line| Cell::from_spans(line.0))
+        .collect()
 }
 
 fn step_rows(
@@ -2787,6 +2843,7 @@ fn step_rows(
     index: usize,
     account_width: Option<usize>,
     plan_width: usize,
+    is_paced: bool,
 ) -> Vec<RowKind> {
     let step = &candidate.steps[index];
     let [rank, start, provider, account] = if index == 0 {
@@ -2795,12 +2852,11 @@ fn step_rows(
         std::array::from_fn(|_| Cell::plain(""))
     };
     let deadline = Deadline::new(view, step);
-    let plan_text = if index == 0 {
-        format!("{}{}", route_plan_prefix(candidate.row.route), step.plan)
-    } else {
-        step.plan.clone()
-    };
-    let mut plan_lines = plan_cells(step, plan_text, plan_width).into_iter();
+    let mut plan = plan_parts(candidate, index);
+    if !is_paced {
+        plan.truncate(1);
+    }
+    let mut plan_lines = plan_cells(&plan, plan_width).into_iter();
     let first_plan = plan_lines.next().unwrap_or_else(|| Cell::plain(""));
     let mut rows = vec![data_row([
         rank,
@@ -2858,6 +2914,7 @@ fn priority_table_rows(
     candidates: &[Candidate],
     account_width: Option<usize>,
     plan_width: usize,
+    is_paced: bool,
 ) -> (Vec<RowKind>, usize) {
     let mut rows = Vec::new();
     let mut spendable_min = 26;
@@ -2874,7 +2931,14 @@ fn priority_table_rows(
             spendable_min = 29;
         }
         for index in 0..candidate.steps.len() {
-            rows.extend(step_rows(view, candidate, index, account_width, plan_width));
+            rows.extend(step_rows(
+                view,
+                candidate,
+                index,
+                account_width,
+                plan_width,
+                is_paced,
+            ));
         }
         if let Some(mark) = &candidate.row.expected {
             rows.extend(mark_rows(view, candidate, mark, plan_width));
@@ -2898,7 +2962,7 @@ fn data_row(cells: [Cell; 8]) -> RowKind {
 }
 
 fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Option<Vec<Line>> {
-    let (rows, spendable_min) = priority_table_rows(view, candidates, None, usize::MAX);
+    let (rows, spendable_min) = priority_table_rows(view, candidates, None, usize::MAX, false);
     let account_floor = if candidates.iter().any(|candidate| candidate.is_duplicate) {
         SHORT_ID + 3
     } else {
@@ -2921,7 +2985,12 @@ fn table_lines(view: &UsageView, candidates: &[Candidate], columns: usize) -> Op
     if render::table_width(&widths) > columns {
         return None;
     }
-    let (rows, _) = priority_table_rows(view, candidates, Some(widths[ACCOUNT]), widths[PLAN]);
+    let (paced, _) = priority_table_rows(view, candidates, None, usize::MAX, true);
+    let free = columns.saturating_sub(render::table_width(&widths));
+    let paced_plan = render::column_widths(HEADERS, &paced)[PLAN];
+    widths[PLAN] = widths[PLAN].max(paced_plan.min(widths[PLAN].saturating_add(free)));
+    let account_width = Some(widths[ACCOUNT]);
+    let (rows, _) = priority_table_rows(view, candidates, account_width, widths[PLAN], true);
     Some(render::table_rich(HEADERS, ALIGNMENTS, &rows, |target| {
         *target = widths;
     }))

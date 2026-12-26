@@ -10,7 +10,7 @@ use super::model::{
 };
 use super::render::{self, Align, Cell, Ctx, Depth, Line, Report, RowKind, Segment, Span, Tone};
 use super::text::{self, DeadlineKind, Part};
-use super::{accounts, balances, observed, priority};
+use super::{accounts, balances, first, observed, priority};
 use crate::fx;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
@@ -48,6 +48,13 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
             &[Part::new(BANNER, Tone::Dim)],
             ctx.columns(),
         ));
+    }
+    if kind != Report::Details {
+        let summary = first::spend_summary_lines(view, ctx);
+        if !summary.is_empty() {
+            lines.push(Line::blank());
+            lines.extend(summary);
+        }
     }
     let mut before = Vec::new();
     if kind != Report::Details {

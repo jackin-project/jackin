@@ -113,7 +113,9 @@ pub enum ConnectionError {
     Private,
     #[error("this Google account is already being connected")]
     EnrollmentPending,
-    #[error("the provider listed too many usage windows or saved resets")]
+    #[error(
+        "the provider listed too many usage windows or saved resets, or a name or reading that is too long"
+    )]
     Oversized,
     #[error("usage metadata is invalid")]
     Invalid,

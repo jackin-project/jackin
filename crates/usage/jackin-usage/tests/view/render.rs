@@ -124,8 +124,9 @@ fn a_single_stale_account_report_says_the_reading_and_has_no_attention_block() -
         "Usage · Tue 24 Nov 2026 22:37 (+07) · 1 account · 1 provider"
     );
     assert_eq!(
-        lines[2],
-        "Stale  the reading, fetched 13h 57m ago · jackin usage refresh"
+        lines[2..5].concat(),
+        "Look at  old reading · Grok no email (13h 57m)\
+         Stale  the reading, fetched 13h 57m ago · jackin usage refresh"
     );
     assert!(!text.contains("Needs attention"));
     Ok(())
