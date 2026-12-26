@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeSet;
+
 use jackin_core::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
@@ -9,8 +11,8 @@ use super::expected::HintStatus;
 use super::model::{AccountQuota, Meter, Note, ProviderGroup, Role, UsageView};
 use super::observed::ResetCause;
 use super::priority::{
-    Candidate, SpendKind, account_candidate, is_long_window, ready_reset_expiry, round2,
-    spend_accounts,
+    Candidate, ResetAttention, SpendKind, SpendRoute, account_candidate, is_long_window,
+    ready_reset_expiry, round2, spend_accounts,
 };
 use super::render::{Ctx, Line, Span, Tone};
 use super::text::{self, Part};
@@ -71,27 +73,37 @@ impl Reserve {
 #[serde(rename_all = "snake_case")]
 pub enum SpendFirstKind {
     ClaimReset,
+    UseBalance,
     UseAllowance,
     UseAnnouncedAllowance,
     UseRefilledAllowance,
     HoldReserve,
     PaidFallback,
     VerifyReading,
+    VerifyResetScope,
+    VerifyClaimPace,
 }
 
 impl SpendFirstKind {
     const fn urgency(self) -> u8 {
         match self {
-            Self::ClaimReset | Self::UseAllowance | Self::UseRefilledAllowance => 0,
+            Self::ClaimReset
+            | Self::UseBalance
+            | Self::UseAllowance
+            | Self::UseRefilledAllowance => 0,
             Self::UseAnnouncedAllowance => 1,
             Self::HoldReserve => 2,
-            Self::PaidFallback | Self::VerifyReading => 3,
+            Self::PaidFallback
+            | Self::VerifyReading
+            | Self::VerifyResetScope
+            | Self::VerifyClaimPace => 3,
         }
     }
 
     const fn source(self) -> &'static str {
         match self {
-            Self::ClaimReset => "saved_reset",
+            Self::ClaimReset | Self::VerifyResetScope | Self::VerifyClaimPace => "saved_reset",
+            Self::UseBalance => "expiring_balance",
             Self::UseAllowance => "provider_window",
             Self::UseRefilledAllowance => "observed_provider_refill",
             Self::UseAnnouncedAllowance | Self::HoldReserve => "announced_reset",
@@ -110,9 +122,17 @@ pub struct SpendFirstAction {
     account_ids: Vec<Uuid>,
     accounts: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    route: Option<SpendRoute>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    balance_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     window_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reset_scope: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    claim_after_prior_steps: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     until: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -147,8 +167,12 @@ impl SpendFirstAction {
                     .map(|span| span.text.as_str())
                     .collect(),
             ],
+            route: None,
+            balance_label: None,
             window: None,
             window_label: None,
+            reset_scope: None,
+            claim_after_prior_steps: false,
             until: None,
             available_at: None,
             start_by: None,
@@ -186,12 +210,19 @@ impl SpendFirstAction {
         if let Some((from, rate)) = candidate
             .steps
             .iter()
-            .filter(|step| step.kind == SpendKind::QuotaWindow)
+            .filter(|step| step.kind == SpendKind::QuotaWindow && !step.is_assumed_cover())
             .find_map(|step| step.required_rate_with_start())
         {
             self.required_pct_per_hour = Some(round2(rate));
             self.required_rate_from = Some(from.0);
         }
+    }
+
+    fn starts_now(&self, now: Timestamp) -> bool {
+        self.kind.urgency() <= 1
+            && self.available_at.is_none_or(|at| at <= now.0)
+            && self.start_by.is_none_or(|at| at <= now.0)
+            && (!self.claim_after_prior_steps || self.target_used_percent.is_some())
     }
 
     fn lines(&self, view: &UsageView, ctx: &Ctx) -> Vec<Line> {
@@ -214,15 +245,31 @@ impl SpendFirstAction {
         let (tag, tone, message) = match self.kind {
             SpendFirstKind::ClaimReset => {
                 let at = time.as_deref().unwrap_or_default();
-                let message = if self.used_percent.is_some_and(|used| used < 100.0) {
+                let mut message = if self.used_percent.is_some_and(|used| used < 100.0) {
                     format!(
                         "claim at 100% before {at} if the remaining allowance can be used in time"
                     )
+                } else if self.claim_after_prior_steps {
+                    format!("claim the saved reset after the earlier plan steps, before {at}")
                 } else {
-                    format!("claim the full reset before {at}")
+                    format!("claim the saved reset before {at}")
                 };
+                if let Some(from) = opens_at {
+                    message.push_str(&format!(
+                        " · from {}",
+                        text::clock(Timestamp(from), view.now, view.utc_offset_secs)
+                    ));
+                }
                 ("Claim:", Tone::Warn, message)
             }
+            SpendFirstKind::UseBalance => (
+                action_tag.as_str(),
+                Tone::Strong,
+                format!(
+                    "use the balance before {}",
+                    time.as_deref().unwrap_or_default()
+                ),
+            ),
             SpendFirstKind::UseAllowance => (
                 action_tag.as_str(),
                 Tone::Strong,
@@ -276,20 +323,52 @@ impl SpendFirstAction {
             SpendFirstKind::VerifyReading => (
                 "Look at:",
                 Tone::Warn,
-                "check for a fresh reading before spending or claiming".to_owned(),
+                if let Some(at) = time.as_ref().filter(|_| self.balance_label.is_some()) {
+                    format!("verify the balance before {at}")
+                } else {
+                    "check for a fresh reading before spending or claiming".to_owned()
+                },
+            ),
+            SpendFirstKind::VerifyResetScope => (
+                "Look at:",
+                Tone::Warn,
+                format!(
+                    "verify the reset scope and cap before it expires at {}",
+                    time.as_deref().unwrap_or_default()
+                ),
+            ),
+            SpendFirstKind::VerifyClaimPace => (
+                "Look at:",
+                Tone::Warn,
+                format!(
+                    "the assumed pace misses the cap · check if it can be reached before {}",
+                    time.as_deref().unwrap_or_default()
+                ),
             ),
         };
         let mut parts = vec![
             Part::new(self.provider, Tone::Plain),
             Part::new(self.accounts.join(", "), Tone::Plain),
         ];
-        if let Some(window) = &self.window_label {
+        if let Some(window) = self.window_label.as_ref().or(self.reset_scope.as_ref()) {
             parts.push(Part::new(window, Tone::Plain));
+        }
+        if let Some(label) = &self.balance_label {
+            parts.push(Part::new(label, Tone::Plain));
+        }
+        if let Some(route) = self.route {
+            let route = match route {
+                SpendRoute::RunningClient => "running client",
+                SpendRoute::ApiKey => "API key",
+                SpendRoute::Browser => "browser",
+            };
+            parts.push(Part::new(route, Tone::Plain));
         }
         parts.push(Part::new(message, Tone::Plain));
         if self.kind.urgency() <= 1 {
             let source = match self.kind {
                 SpendFirstKind::ClaimReset => "saved reset",
+                SpendFirstKind::UseBalance => "expiring balance",
                 SpendFirstKind::UseAllowance => "provider window",
                 SpendFirstKind::UseRefilledAllowance => "provider refill seen",
                 _ => "announcement",
@@ -336,14 +415,20 @@ impl SpendFirstAction {
 pub fn spend_first(view: &UsageView) -> Vec<SpendFirstAction> {
     let mut actions: Vec<SpendFirstAction> = Vec::new();
     for (group, account) in spend_accounts(view) {
-        if matches!(account.outcome, LastOutcome::Failed { .. }) {
-            continue;
-        }
         let candidates = account_candidate(view, group, account);
         let mut account_actions: Vec<_> = candidates
             .iter()
-            .filter_map(|candidate| allowance_action(view, group, account, candidate))
+            .flat_map(|candidate| {
+                balance_action(view, group, account, candidate)
+                    .or_else(|| allowance_action(view, group, account, candidate))
+                    .into_iter()
+                    .chain(claim_actions(view, group, account, candidate))
+            })
             .collect();
+        if matches!(account.outcome, LastOutcome::Failed { .. }) {
+            actions.extend(account_actions);
+            continue;
+        }
         for meter in account
             .meters()
             .filter(|meter| is_long_window(meter) && meter.live(view.now) && !meter.rolled_over)
@@ -422,8 +507,25 @@ pub fn spend_first(view: &UsageView) -> Vec<SpendFirstAction> {
             ));
         }
     }
+    let certain_windows: BTreeSet<_> = actions
+        .iter()
+        .filter(|action| action.kind.urgency() == 0)
+        .filter_map(|action| {
+            action
+                .window
+                .clone()
+                .map(|window| (action.provider, window))
+        })
+        .collect();
     actions.sort_by_key(|action| {
+        let competing = action.kind == SpendFirstKind::UseAnnouncedAllowance
+            && action
+                .window
+                .as_ref()
+                .is_some_and(|window| certain_windows.contains(&(action.provider, window.clone())));
         (
+            action.kind.urgency() > 1,
+            !action.starts_now(view.now) || competing,
             action.kind.urgency(),
             action.start_by,
             action.until,
@@ -433,11 +535,73 @@ pub fn spend_first(view: &UsageView) -> Vec<SpendFirstAction> {
     actions
 }
 
-pub(super) fn lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    spend_first(view)
+pub(super) fn lines(view: &UsageView, ctx: &Ctx, has_report_attention: bool) -> Vec<Line> {
+    let actions = spend_first(view);
+    if actions.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    if !actions
         .iter()
-        .flat_map(|action| action.lines(view, ctx))
-        .collect()
+        .any(|action| action.kind != SpendFirstKind::ClaimReset && action.starts_now(view.now))
+    {
+        lines.extend(summary_status(ctx, "Now:", "none"));
+    }
+    lines.extend(actions.iter().flat_map(|action| action.lines(view, ctx)));
+    lines.extend(summary_status(
+        ctx,
+        "Slow down:",
+        "unknown without measured pace",
+    ));
+    if !actions
+        .iter()
+        .any(|action| action.kind == SpendFirstKind::ClaimReset)
+    {
+        lines.extend(summary_status(ctx, "Claim:", "none"));
+    }
+    if has_report_attention {
+        lines.extend(summary_status(ctx, "Look at:", "see warnings below"));
+    } else if !actions.iter().any(|action| action.kind.urgency() == 3) {
+        lines.extend(summary_status(ctx, "Look at:", "nothing flagged"));
+    }
+    lines
+}
+
+fn summary_status(ctx: &Ctx, label: &str, status: &str) -> Vec<Line> {
+    text::wrap(
+        vec![Span::new(label, Tone::Dim), Span::plain(" ")],
+        text::width(label) + 1,
+        &[Part::new(status, Tone::Dim)],
+        ctx.columns(),
+    )
+}
+
+fn balance_action(
+    view: &UsageView,
+    group: &ProviderGroup,
+    account: &AccountQuota,
+    candidate: &Candidate,
+) -> Option<SpendFirstAction> {
+    let step = candidate
+        .steps
+        .first()
+        .filter(|step| step.kind == SpendKind::ExpiringBalance)?;
+    let verify = step.on_hold;
+    let kind = if verify {
+        SpendFirstKind::VerifyReading
+    } else {
+        SpendFirstKind::UseBalance
+    };
+    let mut action = SpendFirstAction::new(kind, group, account);
+    action.route = Some(candidate.row.route);
+    action.balance_label = Some(step.plain_label.clone());
+    action.until = Some(step.deadline_at.0);
+    if !verify {
+        action.start_by = Some(candidate.row.start_by.0);
+        action.available_at =
+            (candidate.row.available_at > view.now).then_some(candidate.row.available_at.0);
+    }
+    Some(action)
 }
 
 fn allowance_action(
@@ -454,19 +618,26 @@ fn allowance_action(
         let mut action =
             SpendFirstAction::for_window(SpendFirstKind::VerifyReading, group, account, meter);
         action.until = ready_reset_expiry(account, meter, view.now).map(|at| at.0);
+        if let Some(step) = candidate
+            .steps
+            .iter()
+            .find(|step| step.kind == SpendKind::ExpiringBalance)
+        {
+            action.until = Some(
+                action
+                    .until
+                    .map_or(step.deadline_at.0, |at| at.min(step.deadline_at.0)),
+            );
+            action.route = Some(candidate.row.route);
+            action.balance_label = Some(step.plain_label.clone());
+        }
         return Some(action);
     }
     if reserve == Some(Reserve::HoldShared) {
         return None;
     }
-    if let Some(at) = planned.claim_by {
-        let mut action =
-            SpendFirstAction::for_window(SpendFirstKind::ClaimReset, group, account, meter);
-        action.until = Some(at.0);
-        action.target_used_percent = Some(100);
-        action.used_percent = Some(meter.fraction().get() * 100.0);
-        action.with_timing(candidate, meter, view);
-        return Some(action);
+    if planned.claim_by.is_some() {
+        return None;
     }
     if planned.cover_basis.is_estimate() {
         return None;
@@ -507,6 +678,61 @@ fn allowance_action(
     action.target_used_percent = Some(planned.target_used_percent);
     action.with_timing(candidate, meter, view);
     Some(action)
+}
+
+fn claim_actions<'a>(
+    view: &'a UsageView,
+    group: &'a ProviderGroup,
+    account: &'a AccountQuota,
+    candidate: &'a Candidate,
+) -> impl Iterator<Item = SpendFirstAction> + 'a {
+    let meter = candidate
+        .allowance
+        .as_ref()
+        .and_then(|planned| account.meters().find(|meter| meter.key == planned.key));
+    candidate
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, step)| {
+            let scope = step.reset_scope.as_deref()?;
+            if let Some(attention) = step.reset_attention {
+                let kind = match attention {
+                    ResetAttention::CapOrScopeUnverified => SpendFirstKind::VerifyResetScope,
+                    ResetAttention::AssumedPace => SpendFirstKind::VerifyClaimPace,
+                };
+                let mut action = SpendFirstAction::new(kind, group, account);
+                action.reset_scope = Some(scope.to_owned());
+                action.until = Some(step.deadline_at.0);
+                return Some(action);
+            }
+            if !step.carries_work() || step.is_assumed_cover() || step.on_hold {
+                return None;
+            }
+            let mut action = if let Some(meter) = meter.filter(|_| step.claim_at_cap) {
+                let mut action =
+                    SpendFirstAction::for_window(SpendFirstKind::ClaimReset, group, account, meter);
+                action.until = Some(step.deadline_at.0);
+                action.target_used_percent = Some(100);
+                action.used_percent = Some(meter.fraction().get() * 100.0);
+                action.with_timing(candidate, meter, view);
+                action
+            } else {
+                let mut action = SpendFirstAction::new(SpendFirstKind::ClaimReset, group, account);
+                action.until = Some(step.deadline_at.0);
+                if index == 0 {
+                    action.start_by = Some(candidate.row.start_by.0);
+                }
+                action
+            };
+            let (starts_at, _) = step.window(view.now);
+            action.available_at = (starts_at > view.now)
+                .then_some(starts_at.0)
+                .or(action.available_at);
+            action.reset_scope = Some(scope.to_owned());
+            action.claim_after_prior_steps = index > 0 && step.needs_prior_steps();
+            Some(action)
+        })
 }
 
 pub(super) fn reserve(

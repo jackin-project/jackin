@@ -36,6 +36,7 @@ pub struct SchedulePhase {
     pub ends_at: Option<Timestamp>,
     pub target_pct_per_hour: Option<f64>,
     pub reset_credits: Vec<PhaseCredit>,
+    pub held_reset_credits: Vec<PhaseCredit>,
     pub summary: String,
     pub assumed_cover: bool,
 }
@@ -83,14 +84,10 @@ pub fn spend_plan_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
 
 fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
     let row = &candidate.row;
-    let assumed_cover = candidate
-        .allowance
-        .as_ref()
-        .is_some_and(|plan| plan.cover_basis.is_estimate());
     let phases: Vec<SchedulePhase> = candidate
         .steps
         .iter()
-        .map(|step| phase(view, row.route, assumed_cover, step))
+        .map(|step| phase(view, row.route, step))
         .collect();
     let first = phases.first().map_or("", |phase| phase.summary.as_str());
     let current_action = match row.start {
@@ -127,7 +124,7 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
     }
 }
 
-fn phase(view: &UsageView, route: SpendRoute, assumed_cover: bool, step: &Step) -> SchedulePhase {
+fn phase(view: &UsageView, route: SpendRoute, step: &Step) -> SchedulePhase {
     let kind = match step.kind {
         _ if step.on_hold => ScheduleActionKind::Hold,
         SpendKind::QuotaWindow => ScheduleActionKind::Burn,
@@ -139,6 +136,19 @@ fn phase(view: &UsageView, route: SpendRoute, assumed_cover: bool, step: &Step) 
         _ => &step.plan,
     };
     let (starts_at, ends_at) = step.window(view.now);
+    let credits = step
+        .reset_credits
+        .iter()
+        .map(|&(number, count)| PhaseCredit {
+            number,
+            count: u64::try_from(count).unwrap_or(u64::MAX),
+        })
+        .collect();
+    let (reset_credits, held_reset_credits) = if kind == ScheduleActionKind::Hold {
+        (Vec::new(), credits)
+    } else {
+        (credits, Vec::new())
+    };
     SchedulePhase {
         kind,
         starts_at,
@@ -150,21 +160,10 @@ fn phase(view: &UsageView, route: SpendRoute, assumed_cover: bool, step: &Step) 
         } else {
             None
         },
-        reset_credits: step
-            .reset_credits
-            .iter()
-            .map(|&(number, count)| PhaseCredit {
-                number,
-                count: u64::try_from(count).unwrap_or(u64::MAX),
-            })
-            .collect(),
+        reset_credits,
+        held_reset_credits,
         summary: summary.to_owned(),
-        assumed_cover: (assumed_cover || step.cover_basis.is_estimate())
-            && !step.clears_cover
-            && matches!(
-                kind,
-                ScheduleActionKind::Burn | ScheduleActionKind::RedeemReset
-            ),
+        assumed_cover: step.is_assumed_cover(),
     }
 }
 

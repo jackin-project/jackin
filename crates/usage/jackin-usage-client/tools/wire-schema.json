@@ -1138,6 +1138,18 @@
             "null"
           ]
         },
+        "balance_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claim_after_prior_steps": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "hint_id": {
           "type": [
             "string",
@@ -1165,6 +1177,22 @@
           "type": [
             "integer",
             "null"
+          ]
+        },
+        "reset_scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "route": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SpendRoute"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "source": {
@@ -1225,12 +1253,15 @@
     "SpendFirstKind": {
       "enum": [
         "claim_reset",
+        "use_balance",
         "use_allowance",
         "use_announced_allowance",
         "use_refilled_allowance",
         "hold_reserve",
         "paid_fallback",
-        "verify_reading"
+        "verify_reading",
+        "verify_reset_scope",
+        "verify_claim_pace"
       ],
       "type": "string"
     },
@@ -1243,6 +1274,7 @@
     "SpendFirstSource": {
       "enum": [
         "saved_reset",
+        "expiring_balance",
         "provider_window",
         "observed_provider_refill",
         "announced_reset",

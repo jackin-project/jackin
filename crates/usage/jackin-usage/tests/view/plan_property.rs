@@ -349,34 +349,52 @@ impl Sim<'_> {
             }
             ScheduleActionKind::RedeemReset => self.redeem(phase, starts, ledger),
             ScheduleActionKind::SpendBalance => self.spend(phase, starts, ledger),
-            ScheduleActionKind::Hold => {
-                let expires = phase.ends_at.map(|at| at.0 - SCHEDULE_NOW.0);
-                if let Some(expires) = expires
-                    && phase.reset_credits.is_empty()
-                    && phase.target_pct_per_hour.is_none()
-                    && self.case.credits.iter().any(|credit| {
-                        credit.expires == expires && cannot_reach_first_cap(self.case, credit)
-                    })
-                {
-                    *ledger.held.entry(expires).or_default() += 1;
-                } else {
-                    self.errors.push(format!("unexpected hold: {phase:?}"));
-                }
+            ScheduleActionKind::Hold => self.hold(phase, ledger),
+        }
+    }
+
+    fn hold(&mut self, phase: &SchedulePhase, ledger: &mut Ledger) {
+        let expires = phase.ends_at.map(|at| at.0 - SCHEDULE_NOW.0);
+        if !phase.reset_credits.is_empty() || phase.target_pct_per_hour.is_some() {
+            self.errors.push(format!("executable hold: {phase:?}"));
+        } else if !phase.held_reset_credits.is_empty()
+            && phase.summary.starts_with("Spare reset")
+            && expires.is_some()
+            && phase
+                .held_reset_credits
+                .iter()
+                .all(|credit| credit.count > 0 && self.expiry_of(credit.number) == expires)
+        {
+            for credit in &phase.held_reset_credits {
+                *ledger.listed.entry(credit.number).or_default() += credit.count;
             }
+        } else if let Some(expires) = expires
+            && phase.held_reset_credits.is_empty()
+            && self.case.credits.iter().any(|credit| {
+                credit.expires == expires && cannot_reach_first_cap(self.case, credit)
+            })
+        {
+            *ledger.held.entry(expires).or_default() += 1;
+        } else {
+            self.errors.push(format!("unexpected hold: {phase:?}"));
         }
     }
 
     fn redeem(&mut self, phase: &SchedulePhase, starts: i64, ledger: &mut Ledger) {
-        for credit in &phase.reset_credits {
-            *ledger.listed.entry(credit.number).or_default() += credit.count;
-        }
-        let spare = phase.summary.starts_with("Spare reset")
+        if phase.summary.starts_with("Spare reset")
+            || phase.reset_credits.is_empty()
+            || !phase.held_reset_credits.is_empty()
             || phase
                 .reset_credits
                 .iter()
-                .all(|credit| self.is_session(credit.number));
-        if spare {
+                .any(|credit| self.is_session(credit.number))
+        {
+            self.errors
+                .push(format!("unexpected redemption: {phase:?}"));
             return;
+        }
+        for credit in &phase.reset_credits {
+            *ledger.listed.entry(credit.number).or_default() += credit.count;
         }
         self.drain();
         self.wait(starts);

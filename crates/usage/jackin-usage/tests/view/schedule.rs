@@ -215,6 +215,9 @@ fn the_plan_says_what_the_table_says() {
         assert_eq!(phases, table, "{}", plan.account);
         let first = table[0];
         match plan.start {
+            _ if plan.phases[0].kind == ScheduleActionKind::Hold => {
+                assert_eq!(plan.current_action, first);
+            }
             StartState::Now => assert_eq!(plan.current_action, format!("Now: {first}")),
             StartState::By => assert!(
                 plan.current_action.starts_with("Start by ")
@@ -768,9 +771,25 @@ fn a_reset_behind_an_exhausted_overall_window_adds_no_burn_time() {
     let reset = plan
         .phases
         .iter()
-        .find(|phase| phase.kind == ScheduleActionKind::RedeemReset)
+        .find(|phase| phase.kind == ScheduleActionKind::Hold)
         .expect("reset phase");
     assert!(reset.summary.starts_with("Spare reset;"), "{plan:#?}");
+    assert_eq!(reset.ends_at, Some(sat(3 * DAY)));
+    assert!(reset.reset_credits.is_empty(), "{reset:?}");
+    assert_eq!(
+        reset.held_reset_credits,
+        [PhaseCredit {
+            number: 1,
+            count: 1
+        }]
+    );
+    let json = serde_json::to_value(jackin_usage::export::SchedulePhaseExport::from(
+        reset.clone(),
+    ))
+    .expect("hold export");
+    assert_eq!(json["kind"], "hold");
+    assert_eq!(json["ends_at"], sat(3 * DAY).0);
+    assert!(json.get("reset_credits").is_none(), "{json}");
     assert!(
         !plan
             .phases
@@ -1098,11 +1117,15 @@ fn the_table_first_line_is_the_step_the_plan_leads_with() {
             let first = text_after_number(&row.steps[0].recommendation);
             assert_eq!(text_after_number(&row.recommendation), first);
             assert_eq!(plan.phases[0].summary, first, "{plan:#?}");
-            assert!(
-                plan.current_action.ends_with(&format!(": {first}")),
-                "{}: {first}",
-                plan.current_action
-            );
+            if plan.phases[0].kind == ScheduleActionKind::Hold {
+                assert_eq!(plan.current_action, first);
+            } else {
+                assert!(
+                    plan.current_action.ends_with(&format!(": {first}")),
+                    "{}: {first}",
+                    plan.current_action
+                );
+            }
         }
     }
 }
@@ -1545,7 +1568,7 @@ fn blocked_by_a_weekly_that_resets_in(hours: i64) -> UsageView {
             1,
             vec![s_reset("gemini", sat(3 * DAY), 0)],
             s_meter("Weekly", Role::Overall, 1.0, sat(hours * HOUR)),
-            gemini_pool(0.8, sat(20 * DAY), 30),
+            gemini_pool(1.0, sat(20 * DAY), 30),
         )],
     )])
 }

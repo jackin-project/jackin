@@ -49,18 +49,18 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
             ctx.columns(),
         ));
     }
-    if kind != Report::Details {
-        let actions = first::lines(view, ctx);
-        if !actions.is_empty() {
-            lines.push(Line::blank());
-            lines.extend(actions);
-        }
-    }
     let mut before = Vec::new();
     if kind != Report::Details {
         before.extend(attention_lines(view, ctx));
     }
     before.extend(stale_lines(view, ctx));
+    if kind != Report::Details {
+        let actions = first::lines(view, ctx, !before.is_empty());
+        if !actions.is_empty() {
+            lines.push(Line::blank());
+            lines.extend(actions);
+        }
+    }
     if !before.is_empty() {
         lines.push(Line::blank());
         lines.extend(before);

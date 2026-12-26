@@ -336,6 +336,11 @@ pub(crate) struct SpendFirst {
     pub(crate) accounts: Vec<String>,
     pub(crate) window: Option<String>,
     pub(crate) window_label: Option<String>,
+    pub(crate) reset_scope: Option<String>,
+    #[cfg_attr(test, schemars(with = "Option<crate::model::SpendRoute>"))]
+    pub(crate) route: Option<String>,
+    pub(crate) balance_label: Option<String>,
+    pub(crate) claim_after_prior_steps: Option<bool>,
     pub(crate) until: Option<i64>,
     pub(crate) start_by: Option<i64>,
     pub(crate) available_at: Option<i64>,

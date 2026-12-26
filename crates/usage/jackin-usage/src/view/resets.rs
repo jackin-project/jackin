@@ -30,7 +30,7 @@ pub(super) fn reset_buckets(
         let queued = match credit.status {
             ResetStatus::Ready => false,
             ResetStatus::Queued => true,
-            ResetStatus::Unavailable => continue,
+            ResetStatus::Unavailable | ResetStatus::Unverified => continue,
         };
         *buckets
             .entry((credit.kind.as_str(), queued, credit.expires_at))

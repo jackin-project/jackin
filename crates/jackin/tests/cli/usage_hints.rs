@@ -10,7 +10,7 @@ use jackin_core::{Clock, CriticalWrite, SecretBytes};
 use jackin_testkit::{MemoryVault, TestResult, World, guard};
 use jackin_usage::accounts::{
     AccountPreferences, AccountRegistry, CandidateIdentity, CredentialVault, DATABASE_PATH, Email,
-    EmailSource, UsageProvider,
+    EmailSource, FailureKind, UsageProvider,
 };
 use jackin_usage::dashboard::DashboardSettings;
 use serde_json::{Value, json};
@@ -374,7 +374,7 @@ async fn the_spend_first_summary_names_both_expiring_claims_and_paid_fallback() 
         let earlier = ANNOUNCED + 14 * HOUR;
         let mut reading = weekly(60.0, TUESDAY);
         reading["resets"] =
-            json!([{"kind": "weekly", "usable": true, "remaining": 1, "expiresAt": earlier}]);
+            json!([{"kind": "weekly", "id": "grant-a", "usable": true, "remaining": 1, "expiresAt": earlier}]);
         let earlier_id = desk.connect(UsageProvider::Claude, "earlier", &reading)?;
         assert!(earlier < T);
         desk.hint(&["claude", "--by", "2026-12-19T16:00:00-08:00"])
@@ -444,6 +444,519 @@ async fn the_spend_first_summary_names_both_expiring_claims_and_paid_fallback() 
             .collect();
         assert_eq!(paid.len(), 1, "{actions:?}");
         assert_eq!(paid[0]["accounts"], json!(["first@example.com"]));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn only_selectable_grants_can_enter_the_plan() -> TestResult {
+    guard(async {
+        let desk = Desk::at(ANNOUNCED)?;
+        let expiry = ANNOUNCED + HOUR;
+        let mut legacy = weekly(100.0, TUESDAY);
+        legacy["resources"]["rateLimitResets"] = json!({
+            "kind": "balance", "unit": "resets", "available": 1, "expires_at": [expiry]
+        });
+        let unverified = desk.connect(UsageProvider::ChatGpt, "legacy", &legacy)?;
+        let mut rejected = vec![unverified];
+        for (name, provider, grant) in [
+            ("missing-kind", UsageProvider::ChatGpt, json!({})),
+            ("spark", UsageProvider::ChatGpt, json!({"kind": "spark"})),
+            (
+                "opus",
+                UsageProvider::Claude,
+                json!({"kind": "opus", "id": "grant-a"}),
+            ),
+            (
+                "missing-id",
+                UsageProvider::Claude,
+                json!({"kind": "weekly"}),
+            ),
+        ] {
+            let mut reading = weekly(100.0, TUESDAY);
+            reading["resets"] = json!([grant]);
+            reading["resets"][0]["usable"] = json!(true);
+            reading["resets"][0]["remaining"] = json!(1);
+            reading["resets"][0]["expiresAt"] = json!(expiry);
+            rejected.push(desk.connect(provider, name, &reading)?);
+        }
+        let mut control = weekly(100.0, TUESDAY);
+        control["resets"] = json!([{
+            "kind": "weekly", "id": "grant-a", "usable": true, "remaining": 1, "expiresAt": expiry
+        }]);
+        let valid = desk.connect(UsageProvider::Claude, "valid", &control)?;
+        let report = desk.run(&["usage", "--json"]).await?.value()?;
+        let actions = report["spend_first"].as_array().ok_or("summary")?;
+        let plans = report["spend_plan"].as_array().ok_or("plans")?;
+        for id in rejected {
+            let related: Vec<_> = actions
+                .iter()
+                .filter(|action| action["account_ids"] == json!([id]))
+                .collect();
+            assert_eq!(related.len(), 1, "{related:?}");
+            assert_eq!(related[0]["kind"], "verify_reset_scope", "{related:?}");
+            assert_eq!(related[0]["until"], expiry);
+            let phases: Vec<_> = plans
+                .iter()
+                .filter(|plan| plan["account_id"] == json!(id))
+                .flat_map(|plan| plan["phases"].as_array().into_iter().flatten())
+                .collect();
+            assert!(
+                phases.iter().any(|phase| phase["ends_at"] == expiry),
+                "{phases:?}"
+            );
+            assert!(
+                phases.iter().all(|phase| phase["kind"] == "hold"
+                    && phase["reset_credits"].is_null()
+                    && phase["target_pct_per_hour"].is_null()),
+                "{phases:?}"
+            );
+        }
+        assert!(
+            actions
+                .iter()
+                .any(|action| action["account_ids"] == json!([valid])
+                    && action["kind"] == "claim_reset"
+                    && action["until"] == expiry),
+            "{actions:?}"
+        );
+        assert!(
+            plans.iter().any(|plan| plan["account_id"] == json!(valid)
+                && plan["phases"][0]["kind"] == "redeem_reset"
+                && plan["phases"][0]["reset_credits"][0]["count"] == 1),
+            "{plans:?}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_summary_follows_the_leading_balance_on_its_route() -> TestResult {
+    guard(async {
+        let desk = Desk::at(ANNOUNCED)?;
+        let expiry = ANNOUNCED + 2 * HOUR;
+        let reading = |until| {
+            let mut value = weekly(20.0, TUESDAY);
+            value["resources"]["booster"] = json!({
+                "kind": "balance", "unit": "credits", "available": 25, "expires_at": until
+            });
+            value
+        };
+        let stale = desk.connect(UsageProvider::ChatGpt, "stale", &reading(expiry))?;
+        desk.world
+            .clock
+            .advance(Duration::from_secs(HOUR.unsigned_abs()));
+        let due = desk.connect(UsageProvider::ChatGpt, "due", &reading(expiry))?;
+        let conflict_expiry = ANNOUNCED + 26 * HOUR;
+        let conflict = desk.connect(
+            UsageProvider::ChatGpt,
+            "conflict",
+            &reading(conflict_expiry),
+        )?;
+        let later = desk.connect(UsageProvider::ChatGpt, "later", &reading(T + 3 * DAY))?;
+        desk.hint(&["codex", "--by", "2026-12-19T16:00:00-08:00"])
+            .await?
+            .ok()?;
+        let report = desk.run(&["usage", "--json"]).await?.value()?;
+        let actions = report["spend_first"].as_array().ok_or("summary")?;
+        let plans = report["spend_plan"].as_array().ok_or("plans")?;
+        let plan = |id| {
+            plans
+                .iter()
+                .find(|plan| plan["account_id"] == json!(id))
+                .ok_or("plan")
+        };
+        let first = &actions[0];
+        assert_eq!(first["kind"], "use_balance", "{actions:?}");
+        assert_eq!(first["account_ids"], json!([due]));
+        assert_eq!(first["route"], "running_client");
+        assert_eq!(first["route"], plan(due)?["route"]);
+        assert_eq!(first["until"], expiry);
+        assert_eq!(first["until"], plan(due)?["phases"][0]["ends_at"]);
+        assert_eq!(plan(due)?["phases"][0]["kind"], "spend_balance");
+        assert_eq!(first["start_by"], plan(due)?["start_by"]);
+        let conflict_action = actions
+            .iter()
+            .find(|action| action["account_ids"] == json!([conflict]))
+            .ok_or("conflicting balance action")?;
+        let conflict_plan = plan(conflict)?;
+        assert_eq!(conflict_action["kind"], "use_balance", "{actions:?}");
+        assert_eq!(conflict_action["route"], "running_client");
+        assert_eq!(conflict_action["route"], conflict_plan["route"]);
+        assert_eq!(conflict_action["until"], conflict_expiry);
+        assert_eq!(
+            conflict_action["until"],
+            conflict_plan["phases"][0]["ends_at"]
+        );
+        assert_eq!(conflict_action["start_by"], ANNOUNCED + 2 * HOUR);
+        assert_eq!(conflict_action["start_by"], conflict_plan["start_by"]);
+        assert_eq!(conflict_plan["phases"][0]["kind"], "spend_balance");
+        assert_eq!(conflict_plan["phases"][1]["kind"], "hold");
+        assert_eq!(conflict_plan["phases"][1]["ends_at"], T);
+        assert!(conflict_plan["phases"][1]["target_pct_per_hour"].is_null());
+        assert!(
+            actions.iter().all(|action| !action["account_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&json!(conflict)))
+                || action["kind"] != "use_announced_allowance"),
+            "{actions:?}"
+        );
+        assert_eq!(plan(later)?["phases"][0]["kind"], "burn");
+        assert!(
+            actions
+                .iter()
+                .any(|action| action["kind"] == "use_announced_allowance"
+                    && action["account_ids"] == json!([later])),
+            "{actions:?}"
+        );
+        assert!(
+            actions
+                .iter()
+                .all(|action| action["account_ids"] != json!([later])
+                    || action["kind"] != "use_balance"),
+            "{actions:?}"
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|action| action["account_ids"] == json!([stale])
+                    && action["kind"] == "verify_reading"
+                    && action["until"] == expiry),
+            "{actions:?}"
+        );
+        assert!(
+            actions
+                .iter()
+                .all(|action| action["account_ids"] != json!([stale])
+                    || action["kind"] == "verify_reading"),
+            "{actions:?}"
+        );
+        let output = desk.run(&["usage"]).await?.stdout;
+        assert!(
+            output
+                .lines()
+                .any(|line| line.contains("Now:") && line.contains("due@example.com")),
+            "{output}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_failed_refresh_holds_an_expiring_balance_even_with_a_fresh_capture() -> TestResult {
+    guard(async {
+        let desk = Desk::at(ANNOUNCED)?;
+        let expiry = ANNOUNCED + HOUR;
+        let mut reading = weekly(20.0, TUESDAY);
+        reading["resources"]["booster"] = json!({
+            "kind": "balance", "unit": "credits", "available": 25, "expires_at": expiry
+        });
+        let id = desk.connect(UsageProvider::ChatGpt, "failed", &reading)?;
+        let mut db = desk.db()?;
+        let version = db.version(id)?;
+        db.record_failure(
+            id,
+            version,
+            ANNOUNCED,
+            FailureKind::Parse,
+            None,
+            "bad payload",
+        )?;
+
+        let report = desk.run(&["usage", "--json"]).await?.value()?;
+        let account = &report["accounts"][0];
+        assert_eq!(account["account"]["id"], json!(id));
+        assert_eq!(account["fetched_at"], ANNOUNCED);
+        assert_eq!(account["freshness"], "fresh");
+        assert_eq!(account["outcome"]["state"], "failed");
+        let actions = report["spend_first"].as_array().ok_or("summary")?;
+        let [action] = actions.as_slice() else {
+            return Err(format!("expected one action: {actions:?}").into());
+        };
+        assert_eq!(action["kind"], "verify_reading", "{action}");
+        assert_eq!(action["account_ids"], json!([id]));
+        assert_eq!(action["until"], expiry);
+        let plans = report["spend_plan"].as_array().ok_or("plans")?;
+        let plan = plans
+            .iter()
+            .find(|plan| plan["account_id"] == json!(id))
+            .ok_or("plan")?;
+        let phases = plan["phases"].as_array().ok_or("phases")?;
+        let [phase] = phases.as_slice() else {
+            return Err(format!("expected one phase: {phases:?}").into());
+        };
+        assert_eq!(phase["kind"], "hold", "{phase}");
+        assert_eq!(phase["ends_at"], expiry);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_selectable_reset_without_a_proven_cap_is_not_actionable() -> TestResult {
+    guard(async {
+        let desk = Desk::at(ANNOUNCED)?;
+        let expiry = ANNOUNCED + 3 * HOUR;
+        let reading = |at| {
+            json!({
+                "plan": "Pro", "resources": {},
+                "resets": [{"kind": "full", "usable": true, "remaining": 1, "expiresAt": at}]
+            })
+        };
+        let unknown = desk.connect(UsageProvider::ChatGpt, "unknown", &reading(expiry))?;
+        let mut below_cap = reading(expiry);
+        below_cap["resources"]["weekly"] = json!({
+            "kind": "consumption", "unit": "percent", "limit": 100, "used": 90,
+            "window_seconds": 7 * DAY
+        });
+        let below_cap = desk.connect(UsageProvider::ChatGpt, "below-cap", &below_cap)?;
+        let expired = desk.connect(UsageProvider::ChatGpt, "expired", &reading(ANNOUNCED - 1))?;
+        let absent = desk.connect(
+            UsageProvider::ChatGpt,
+            "absent",
+            &json!({"plan": "Pro", "resources": {}}),
+        )?;
+        let report = desk.run(&["usage", "--json"]).await?.value()?;
+        let plans = report["spend_plan"].as_array().ok_or("plans")?;
+        let actions = report["spend_first"].as_array().ok_or("summary")?;
+        for id in [unknown, below_cap] {
+            let plan = plans
+                .iter()
+                .find(|plan| plan["account_id"] == json!(id))
+                .ok_or("plan")?;
+            let phases = plan["phases"].as_array().ok_or("phases")?;
+            let [phase] = phases.as_slice() else {
+                return Err(format!("expected one phase: {plan}").into());
+            };
+            assert_eq!(phase["kind"], "hold", "{phase}");
+            assert_eq!(phase["ends_at"], expiry);
+            assert!(phase["reset_credits"].is_null(), "{phase}");
+            assert!(phase["target_pct_per_hour"].is_null(), "{phase}");
+            let related: Vec<_> = actions
+                .iter()
+                .filter(|action| action["account_ids"] == json!([id]))
+                .collect();
+            assert_eq!(related.len(), 1, "{related:?}");
+            assert_eq!(related[0]["kind"], "verify_reset_scope", "{related:?}");
+            assert_eq!(related[0]["reset_scope"], "full");
+            assert_eq!(related[0]["until"], expiry);
+        }
+        for id in [expired, absent] {
+            assert!(plans.iter().all(|plan| plan["account_id"] != json!(id)));
+            assert!(
+                actions
+                    .iter()
+                    .all(|action| action["account_ids"] != json!([id]))
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_claim_after_provider_rollover_waits_for_earlier_plan_steps() -> TestResult {
+    guard(async {
+        let desk = Desk::at(ANNOUNCED)?;
+        let rollover = ANNOUNCED + 3 * DAY;
+        let mut ids = Vec::new();
+        for (name, expiry) in [("waiting", rollover + DAY), ("ready", rollover - DAY)] {
+            let mut reading = weekly(100.0, rollover);
+            reading["resets"] =
+                json!([{"kind": "weekly", "id": "grant-a", "usable": true, "remaining": 1, "expiresAt": expiry}]);
+            ids.push((desk.connect(UsageProvider::Claude, name, &reading)?, expiry));
+        }
+        let report = desk.run(&["usage", "--json"]).await?.value()?;
+        let plans = report["spend_plan"].as_array().ok_or("plans")?;
+        let actions = report["spend_first"].as_array().ok_or("summary")?;
+        for (id, expiry) in ids {
+            let plan = plans
+                .iter()
+                .find(|plan| plan["account_id"] == json!(id))
+                .ok_or("plan")?;
+            let phases = plan["phases"].as_array().ok_or("phases")?;
+            let claim = phases
+                .iter()
+                .find(|phase| phase["kind"] == "redeem_reset")
+                .ok_or("claim phase")?;
+            assert_eq!(claim["ends_at"], expiry, "{plan}");
+            let action = actions
+                .iter()
+                .find(|action| {
+                    action["kind"] == "claim_reset" && action["account_ids"] == json!([id])
+                })
+                .ok_or("claim in summary")?;
+            assert_eq!(action["reset_scope"], "weekly", "{action}");
+            assert_eq!(action["until"], claim["ends_at"], "{action}");
+            if expiry > rollover {
+                assert_eq!(phases[0]["kind"], "burn", "{plan}");
+                assert_eq!(phases[0]["starts_at"], rollover, "{plan}");
+                assert_eq!(action["available_at"], rollover, "{action}");
+                assert_eq!(action["claim_after_prior_steps"], true, "{action}");
+                assert!(action["target_used_percent"].is_null(), "{action}");
+            } else {
+                assert_eq!(phases[0]["kind"], "redeem_reset", "{plan}");
+                assert!(action["available_at"].is_null(), "{action}");
+                assert!(action["claim_after_prior_steps"].is_null(), "{action}");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn partial_session_capacity_limits_ordinary_and_announced_burns() -> TestResult {
+    guard(async {
+        let desk = Desk::at(T - 2 * HOUR)?;
+        let reading = |limit, used| {
+            json!({"plan": "Pro", "resources": {
+                "weekly": {"kind": "consumption", "unit": "requests", "limit": 100, "used": 60,
+                    "resets_at": T + HOUR, "window_seconds": 7 * DAY},
+                "session": {"kind": "consumption", "unit": "requests", "limit": limit, "used": used,
+                    "resets_at": T + 2 * HOUR, "window_seconds": 5 * HOUR}
+            }})
+        };
+        let limited = desk.connect(UsageProvider::ChatGpt, "limited", &reading(10, 9))?;
+        let open = desk.connect(UsageProvider::ChatGpt, "open", &reading(100, 10))?;
+        for (kind, target) in [("use_allowance", 100), ("use_announced_allowance", 70)] {
+            if target == 70 {
+                desk.hint(&["codex", "--by", "2026-12-19T16:00:00-08:00"])
+                    .await?
+                    .ok()?;
+            }
+            let report = desk.run(&["usage", "--json"]).await?.value()?;
+            let actions = report["spend_first"].as_array().ok_or("actions")?;
+            let control = actions
+                .iter()
+                .find(|action| action["kind"] == kind && action["account_ids"] == json!([open]))
+                .ok_or("nonbinding control")?;
+            assert_eq!(control["target_used_percent"], target, "{actions:?}");
+            let limited_target = actions
+                .iter()
+                .find(|action| action["kind"] == kind && action["account_ids"] == json!([limited]))
+                .and_then(|action| action["target_used_percent"].as_u64());
+            assert!(
+                limited_target.is_none_or(|target| target <= 61),
+                "{actions:?}"
+            );
+            let plans = report["spend_plan"].as_array().ok_or("plans")?;
+            let amounts = |id| -> Result<Vec<f64>, Failure> {
+                plans
+                    .iter()
+                    .filter(|plan| plan["account_id"] == json!(id))
+                    .flat_map(|plan| plan["phases"].as_array().into_iter().flatten())
+                    .filter(|phase| phase["kind"] == "burn")
+                    .map(|phase| {
+                        let start = phase["starts_at"].as_i64().ok_or("phase start")?;
+                        let end = phase["ends_at"].as_i64().ok_or("phase end")?;
+                        let hours = f64::from(i32::try_from(end - start)?) / 3600.0;
+                        let rate = phase["target_pct_per_hour"].as_f64().ok_or("phase rate")?;
+                        Ok(rate * hours)
+                    })
+                    .collect()
+            };
+            let allowed: f64 = amounts(limited)?.iter().sum();
+            let expected: f64 = amounts(open)?.iter().sum();
+            assert!(allowed <= 1.02, "{plans:?}");
+            assert!(
+                (expected - f64::from(target - 60)).abs() <= 0.02,
+                "{plans:?}"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_shared_allowance_estimate_does_not_hide_an_expiring_running_balance() -> TestResult {
+    guard(async {
+        let desk = Desk::at(ANNOUNCED)?;
+        let expiry = ANNOUNCED + HOUR;
+        let reading = weekly(80.0, TUESDAY);
+        let mut estimate = reading;
+        estimate["resources"]["sparkWeekly"] = json!({
+            "kind": "consumption", "unit": "percent", "limit": 100, "used": 30,
+            "resets_at": TUESDAY - HOUR, "window_seconds": 7 * DAY
+        });
+        let mut mixed = estimate.clone();
+        mixed["resources"]["booster"] =
+            json!({"kind": "balance", "unit": "credits", "available": 25, "expires_at": expiry});
+        let mixed = desk.connect(UsageProvider::ChatGpt, "mixed", &mixed)?;
+        let estimate = desk.connect(UsageProvider::ChatGpt, "estimate", &estimate)?;
+        let report = desk.run(&["usage", "--json"]).await?.value()?;
+        let rows = report["spend_priority"].as_array().ok_or("ranked rows")?;
+        let plans = report["spend_plan"].as_array().ok_or("plans")?;
+        for id in [mixed, estimate] {
+            let row = rows
+                .iter()
+                .find(|row| row["account_id"] == json!(id))
+                .ok_or("row")?;
+            let plan = plans
+                .iter()
+                .find(|plan| plan["account_id"] == json!(id))
+                .ok_or("plan")?;
+            let phases = plan["phases"].as_array().ok_or("phases")?;
+            assert!(phases.iter().any(|phase| phase["kind"] == "hold"), "{plan}");
+            assert!(
+                phases.iter().all(|phase| {
+                    phase["kind"] != "burn" && phase["target_pct_per_hour"].is_null()
+                }),
+                "{plan}"
+            );
+            if id == mixed {
+                assert!(row["rank"].as_u64().is_some_and(|rank| rank > 0), "{row}");
+                assert_eq!(row["route"], "running_client", "{row}");
+                assert_eq!(phases[0]["kind"], "spend_balance", "{plan}");
+                assert_eq!(phases[0]["ends_at"], expiry, "{plan}");
+            } else {
+                assert_eq!(row["rank"], 0, "{row}");
+                assert_eq!(phases[0]["kind"], "hold", "{plan}");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_now_action_leads_an_independent_future_start() -> TestResult {
+    guard(async {
+        let desk = Desk::at(ANNOUNCED)?;
+        let announced = desk.connect(UsageProvider::ChatGpt, "announced", &weekly(1.0, TUESDAY))?;
+        let future = desk.connect(
+            UsageProvider::Claude,
+            "future",
+            &weekly(40.0, ANNOUNCED + 2 * DAY),
+        )?;
+        desk.hint(&["codex", "--by", "2026-12-19T16:00:00-08:00"])
+            .await?
+            .ok()?;
+        let report = desk.run(&["usage", "--json"]).await?.value()?;
+        let actions = report["spend_first"].as_array().ok_or("actions")?;
+        assert_eq!(actions[0]["account_ids"], json!([announced]), "{actions:?}");
+        assert_eq!(actions[0]["start_by"], ANNOUNCED);
+        assert_eq!(actions[1]["account_ids"], json!([future]), "{actions:?}");
+        assert!(
+            actions[1]["start_by"]
+                .as_i64()
+                .is_some_and(|start| start > ANNOUNCED)
+        );
+        assert!(
+            actions
+                .iter()
+                .all(|action| action["pace"] == "not_measured"),
+            "{actions:?}"
+        );
+        let output = desk.run(&["usage"]).await?.stdout;
+        let now = output.find("Now:").ok_or("now action")?;
+        let start_by = output.find("Start by ").ok_or("future action")?;
+        assert!(now < start_by, "{output}");
+        assert!(output.contains("Slow down: unknown"), "{output}");
         Ok(())
     })
     .await
@@ -637,7 +1150,7 @@ async fn a_scoped_claim_needs_enough_covering_requests_to_reach_the_cap() -> Tes
         let desk = Desk::at(ANNOUNCED)?;
         let expiry = ANNOUNCED + HOUR;
         let mut ids = Vec::new();
-        for (name, used, unit, opus_unit, opus_limit, opus_used) in [
+        for (name, used, unit, fable_unit, fable_limit, fable_used) in [
             ("insufficient", 80, "requests", "requests", 1_000, 970),
             ("open", 60, "requests", "requests", 1_000, 970),
             ("incomparable", 60, "tokens", "requests", 1_000, 970),
@@ -649,9 +1162,9 @@ async fn a_scoped_claim_needs_enough_covering_requests_to_reach_the_cap() -> Tes
                 &json!({"plan": "Max", "resources": {
                 "weekly": {"kind": "consumption", "unit": unit, "limit": 100, "used": used,
                     "resets_at": TUESDAY, "window_seconds": 7 * DAY},
-                "opus": {"kind": "consumption", "unit": opus_unit, "limit": opus_limit, "used": opus_used,
+                "fable": {"kind": "consumption", "unit": fable_unit, "limit": fable_limit, "used": fable_used,
                     "resets_at": TUESDAY - HOUR, "window_seconds": 7 * DAY}
-            }, "resets": [{"kind": "opus", "usable": true, "remaining": 1, "expiresAt": expiry}]}),
+            }, "resets": [{"kind": "fable", "id": "grant-a", "givesBackWeekly": true, "usable": true, "remaining": 1, "expiresAt": expiry}]}),
             )?);
         }
         let report = desk.run(&["usage", "--json"]).await?.value()?;
@@ -663,7 +1176,7 @@ async fn a_scoped_claim_needs_enough_covering_requests_to_reach_the_cap() -> Tes
         assert_eq!(claims.len(), 1, "{actions:?}");
         assert_eq!(claims[0]["account_ids"], json!([ids[1]]));
         assert_eq!(claims[0]["until"], expiry);
-        assert!(!actions.iter().any(|action| action["window"] == "opus"
+        assert!(!actions.iter().any(|action| action["window"] == "fable"
             && action["account_ids"] == json!([ids[3]])
             && action["kind"] != "hold_reserve"), "{actions:?}");
         let ranked = report["spend_priority"].as_array().ok_or("ranked estimates")?;
@@ -838,7 +1351,7 @@ async fn a_reserve_covers_claude_models_but_leaves_independent_google_pools_open
             "claude",
             &json!({"plan": "Max", "resources": {
                 "weekly": window(70.0, TUESDAY), "opus": window(20.0, TUESDAY)
-            }, "resets": [{"kind": "opus", "usable": true, "remaining": 1, "expiresAt": T + HOUR}]}),
+            }, "resets": [{"kind": "opus", "id": "grant-a", "usable": true, "remaining": 1, "expiresAt": T + HOUR}]}),
         )?;
         let earlier = T - HOUR;
         let claude_with_room = desk.connect(UsageProvider::Claude, "with-room", &json!({"plan": "Max", "resources": {
@@ -854,11 +1367,11 @@ async fn a_reserve_covers_claude_models_but_leaves_independent_google_pools_open
             "opus": weekly(20.0, earlier)["resources"]["weekly"]
         }}))?;
         let scoped_claim_end = ANNOUNCED + HOUR;
-        let with_scoped_claim = |weekly_used, weekly_end, opus_used, expires_at| {
+        let with_scoped_claim = |weekly_used, weekly_end, fable_used, expires_at| {
             json!({"plan": "Max", "resources": {
                 "weekly": window(weekly_used, weekly_end),
-                "opus": window(opus_used, TUESDAY)
-            }, "resets": [{"kind": "opus", "usable": true, "remaining": 1, "expiresAt": expires_at}]})
+                "fable": window(fable_used, TUESDAY)
+            }, "resets": [{"kind": "fable", "id": "grant-a", "givesBackWeekly": true, "usable": true, "remaining": 1, "expiresAt": expires_at}]})
         };
         let scoped_claim = desk.connect(
             UsageProvider::Claude,
@@ -974,7 +1487,7 @@ async fn a_reserve_covers_claude_models_but_leaves_independent_google_pools_open
         }), "{actions:?}");
         let claim_for = |id, expiry| {
             actions.iter().any(|action| {
-                action["kind"] == "claim_reset" && action["window"] == "opus"
+                action["kind"] == "claim_reset" && action["window"] == "fable"
                     && action["account_ids"] == json!([id]) && action["until"] == expiry
                     && action["target_used_percent"] == 100
             })

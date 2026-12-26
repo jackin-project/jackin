@@ -23,6 +23,7 @@ use crate::dashboard::{
     CONCEALED_FAILURE, DashboardSettings, concealed_label, visible_resource_reset,
 };
 use crate::fx;
+use crate::resets::ResetSelection;
 use crate::state::{FreshnessState, LastOutcome, is_rolled_over};
 
 fn float(value: &Value) -> Option<f64> {
@@ -305,15 +306,7 @@ fn quota(
             .collect(),
         meter_trees,
         hidden_meters,
-        notes: body.map_or_default(|body| {
-            notes(
-                body,
-                source.account.provider,
-                source.fetched_at,
-                now,
-                hidden,
-            )
-        }),
+        notes: body.map_or_default(|body| notes(body, source, now, hidden)),
         facts: body.map_or_default(facts),
         matched_profiles: Vec::new(),
         expected: None,
@@ -701,24 +694,19 @@ fn unavailable(resource: &Value) -> bool {
     )
 }
 
-fn notes(
-    body: &Value,
-    provider: UsageProvider,
-    fetched_at: Option<i64>,
-    now: Timestamp,
-    hidden: &BTreeSet<String>,
-) -> Vec<Note> {
+fn notes(body: &Value, source: &Source, now: Timestamp, hidden: &BTreeSet<String>) -> Vec<Note> {
+    let provider = source.account.provider;
     let mut notes = balances(body, hidden);
     notes.extend(offers(body, hidden));
     notes.extend(
         visible_resources(body, hidden).filter_map(|(key, resource)| {
-            remaining_quota(key, resource, provider, fetched_at, now)
+            remaining_quota(key, resource, provider, source.fetched_at, now)
         }),
     );
     notes.extend(cap(body, hidden));
     notes.extend(daily(body, hidden));
     if !hidden.contains("rateLimitResets") {
-        notes.extend(resets(body, provider, now));
+        notes.extend(resets(body, &source.account, now));
     }
     notes.extend(tokens(body, hidden, now));
     notes.extend(spend(body, hidden));
@@ -925,8 +913,8 @@ fn balance(key: &str, resource: &Value) -> Option<Note> {
     })
 }
 
-fn resets(body: &Value, provider: UsageProvider, now: Timestamp) -> Option<Note> {
-    let queues = provider == UsageProvider::Zai;
+fn resets(body: &Value, account: &ConnectedAccount, now: Timestamp) -> Option<Note> {
+    let queues = account.provider == UsageProvider::Zai;
     let mut credits: Vec<ResetCredit> = body["resets"]
         .as_array()
         .into_iter()
@@ -940,7 +928,21 @@ fn resets(body: &Value, provider: UsageProvider, now: Timestamp) -> Option<Note>
             Some(ResetCredit {
                 kind: plain(grant["kind"].as_str().unwrap_or("reset")),
                 status: match (usable, live && queues) {
-                    (true, _) => ResetStatus::Ready,
+                    (true, _) => {
+                        if ResetSelection::from_snapshot(
+                            account.id,
+                            account.provider,
+                            body,
+                            index,
+                            now,
+                        )
+                        .is_ok()
+                        {
+                            ResetStatus::Ready
+                        } else {
+                            ResetStatus::Unverified
+                        }
+                    }
                     (false, true) if remaining > 0 => ResetStatus::Queued,
                     (false, _) => ResetStatus::Unavailable,
                 },
@@ -960,7 +962,7 @@ fn resets(body: &Value, provider: UsageProvider, now: Timestamp) -> Option<Note>
             .map(|(index, at)| ResetCredit {
                 kind: "reset".to_owned(),
                 status: if at > now.0 {
-                    ResetStatus::Ready
+                    ResetStatus::Unverified
                 } else {
                     ResetStatus::Unavailable
                 },

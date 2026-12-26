@@ -597,9 +597,13 @@ fn reset_note(credits: &[ResetCredit], view: &UsageView) -> (String, Vec<String>
             .map(|credit| u128::from(credit.remaining))
             .sum::<u128>()
     };
+    let unverified = total(ResetStatus::Unverified);
     let queued = total(ResetStatus::Queued);
     let unavailable = total(ResetStatus::Unavailable);
     let mut count = format!("{} ready", total(ResetStatus::Ready));
+    if unverified > 0 {
+        count.push_str(&format!(", {unverified} unverified"));
+    }
     if queued > 0 {
         count.push_str(&format!(", {queued} queued"));
     }

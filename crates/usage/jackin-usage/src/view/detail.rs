@@ -357,6 +357,7 @@ fn reset_lines(credits: &[ResetCredit], view: &UsageView, indent: usize, ctx: Ct
         .flat_map(|credit| {
             let name = match credit.status {
                 ResetStatus::Ready => "ready",
+                ResetStatus::Unverified => "unverified",
                 ResetStatus::Queued => "queued",
                 ResetStatus::Unavailable => "unavailable",
             };

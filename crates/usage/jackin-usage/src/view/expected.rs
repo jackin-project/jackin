@@ -147,6 +147,9 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
                     time,
                     at,
                     status: evaluation.status,
+                    uncertain_start: (evaluation.status == HintStatus::Active
+                        && time.form() != HintForm::At)
+                        .then_some(time.start()),
                 };
                 project(account, &deadline, landing_starts(evaluation.hint), now);
                 if evaluation.status == HintStatus::Active
@@ -272,10 +275,6 @@ fn project(
         .flat_map(|tree| std::iter::once(&mut tree.root).chain(tree.children.iter_mut()))
         .chain(account.hidden_meters.iter_mut());
     for meter in meters {
-        let sooner = meter.expected.as_ref().is_none_or(|other| {
-            (expected.status != HintStatus::Active, expected.at)
-                < (other.status != HintStatus::Active, other.at)
-        });
         let since_rollover =
             meter
                 .resets_at
@@ -283,14 +282,30 @@ fn project(
                 .is_some_and(|(end, seconds)| {
                     end.0.saturating_sub(i64::from(seconds)) >= expected.at.0
                 });
-        if sooner
-            && covers(meter, expected.at)
-            && !since_rollover
-            && !exhausted(meter)
-            && !was_reset(resets, &meter.key, landing_from)
+        if !covers(meter, expected.at)
+            || since_rollover
+            || exhausted(meter)
+            || was_reset(resets, &meter.key, landing_from)
         {
-            meter.expected = Some(expected.clone());
+            continue;
         }
+        let mut uncertain_start = expected.uncertain_start;
+        if let Some(other) = &mut meter.expected {
+            uncertain_start = uncertain_start
+                .into_iter()
+                .chain(other.uncertain_start)
+                .min();
+            if (other.status != HintStatus::Active, other.at)
+                <= (expected.status != HintStatus::Active, expected.at)
+            {
+                other.uncertain_start = uncertain_start;
+                continue;
+            }
+        }
+        meter.expected = Some(ExpectedDeadline {
+            uncertain_start,
+            ..expected.clone()
+        });
     }
 }
 

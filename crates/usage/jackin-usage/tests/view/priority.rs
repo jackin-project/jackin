@@ -276,21 +276,26 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
     assert_eq!(
         found,
         [
-            (at(HOUR), SpendKind::ExpiringBalance, "failed"),
             (at(4 * HOUR), SpendKind::ExpiringBalance, "mixed"),
             (at(4 * HOUR), SpendKind::QuotaWindow, "mixed"),
             (at(4 * HOUR), SpendKind::QuotaWindow, "boundary"),
+            (at(HOUR), SpendKind::ExpiringBalance, "failed"),
         ],
     );
     assert_eq!(rows[0].route, SpendRoute::ApiKey);
-    assert_eq!(rows[0].recommendation, "Spend before Today 23:37 (stale)");
-    assert_eq!(rows[2].route, SpendRoute::RunningClient);
-    assert_eq!(rows[2].spendable, "Weekly 50% used");
+    assert_eq!(rows[3].route, SpendRoute::ApiKey);
+    assert_eq!(rows[3].rank, 0);
     assert_eq!(
-        rows[2].recommendation,
+        rows[3].recommendation,
+        "Verify the balance before Today 23:37 (stale)"
+    );
+    assert_eq!(rows[1].route, SpendRoute::RunningClient);
+    assert_eq!(rows[1].spendable, "Weekly 50% used");
+    assert_eq!(
+        rows[1].recommendation,
         "1. Burn weekly now at full pace; needs ~12h, 4h left"
     );
-    let held = rows[2]
+    let held = rows[1]
         .steps
         .iter()
         .find(|step| step.kind == SpendKind::ResetCredit && step.deadline_at == at(4 * HOUR))
@@ -1098,19 +1103,19 @@ fn spend_priority_standalone_balance_and_reset_recommendations_follow_matrix() {
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(DAY), 1)],
-            "Claim by Wed 22:37, then burn (~24h)",
+            "Check cap before claiming by Wed 22:37",
             Tone::Crit,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(3 * DAY), 1)],
-            "Claim by Fri 22:37, then burn (~24h)",
+            "Check cap before claiming by Fri 22:37",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(14 * DAY), 1)],
-            "Claim by 8 Dec 22:37, then burn (~24h)",
+            "Check cap before claiming by 8 Dec 22:37",
             Tone::Plain,
         ),
     ];
@@ -1664,11 +1669,14 @@ fn spend_priority_merges_ready_reset_groups_with_balances_without_quota() {
             .map(|row| (row[4].as_str(), row[7].as_str()))
             .collect::<Vec<_>>(),
         [
-            ("1 ready limit reset", "1. Claim by 23:37, then burn (~24h)"),
-            ("├─ 25 USD · Credit", "2. Spend before Thu 22:37"),
+            ("25 USD · Credit", "1. Spend before Thu 22:37"),
+            (
+                "├─ 1 ready limit reset",
+                "2. Check cap before claiming by 23:37"
+            ),
             (
                 "└─ 3 ready weekly resets",
-                "3. Claim by Thu 22:37, then burn (~3d 0h)"
+                "3. Check cap before claiming by Thu 22:37"
             ),
         ]
     );
@@ -1769,16 +1777,21 @@ fn spend_priority_keeps_unmatched_ready_resets_when_balances_exist() {
         )],
     );
     let rows = spend_priority_rows(&view);
-    assert_eq!(rows[0].kind, SpendKind::ResetCredit);
-    assert_eq!(rows[0].deadline_at, at(HOUR));
+    assert_eq!(rows[0].kind, SpendKind::ExpiringBalance);
+    assert_eq!(rows[0].deadline_at, at(2 * HOUR));
     assert_eq!(
         rows[0]
             .steps
             .iter()
             .map(|step| step.spendable.as_str())
             .collect::<Vec<_>>(),
-        ["1 ready spark reset", "25 USD · Booster", "Weekly 59% used"]
+        ["25 USD · Booster", "Weekly 59% used", "1 ready spark reset"]
     );
+    let plan = &jackin_usage::view::spend_plan(&view)[0];
+    let hold = &plan.phases[2];
+    assert_eq!(hold.kind, jackin_usage::view::ScheduleActionKind::Hold);
+    assert_eq!(hold.ends_at, Some(at(HOUR)));
+    assert!(hold.reset_credits.is_empty(), "{hold:?}");
 }
 
 #[test]
@@ -2265,7 +2278,7 @@ fn scored_accounts() -> Vec<AccountQuota> {
         10,
         "low_reset",
         vec![reset("weekly", at(10 * DAY), 1)],
-        Vec::new(),
+        vec![meter("Weekly", Role::Overall, 1.0, None)],
     );
     let active_bal = account(
         11,
@@ -2283,7 +2296,7 @@ fn scored_accounts() -> Vec<AccountQuota> {
         12,
         "active_reset",
         vec![reset("weekly", at(3 * DAY), 1)],
-        Vec::new(),
+        vec![meter("Weekly", Role::Overall, 1.0, None)],
     );
     let other_api = account(
         13,

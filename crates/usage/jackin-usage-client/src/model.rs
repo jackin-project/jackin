@@ -104,16 +104,20 @@ string_enum!(SpendKind {
 
 string_enum!(SpendFirstKind {
     ClaimReset => "claim_reset",
+    UseBalance => "use_balance",
     UseAllowance => "use_allowance",
     UseAnnouncedAllowance => "use_announced_allowance",
     UseRefilledAllowance => "use_refilled_allowance",
     HoldReserve => "hold_reserve",
     PaidFallback => "paid_fallback",
     VerifyReading => "verify_reading",
+    VerifyResetScope => "verify_reset_scope",
+    VerifyClaimPace => "verify_claim_pace",
 });
 
 string_enum!(SpendFirstSource {
     SavedReset => "saved_reset",
+    ExpiringBalance => "expiring_balance",
     ProviderWindow => "provider_window",
     ObservedProviderRefill => "observed_provider_refill",
     AnnouncedReset => "announced_reset",
@@ -408,6 +412,10 @@ pub struct SpendFirstAction {
     pub account_labels: Vec<String>,
     pub window: Option<String>,
     pub window_label: Option<String>,
+    pub reset_scope: Option<String>,
+    pub route: Option<SpendRoute>,
+    pub balance_label: Option<String>,
+    pub claim_after_prior_steps: bool,
     pub until: Option<UnixSeconds>,
     pub start_by: Option<UnixSeconds>,
     pub available_at: Option<UnixSeconds>,

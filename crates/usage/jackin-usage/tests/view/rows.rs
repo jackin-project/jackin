@@ -86,7 +86,7 @@ fn a_zai_reset_queued_behind_the_usable_one_is_queued_not_ready() -> Result<()> 
         UsageProvider::Zai,
         json!({"plan":"GLM Coding Max",
             "resets":[
-                {"expiresAt":expiry,"kind":"weekly","remaining":1,"usable":true},
+                {"expiresAt":expiry,"kind":"weekly","id":7,"grantType":"monthly","resetType":"WEEK","remaining":1,"usable":true},
                 {"expiresAt":expiry,"kind":"weekly","remaining":1,"usable":false}],
             "resources":{"rateLimitResets":{"available":2,"expires_at":[expiry,expiry],"kind":"balance","unit":"resets"}}}),
     )])?;
@@ -108,7 +108,7 @@ fn a_reset_the_provider_reports_unusable_stays_unavailable() -> Result<()> {
         UsageProvider::Claude,
         json!({"plan":"Max",
             "resets":[
-                {"expiresAt":expiry,"kind":"weekly","remaining":1,"usable":true},
+                {"expiresAt":expiry,"kind":"weekly","id":"grant-a","remaining":1,"usable":true},
                 {"expiresAt":expiry,"kind":"fable","remaining":1,"usable":false}],
             "resources":{"rateLimitResets":{"available":2,"expires_at":[expiry,expiry],"kind":"balance","unit":"resets"}}}),
     )])?;

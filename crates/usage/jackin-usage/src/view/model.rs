@@ -100,6 +100,7 @@ pub struct ExpectedDeadline {
     pub time: HintTime,
     pub at: Timestamp,
     pub status: HintStatus,
+    pub(super) uncertain_start: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -213,6 +214,7 @@ impl OfferState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetStatus {
     Ready,
+    Unverified,
     Queued,
     Unavailable,
 }

@@ -393,6 +393,8 @@ fn spend_first_actions(first: Uuid, second: Uuid) -> serde_json::Value {
             "window": "weekly",
             "window_label": "Weekly",
             "until": 3_000,
+            "reset_scope": "full",
+            "claim_after_prior_steps": true,
             "target_used_percent": 100,
             "used_percent": 97.5,
         },
@@ -412,6 +414,17 @@ fn spend_first_actions(first: Uuid, second: Uuid) -> serde_json::Value {
             "required_pct_per_hour": 2.5,
             "required_rate_from": 3_500,
             "assumed_pct_per_hour": 4.17,
+        },
+        {
+            "kind": "use_balance",
+            "provider": "OpenAI",
+            "source": "expiring_balance",
+            "pace": "not_measured",
+            "account_ids": [first],
+            "accounts": ["account-one"],
+            "route": "api_key",
+            "balance_label": "Example grant",
+            "until": 2_500,
         },
         {
             "kind": "future_action",
@@ -446,6 +459,10 @@ fn spend_first_preserves_grouped_actions_and_unknown_kinds() -> Result<(), Clien
         account_labels: vec!["account-one".into(), "account-two".into()],
         window: Some("weekly".into()),
         window_label: Some("Weekly".into()),
+        reset_scope: None,
+        route: None,
+        balance_label: None,
+        claim_after_prior_steps: false,
         until: Some(UnixSeconds::new(4_000)),
         start_by: None,
         available_at: None,
@@ -462,6 +479,8 @@ fn spend_first_preserves_grouped_actions_and_unknown_kinds() -> Result<(), Clien
         account_ids: vec![AccountId::new(first)],
         account_labels: vec!["account-one".into()],
         until: Some(UnixSeconds::new(3_000)),
+        reset_scope: Some("full".into()),
+        claim_after_prior_steps: true,
         target_used_percent: Some(100),
         used_percent: Some(97.5),
         hint_id: None,
@@ -483,6 +502,20 @@ fn spend_first_preserves_grouped_actions_and_unknown_kinds() -> Result<(), Clien
         hint_id: None,
         ..announced.clone()
     };
+    let balance = SpendFirstAction {
+        kind: SpendFirstKind::UseBalance,
+        source: SpendFirstSource::ExpiringBalance,
+        account_ids: vec![AccountId::new(first)],
+        account_labels: vec!["account-one".into()],
+        window: None,
+        window_label: None,
+        route: Some(jackin_usage_client::SpendRoute::ApiKey),
+        balance_label: Some("Example grant".into()),
+        until: Some(UnixSeconds::new(2_500)),
+        target_used_percent: None,
+        hint_id: None,
+        ..announced.clone()
+    };
     let future = SpendFirstAction {
         kind: SpendFirstKind::Unknown("future_action".into()),
         provider_name: "OpenAI".into(),
@@ -492,6 +525,10 @@ fn spend_first_preserves_grouped_actions_and_unknown_kinds() -> Result<(), Clien
         account_labels: vec!["account-two".into()],
         window: None,
         window_label: None,
+        reset_scope: None,
+        route: None,
+        balance_label: None,
+        claim_after_prior_steps: false,
         until: None,
         start_by: None,
         available_at: None,
@@ -502,7 +539,7 @@ fn spend_first_preserves_grouped_actions_and_unknown_kinds() -> Result<(), Clien
         assumed_pct_per_hour: None,
         hint_id: None,
     };
-    assert_eq!(snapshot.spend_first, [announced, claim, ordinary, future]);
+    assert_eq!(snapshot.spend_first, [announced, claim, ordinary, balance, future]);
     Ok(())
 }
 

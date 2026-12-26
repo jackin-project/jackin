@@ -684,6 +684,7 @@
           ],
           "expiresAt": 1796940000,
           "givesBackWeekly": false,
+          "id": "synthetic-claude-reset-1",
           "kind": "weekly",
           "remaining": 1,
           "usable": true
@@ -694,6 +695,7 @@
           ],
           "expiresAt": 1804579140,
           "givesBackWeekly": true,
+          "id": "synthetic-claude-reset-2",
           "kind": "fable",
           "remaining": 1,
           "usable": true
@@ -704,6 +706,7 @@
           ],
           "expiresAt": 1804579140,
           "givesBackWeekly": true,
+          "id": "synthetic-claude-reset-3",
           "kind": "fable",
           "remaining": 1,
           "usable": true
@@ -757,6 +760,7 @@
           ],
           "expiresAt": 1796940000,
           "givesBackWeekly": false,
+          "id": "synthetic-claude-reset-4",
           "kind": "weekly",
           "remaining": 1,
           "usable": true
@@ -767,6 +771,7 @@
           ],
           "expiresAt": 1804579140,
           "givesBackWeekly": true,
+          "id": "synthetic-claude-reset-5",
           "kind": "fable",
           "remaining": 1,
           "usable": true
@@ -1589,8 +1594,11 @@
       "resets": [
         {
           "expiresAt": 1797955199,
+          "grantType": "monthly",
+          "id": 7,
           "kind": "weekly",
           "remaining": 1,
+          "resetType": "WEEK",
           "usable": true
         },
         {
