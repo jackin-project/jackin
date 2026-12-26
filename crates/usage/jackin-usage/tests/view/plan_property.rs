@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use jackin_usage::accounts::UsageProvider;
 use jackin_usage::view::{
     AccountSpendPlan, Note, ResetCredit, ResetStatus, Role, ScheduleActionKind, SchedulePhase,
-    spend_plan,
+    spend_plan, spend_priority_rows,
 };
 
 use super::schedule::{
@@ -145,7 +145,9 @@ fn scenario(seed: u64) -> Scenario {
     }
 }
 
-fn plan_for(case: &Scenario) -> Option<AccountSpendPlan> {
+type Noted = Vec<(String, i64)>;
+
+fn plan_for(case: &Scenario) -> Option<(AccountSpendPlan, Noted)> {
     let mut notes = Vec::new();
     let resets: Vec<ResetCredit> = case
         .credits
@@ -191,7 +193,13 @@ fn plan_for(case: &Scenario) -> Option<AccountSpendPlan> {
         )
     };
     let view = s_view(vec![s_group(UsageProvider::ChatGpt, vec![account])]);
-    spend_plan(&view).into_iter().next()
+    let noted = spend_priority_rows(&view)
+        .iter()
+        .flat_map(|row| &row.steps)
+        .filter(|step| step.recommendation.contains("Keep; "))
+        .map(|step| (step.spendable.clone(), step.deadline_at.0 - SCHEDULE_NOW.0))
+        .collect();
+    Some((spend_plan(&view).into_iter().next()?, noted))
 }
 
 struct Sim<'a> {
@@ -309,6 +317,7 @@ impl Sim<'_> {
 struct Ledger {
     listed: BTreeMap<usize, u64>,
     spent: Vec<i64>,
+    noted: Noted,
 }
 
 impl Sim<'_> {
@@ -397,7 +406,10 @@ impl Sim<'_> {
         {
             let number = credit.index + 1;
             let seen = ledger.listed.get(&number).copied().unwrap_or(0);
-            if seen != credit.remaining {
+            let is_noted = ledger.noted.iter().any(|(spendable, expires)| {
+                *expires == credit.expires && spendable.contains(credit.kind)
+            });
+            if seen != credit.remaining && !(seen == 0 && is_noted) {
                 self.errors.push(format!(
                     "reset {number} expires {} with {} credits and the plan lists {seen}",
                     credit.expires, credit.remaining
@@ -418,11 +430,18 @@ impl Sim<'_> {
     }
 }
 
-fn follow(case: &Scenario, start: i64, phases: &[SchedulePhase], strict: bool) -> Vec<String> {
+fn follow(
+    case: &Scenario,
+    start: i64,
+    phases: &[SchedulePhase],
+    noted: &Noted,
+    strict: bool,
+) -> Vec<String> {
     let mut sim = Sim::new(case, start, strict);
     let mut ledger = Ledger {
         listed: BTreeMap::new(),
         spent: Vec::new(),
+        noted: noted.clone(),
     };
     for phase in phases {
         sim.phase(phase, &mut ledger);
@@ -450,16 +469,20 @@ fn permute(
     false
 }
 
-fn feasible_reordering(case: &Scenario, plan: &AccountSpendPlan) -> Option<Vec<String>> {
+fn feasible_reordering(
+    case: &Scenario,
+    plan: &AccountSpendPlan,
+    noted: &Noted,
+) -> Option<Vec<String>> {
     let start = plan.start_by.0 - SCHEDULE_NOW.0;
-    if plan.phases.len() > 6 || follow(case, start, &plan.phases, false).is_empty() {
+    if plan.phases.len() > 6 || follow(case, start, &plan.phases, noted, false).is_empty() {
         return None;
     }
     let mut items = plan.phases.clone();
     let size = items.len();
     let mut winner = None;
     permute(&mut items, size, &mut |order| {
-        let ok = follow(case, start, order, true).is_empty();
+        let ok = follow(case, start, order, noted, true).is_empty();
         if ok {
             winner = Some(order.iter().map(|phase| phase.summary.clone()).collect());
         }
@@ -507,7 +530,7 @@ fn following_the_plan_from_its_start_meets_every_deadline() {
     let mut exhausted = 0_u64;
     for seed in first..first + seeds {
         let case = scenario(seed);
-        let Some(plan) = plan_for(&case) else {
+        let Some((plan, noted)) = plan_for(&case) else {
             continue;
         };
         if plan.start_by < plan.available_at {
@@ -519,7 +542,7 @@ fn following_the_plan_from_its_start_meets_every_deadline() {
             if !burn_fits {
                 continue;
             }
-            if let Some(order) = feasible_reordering(&case, &plan) {
+            if let Some(order) = feasible_reordering(&case, &plan, &noted) {
                 failures.push(format!(
                     "{}\nstart-now plan is not met but this order is:\n  {}",
                     describe(&case, &plan, &[]),
@@ -530,7 +553,13 @@ fn following_the_plan_from_its_start_meets_every_deadline() {
         }
         checked += 1;
         exhausted += u64::from(case.exhausted_overall);
-        let errors = follow(&case, plan.start_by.0 - SCHEDULE_NOW.0, &plan.phases, false);
+        let errors = follow(
+            &case,
+            plan.start_by.0 - SCHEDULE_NOW.0,
+            &plan.phases,
+            &noted,
+            false,
+        );
         if !errors.is_empty() {
             failures.push(describe(&case, &plan, &errors));
         }
@@ -564,13 +593,21 @@ fn credit(kind: &'static str, expires: i64, remaining: u64, index: usize) -> Cre
 fn assert_follows(case: &Scenario) {
     let plan = plan_for(case);
     assert!(plan.is_some(), "seed {} has no plan", case.seed);
-    let Some(plan) = plan else { return };
+    let Some((plan, noted)) = plan else {
+        return;
+    };
     assert!(
         plan.start_by > SCHEDULE_NOW,
         "{}",
         describe(case, &plan, &[])
     );
-    let errors = follow(case, plan.start_by.0 - SCHEDULE_NOW.0, &plan.phases, false);
+    let errors = follow(
+        case,
+        plan.start_by.0 - SCHEDULE_NOW.0,
+        &plan.phases,
+        &noted,
+        false,
+    );
     assert!(errors.is_empty(), "{}", describe(case, &plan, &errors));
 }
 

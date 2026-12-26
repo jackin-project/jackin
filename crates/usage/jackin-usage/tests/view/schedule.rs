@@ -6,8 +6,9 @@ use jackin_usage::accounts::{FailureKind, UsageProvider};
 use jackin_usage::export::{SpendPlanExport, SpendPriorityExport};
 use jackin_usage::view::{
     AccountQuota, Ctx, Currency, Meter, Note, PhaseCredit, ProviderGroup, ResetCredit, ResetStatus,
-    Role, ScheduleActionKind, SpendKind, SpendRoute, StartState, Unit, UsageView, UsedFraction,
-    render, spend_plan, spend_plan_lines, spend_priority_rows,
+    Role, ScheduleActionKind, SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute,
+    StartState, Unit, UsageView, UsedFraction, render, spend_plan, spend_plan_lines,
+    spend_priority_rows,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 
@@ -195,16 +196,27 @@ fn text_after_number(recommendation: &str) -> &str {
         .map_or(recommendation, |(_, rest)| rest)
 }
 
+fn is_note(step: &SpendPriorityStep) -> bool {
+    text_after_number(&step.recommendation).starts_with("Keep; ")
+}
+
+fn planned_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
+    let mut rows = spend_priority_rows(view);
+    rows.retain(|row| !row.steps.iter().all(is_note));
+    rows
+}
+
 #[test]
 fn the_plan_says_what_the_table_says() {
     let view = fleet_view();
     let plans = spend_plan(&view);
-    let rows = spend_priority_rows(&view);
+    let rows = planned_rows(&view);
     assert_eq!(plans.len(), rows.len());
     for (plan, row) in plans.iter().zip(&rows) {
         let table: Vec<&str> = row
             .steps
             .iter()
+            .filter(|step| !is_note(step))
             .map(|step| text_after_number(&step.recommendation))
             .collect();
         let phases: Vec<&str> = plan
@@ -435,11 +447,8 @@ fn a_spare_first_step_never_carries_the_start_time_of_the_burn_after_it() {
     let rows = spend_priority_rows(&view);
     assert_eq!(plan.start, StartState::By);
     assert_eq!(plan.phases[0].summary, "Burn weekly; needs ~24h");
-    assert!(
-        plan.phases[1].summary.starts_with("Spare reset;"),
-        "{:#?}",
-        plan.phases
-    );
+    assert_eq!(plan.phases.len(), 1, "{:#?}", plan.phases);
+    assert!(is_note(&rows[0].steps[1]), "{:#?}", rows[0].steps);
     assert!(
         plan.current_action.starts_with("Start by "),
         "{}",
@@ -512,10 +521,12 @@ fn a_blocked_first_step_never_carries_the_from_time_of_the_burn_after_it() {
         "{:#?}",
         plan.phases
     );
+    let rows = spend_priority_rows(&view);
+    assert!(rows[0].steps.iter().any(is_note), "{:#?}", rows[0].steps);
     assert!(
-        plan.phases.iter().any(|phase| phase
-            .summary
-            .starts_with("Spare reset; Weekly stays capped")),
+        plan.phases
+            .iter()
+            .all(|phase| phase.reset_credits.iter().all(|credit| credit.number == 2)),
         "{:#?}",
         plan.phases
     );
@@ -856,10 +867,7 @@ fn capped_gemini_behind(overall_used: f64) -> UsageView {
     )])
 }
 
-fn every_text(
-    plan: &jackin_usage::view::AccountSpendPlan,
-    row: &jackin_usage::view::SpendPriorityRow,
-) -> Vec<String> {
+fn every_text(plan: &jackin_usage::view::AccountSpendPlan, row: &SpendPriorityRow) -> Vec<String> {
     plan.phases
         .iter()
         .map(|phase| phase.summary.clone())
@@ -871,24 +879,13 @@ fn every_text(
 #[test]
 fn a_capped_pool_behind_an_exhausted_overall_window_promises_no_burn() {
     let view = capped_gemini_behind(1.0);
-    let plan = &spend_plan(&view)[0];
+    assert!(spend_plan(&view).is_empty());
     let row = &spend_priority_rows(&view)[0];
-    let texts = every_text(plan, row);
+    assert_eq!(row.steps.len(), 1, "{row:#?}");
     assert!(
-        texts.iter().all(|text| !text.contains("then burn")),
-        "{texts:#?}"
-    );
-    assert!(
-        plan.phases
-            .iter()
-            .any(|phase| phase.summary.starts_with("Spare reset;")),
-        "{plan:#?}"
-    );
-    assert!(
-        plan.phases
-            .iter()
-            .all(|phase| phase.target_pct_per_hour.is_none()),
-        "{plan:#?}"
+        row.recommendation
+            .starts_with("Keep; another used-up window blocks it"),
+        "{row:#?}"
     );
     assert!(row.required_pct_per_hour.is_none(), "{row:#?}");
 }
@@ -1071,7 +1068,7 @@ fn varied_views() -> Vec<UsageView> {
 fn the_table_first_line_is_the_step_the_plan_leads_with() {
     for view in varied_views() {
         let plans = spend_plan(&view);
-        let rows = spend_priority_rows(&view);
+        let rows = planned_rows(&view);
         assert_eq!(plans.len(), rows.len());
         for (plan, row) in plans.iter().zip(&rows) {
             let first = text_after_number(&row.steps[0].recommendation);
@@ -1524,39 +1521,22 @@ fn blocked_by_a_weekly_that_resets_in(hours: i64) -> UsageView {
             1,
             vec![s_reset("gemini", sat(3 * DAY), 0)],
             s_meter("Weekly", Role::Overall, 1.0, sat(hours * HOUR)),
-            gemini_pool(1.0, sat(20 * DAY), 30),
+            gemini_pool(0.0, sat(20 * DAY), 30),
         )],
     )])
 }
 
 #[test]
-fn a_claim_that_waits_for_its_blocker_is_mandatory_and_sets_the_deadline() {
-    let view = blocked_by_a_weekly_that_resets_in(24);
-    let row = &spend_priority_rows(&view)[0];
-    assert!(
-        row.steps[0]
-            .recommendation
-            .starts_with("Claim after Weekly resets")
-    );
-    assert!(!row.spare, "{row:#?}");
-    assert_eq!(row.deadline_at, sat(3 * DAY), "{row:#?}");
-    assert_eq!(row.available_at, sat(DAY), "{row:#?}");
-    assert_eq!(row.start, StartState::From, "{row:#?}");
-    let json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
-    assert!(json.get("spare").is_none(), "{json}");
-}
-
-#[test]
-fn a_claim_that_stays_blocked_until_after_it_expires_is_spare() {
-    let view = blocked_by_a_weekly_that_resets_in(4 * 24);
-    let row = &spend_priority_rows(&view)[0];
-    assert!(
-        row.steps[0].recommendation.starts_with("Spare reset;"),
-        "{row:#?}"
-    );
-    assert!(row.spare, "{row:#?}");
-    let json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
-    assert_eq!(json["spare"], true);
+fn a_reset_behind_a_blocker_is_a_spare_note_without_a_plan() {
+    for hours in [24, 4 * 24] {
+        let view = blocked_by_a_weekly_that_resets_in(hours);
+        let row = &spend_priority_rows(&view)[0];
+        assert!(is_note(&row.steps[0]), "{row:#?}");
+        assert!(row.spare, "{row:#?}");
+        let json = serde_json::to_value(SpendPriorityExport::from(row.clone())).expect("json");
+        assert_eq!(json["spare"], true);
+        assert!(spend_plan(&view).is_empty());
+    }
 }
 
 #[test]

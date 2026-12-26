@@ -1092,19 +1092,19 @@ fn spend_priority_standalone_balance_and_reset_recommendations_follow_matrix() {
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(DAY), 1)],
-            "Used share unknown; look at it before you claim, by Wed 22:37",
-            Tone::Warn,
+            "Keep; used share not known; expires Wed 22:37",
+            Tone::Dim,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(3 * DAY), 1)],
-            "Used share unknown; look at it before you claim, by Fri 22:37",
-            Tone::Warn,
+            "Keep; used share not known; expires Fri 22:37",
+            Tone::Dim,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(14 * DAY), 1)],
-            "Used share unknown; look at it before you claim, by 8 Dec 22:37",
+            "Keep; used share not known; expires 8 Dec 22:37",
             Tone::Dim,
         ),
     ];
@@ -1309,7 +1309,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     assert!(
         session_reset_rows[0].steps.iter().any(|step| step
             .recommendation
-            .ends_with("Spare reset; claim only at cap, before Today 23:37")),
+            .ends_with("Keep; used share not known; expires 23:37")),
         "{:#?}",
         session_reset_rows[0].steps
     );
@@ -1663,29 +1663,20 @@ fn spend_priority_merges_ready_reset_groups_with_balances_without_quota() {
     );
     let lines = spend_priority_lines(&view, &Ctx::new(160));
     let rows = table_body(&lines);
-    let spendable: Vec<_> = rows
-        .iter()
-        .map(|row| row[4].as_str())
-        .filter(|cell| !cell.is_empty())
-        .collect();
     assert_eq!(
-        spendable,
-        [
-            "25 USD · Credit",
-            "├─ 1 ready limit reset",
-            "└─ 3 ready weekly resets"
-        ]
-    );
-    let steps = &spend_priority_rows(&view)[0].steps;
-    assert_eq!(
-        steps
-            .iter()
-            .map(|step| step.recommendation.as_str())
+        rows.iter()
+            .map(|row| (row[4].as_str(), row[7].as_str()))
             .collect::<Vec<_>>(),
         [
-            "1. Spend before Thu 22:37",
-            "2. Used share unknown; look at it before you claim, by 23:37",
-            "3. Used share unknown; look at it before you claim, by Thu 22:37",
+            ("25 USD · Credit", "1. Spend before Thu 22:37"),
+            (
+                "├─ 1 ready limit reset",
+                "2. Keep; used share not known; expires 23:37"
+            ),
+            (
+                "└─ 3 ready weekly resets",
+                "3. Keep; used share not known; expires Thu 22:37"
+            ),
         ]
     );
 }

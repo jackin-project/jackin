@@ -3,7 +3,7 @@
 
 use super::model::{AccountQuota, ProviderGroup, UsageView};
 use super::priority::{
-    Candidate, ClaimRule, DAY, SpendKind, SpendRoute, Step, canonical_accounts, clock_at,
+    Candidate, DAY, ResetWindow, SpendKind, SpendRoute, Step, canonical_accounts, clock_at,
     pace_text, route_plan_prefix, spend_priority_candidates, start_text, windows_start_now,
 };
 use super::render::{Ctx, Line, Span, Tone};
@@ -22,13 +22,13 @@ pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         let found: Vec<_> = candidate
             .steps
             .iter()
-            .filter_map(|step| Some((step, claim_reason(view, step)?)))
+            .filter(|step| is_claimable(view, step))
             .collect();
         let is_claimed = !found.is_empty();
         claims.extend(
             found
                 .into_iter()
-                .map(|(step, reason)| claim_parts(view, candidate, step, reason)),
+                .map(|step| claim_parts(view, candidate, step)),
         );
         now.extend(
             starting_steps(view, candidate, is_claimed)
@@ -36,6 +36,14 @@ pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
                 .map(|step| start_parts(view, candidate, step)),
         );
     }
+    let expiring = candidates.iter().flat_map(|candidate| {
+        candidate
+            .steps
+            .iter()
+            .filter(|step| !is_claimable(view, step))
+            .filter_map(|step| expiring_parts(view, candidate, step))
+    });
+    let attention = expiring.chain(look_at(view, ctx.columns())).collect();
     let next = candidates.iter().find(|candidate| {
         !candidate.row.spare
             && candidate
@@ -57,11 +65,7 @@ pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     [
         ("Now", Tone::Strong, now),
         ("Claim", Tone::Strong, claims),
-        (
-            "Look at",
-            Tone::Warn,
-            look_at(view, &candidates, ctx.columns()),
-        ),
+        ("Look at", Tone::Warn, attention),
     ]
     .into_iter()
     .flat_map(|(tag, tone, entries)| tagged(tag, tone, &entries, ctx.columns()))
@@ -102,26 +106,10 @@ fn starting_steps<'a>(
     starting
 }
 
-#[derive(Clone, Copy)]
-enum ClaimReason {
-    Capped,
-    ExpiresFirst,
-}
-
-fn claim_reason(view: &UsageView, step: &Step) -> Option<ClaimReason> {
-    let (rule, _) = step.claim?;
-    let is_open = step.carries_work() && step.available_at.is_none_or(|at| at <= view.now);
-    let is_last_day = step.deadline_at.0.saturating_sub(view.now.0) <= DAY;
-    match rule {
-        ClaimRule::Capped => is_open.then_some(ClaimReason::Capped),
-        ClaimRule::ExpiresFirst { is_used: true } => {
-            is_last_day.then_some(ClaimReason::ExpiresFirst)
-        }
-        ClaimRule::ExpiresFirst { is_used: false }
-        | ClaimRule::UseFirst
-        | ClaimRule::ShortWindow
-        | ClaimRule::Unknown => None,
-    }
+fn is_claimable(view: &UsageView, step: &Step) -> bool {
+    step.window == Some(ResetWindow::UsedUp)
+        && step.carries_work()
+        && step.available_at.is_none_or(|at| at <= view.now)
 }
 
 fn who(candidate: &Candidate) -> String {
@@ -144,50 +132,49 @@ fn start_parts(view: &UsageView, candidate: &Candidate, step: &Step) -> Vec<Part
     ]
 }
 
-fn claim_parts(
-    view: &UsageView,
-    candidate: &Candidate,
-    step: &Step,
-    reason: ClaimReason,
-) -> Vec<Part> {
+fn claim_parts(view: &UsageView, candidate: &Candidate, step: &Step) -> Vec<Part> {
     let count: u128 = step.reset_credits.iter().map(|(_, count)| *count).sum();
     let what = if count > 1 {
         format!("claim one of {}", step.plain_label)
     } else {
         step.plain_label.clone()
     };
-    let by = clock_at(view, step.deadline_at);
-    let mut parts = vec![
+    vec![
         Part::new(who(candidate), Tone::Plain),
         Part::new(what, Tone::Plain),
-    ];
-    match reason {
-        ClaimReason::Capped => parts.push(Part::new(format!("by {by}"), Tone::Strong)),
-        ClaimReason::ExpiresFirst => parts.extend([
-            Part::new("expires before the window is used up", Tone::Warn),
-            Part::new(format!("claim last, by {by}"), Tone::Strong),
-        ]),
-    }
-    parts
+        Part::new(
+            format!("by {}", clock_at(view, step.deadline_at)),
+            Tone::Strong,
+        ),
+    ]
 }
 
-fn look_at(view: &UsageView, candidates: &[Candidate], columns: usize) -> Vec<Vec<Part>> {
+fn expiring_parts(view: &UsageView, candidate: &Candidate, step: &Step) -> Option<Vec<Part>> {
+    let is_last_day = step.deadline_at.0.saturating_sub(view.now.0) <= DAY;
+    let window = step.window.filter(|_| is_last_day)?;
+    let share = match window {
+        ResetWindow::Used(used) => format!("window {} used", text::percent(used)),
+        ResetWindow::UsedUp | ResetWindow::Blocked => "window 100% used".to_owned(),
+        ResetWindow::Unknown => "used share not known".to_owned(),
+    };
+    Some(vec![
+        Part::new(
+            format!(
+                "saved reset expires {}, {share}",
+                clock_at(view, step.deadline_at)
+            ),
+            Tone::Warn,
+        ),
+        Part::new(who(candidate), Tone::Plain),
+    ])
+}
+
+fn look_at(view: &UsageView, columns: usize) -> Vec<Vec<Part>> {
     let mut failed = Vec::new();
     let mut unread = Vec::new();
     let mut old = Vec::new();
-    let mut unknown = Vec::new();
-    let has_unknown_reset = |account: &AccountQuota| {
-        candidates
-            .iter()
-            .filter(|candidate| candidate.row.account_id == account.id)
-            .flat_map(|candidate| &candidate.steps)
-            .any(|step| matches!(step.claim, Some((ClaimRule::Unknown, _))))
-    };
     for (group, account) in canonical_accounts(view) {
         let name = name_of(group, account);
-        if has_unknown_reset(account) {
-            unknown.push(name.clone());
-        }
         if matches!(account.outcome, LastOutcome::Failed { .. }) {
             failed.push(name);
             continue;
@@ -213,7 +200,6 @@ fn look_at(view: &UsageView, candidates: &[Candidate], columns: usize) -> Vec<Ve
         ("failed reading", failed),
         ("never read", unread),
         ("old reading", old),
-        ("saved reset with an unknown used share", unknown),
     ]
     .into_iter()
     .filter(|(_, names)| !names.is_empty())

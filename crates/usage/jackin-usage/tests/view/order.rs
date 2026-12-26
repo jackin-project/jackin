@@ -860,7 +860,7 @@ fn a_reset_for_the_scoped_pool_alone_promises_no_burn_while_the_overall_is_exhau
     assert_eq!(row.kind, SpendKind::ResetCredit);
     assert!(
         row.recommendation
-            .starts_with("Spare reset; Weekly stays capped until after it expires"),
+            .starts_with("Keep; claim when the window is at 100%"),
         "{}",
         row.recommendation
     );
@@ -869,10 +869,10 @@ fn a_reset_for_the_scoped_pool_alone_promises_no_burn_while_the_overall_is_exhau
 }
 
 #[test]
-fn a_blocked_reset_says_when_claiming_becomes_useful() {
+fn a_blocked_reset_is_kept_without_a_time_to_claim() {
     let far = Meter {
         window_secs: Some(30 * 86_400),
-        ..gemini(1.0, 20 * DAY)
+        ..gemini(0.0, 20 * DAY)
     };
     let rows = spend_priority_rows(&view(vec![covered(
         1,
@@ -884,7 +884,7 @@ fn a_blocked_reset_says_when_claiming_becomes_useful() {
     let row = &rows[0];
     assert_eq!(
         row.recommendation,
-        "Claim after Weekly resets Wed 22:37, by Fri 22:37"
+        "Keep; claim when the window is at 100%; expires Fri 22:37"
     );
     assert!(!row.recommendation.contains("burn"));
     close(row.start_by.0 - NOW.0, 3 * DAY);
@@ -939,7 +939,7 @@ fn a_session_reset_never_moves_a_weekly_start_earlier() {
         .find(|step| step.kind == SpendKind::ResetCredit)
         .expect("reset step");
     assert!(
-        reset_step.recommendation.contains("Spare reset;"),
+        reset_step.recommendation.contains("Keep;"),
         "{:#?}",
         row.steps
     );

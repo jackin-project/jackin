@@ -420,24 +420,6 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
                 "target_pct_per_hour": 3.33,
                 "summary": "Burn weekly; needs ~2h"
             }]
-        },
-        {
-            "rank": 2,
-            "account_id": budget,
-            "provider": "OpenAI API",
-            "account": "no email · budget",
-            "route": "running_client",
-            "start": "by",
-            "start_by": USAGE_VIEW_NOW + 6 * HOUR,
-            "available_at": USAGE_VIEW_NOW,
-            "current_action": "Start by Wed 04:37: Used share unknown; look at it before you claim, by Wed 04:37",
-            "phases": [{
-                "kind": "redeem_reset",
-                "starts_at": USAGE_VIEW_NOW + 5 * HOUR,
-                "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
-                "reset_credits": [{"number": 1, "count": 2}],
-                "summary": "Used share unknown; look at it before you claim, by Wed 04:37"
-            }]
         }
     ])
 }
@@ -480,7 +462,7 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
                 "kind": "reset_credit", "provider": "OpenAI API", "account": "no email · budget",
                 "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
                 "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "next", "spare": true,
-                "recommendation": "Used share unknown; look at it before you claim, by Wed 04:37"
+                "recommendation": "Keep; used share not known; expires Wed 04:37"
             }
         ]);
         let plain = cli.run(&["usage"]).await?;
