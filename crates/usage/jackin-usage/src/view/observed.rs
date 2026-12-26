@@ -166,6 +166,13 @@ pub struct ObservedReset {
 }
 
 impl ObservedReset {
+    /// Two connections of one login saw the same reset only when it can lie between the readings of both.
+    fn is_same_event(&self, other: &Self) -> bool {
+        self.window == other.window
+            && self.before.at < other.after.at
+            && other.before.at < self.after.at
+    }
+
     pub fn returned_percent(&self) -> u16 {
         self.before
             .used_bp
@@ -812,7 +819,7 @@ pub fn observed_lines(view: &UsageView, columns: usize) -> Vec<Line> {
                         .take_while(|other| other.id != account.id)
                         .filter(|other| account.duplicates.contains(&other.id))
                         .flat_map(|other| &other.observed)
-                        .any(|other| other.window == reset.window)
+                        .any(|other| other.is_same_event(reset))
                 })
                 .map(move |reset| (group, account, reset))
         })

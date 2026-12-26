@@ -383,16 +383,63 @@ fn the_overview_counts_each_reset_window_across_duplicate_connections() -> Resul
         story.db.put_snapshot(other, version, EMPTY, &second.0)?;
         let mut bundle = story.db.snapshot_bundle()?;
         bundle.identities.insert(story.id, "subject-one".to_owned());
-        let identity = if same_identity { "subject-one" } else { "subject-two" };
+        let identity = if same_identity {
+            "subject-one"
+        } else {
+            "subject-two"
+        };
         bundle.identities.insert(other, identity.to_owned());
         let shown = build_from_bundle(&bundle, &ViewFilter::default(), Timestamp(EMPTY + 60), 0);
         let text = render::plain(&observed_lines(&shown, 200));
         assert!(text.contains("Resets seen (2)"), "{text}");
         assert_eq!(text.matches("· Weekly").count(), weekly, "{text}");
-        assert_eq!(text.matches("80 percent came back").count(), weekly, "{text}");
+        assert_eq!(
+            text.matches("80 percent came back").count(),
+            weekly,
+            "{text}"
+        );
         assert_eq!(text.matches("· Claude Weekly").count(), claude, "{text}");
-        assert_eq!(text.matches("60 percent came back").count(), claude, "{text}");
+        assert_eq!(
+            text.matches("60 percent came back").count(),
+            claude,
+            "{text}"
+        );
     }
+    Ok(())
+}
+
+#[test]
+fn the_overview_keeps_a_later_reset_that_only_a_duplicate_connection_saw() -> Result<()> {
+    let initial = google(80.0, 60.0);
+    let mut story = Story::begin(UsageProvider::Antigravity, FULL, &initial)?;
+    let other = story.db.add_with_snapshot(
+        &CriticalWrite::begin(),
+        UsageProvider::Antigravity,
+        None,
+        "one@example.com",
+        &CandidateIdentity::OAuth(Some("subject-two".into())),
+        &secret(),
+        (FULL, &initial.0),
+    )?;
+    let refilled = google(0.0, 60.0);
+    story.then(EMPTY, &refilled)?;
+    for (at, reading) in [(EMPTY, &initial), (EMPTY + HOUR, &refilled)] {
+        let version = story.db.version(other)?;
+        story.db.put_snapshot(other, version, at, &reading.0)?;
+    }
+    let mut bundle = story.db.snapshot_bundle()?;
+    for id in [story.id, other] {
+        bundle.identities.insert(id, "subject-one".to_owned());
+    }
+    let shown = build_from_bundle(
+        &bundle,
+        &ViewFilter::default(),
+        Timestamp(EMPTY + HOUR + 60),
+        0,
+    );
+    let text = render::plain(&observed_lines(&shown, 200));
+    assert!(text.contains("Resets seen (2)"), "{text}");
+    assert_eq!(text.matches("· Weekly").count(), 2, "{text}");
     Ok(())
 }
 
