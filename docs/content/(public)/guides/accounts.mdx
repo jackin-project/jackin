@@ -50,11 +50,13 @@ jackin usage refresh --account <account-id>
 jackin usage share
 ```
 
-`jackin usage`, `jackin usage details` and `jackin usage snapshot` print text grouped by provider. A **Needs attention** block comes first. Each account shows its plan, a bar with the percentage used, the reset as a relative and a local time, and how fresh the reading is. Add `--json` for machine-readable output; it is the only JSON path, and `refresh` follows the same rule. Color appears only on a terminal and respects `NO_COLOR`. `jackin usage providers` prints a table of products with their connection counts.
+`jackin usage`, `jackin usage details` and `jackin usage snapshot` print text grouped by provider. A **Needs attention** block comes before the accounts. Each account shows its plan, a bar with the percentage used, the reset as a relative and a local time, and how fresh the reading is. Add `--json` for machine-readable output; it is the only JSON path, and `refresh` follows the same rule. Color appears only on a terminal and respects `NO_COLOR`. `jackin usage providers` prints a table of products with their connection counts.
 
 `jackin usage details` lists saved accounts with their usage details. Use `--provider` or `--account` to filter the results. Details and snapshot commands read saved data without contacting providers. Refresh contacts the provider. `jackin usage share` prints a redacted report for sharing.
 
 ### Record an announced reset
+
+`jackin usage` starts with a short summary. **Now** lists what has to start now so that it is used up before it ends, or the next start when nothing is due. **Claim** lists saved resets that you can use at the cap. **Look at** lists accounts with a failed or old reading, accounts that were never read, and balances without an end date. In **Spend first**, `%/h` is the pace that uses a window up by its deadline. Jackin does not measure your current pace.
 
 A provider sometimes announces an extra reset before its usage data shows it. Record the announcement so that **Spend first** uses the quota that would otherwise be lost:
 

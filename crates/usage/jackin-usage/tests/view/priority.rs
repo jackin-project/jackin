@@ -1329,6 +1329,26 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     );
 }
 
+fn is_paced(cell: &str, plan: &str) -> bool {
+    cell.strip_prefix(plan)
+        .and_then(|pace| pace.strip_prefix(" · "))
+        .and_then(|pace| pace.strip_suffix("%/h"))
+        .is_some_and(|pace| pace.parse::<f64>().is_ok_and(|pace| pace > 0.0))
+}
+
+fn joined_body(lines: &[Line]) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for cells in table_body(lines) {
+        match rows.last_mut() {
+            Some(last) if cells[7].ends_with("%/h") && cells[..7].iter().all(String::is_empty) => {
+                last[7] = format!("{} · {}", last[7], cells[7]);
+            }
+            _ => rows.push(cells),
+        }
+    }
+    rows
+}
+
 fn table_body(lines: &[Line]) -> Vec<Vec<String>> {
     lines
         .iter()
@@ -1442,31 +1462,35 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
         assert_eq!(rows[0].recommendation_tone, tone);
 
         let wide = spend_priority_lines(&view, &Ctx::new(180));
-        let cells = table_body(&wide);
+        let cells = joined_body(&wide);
         assert_eq!(cells[0][6], quota_date);
-        assert_eq!(cells[0][7], burn);
+        assert!(is_paced(&cells[0][7], &burn), "{cells:?}");
         assert_eq!(cells[1][4], "└─ 1 ready weekly reset");
         assert_eq!(cells[1][6], cutoff);
         assert_eq!(cells[1][7], claim);
+        let claim_line = wide
+            .iter()
+            .find(|line| line.text().contains("1 ready weekly reset"))
+            .expect("claim line");
         for value in [&cells[1][5], &cells[1][6], &cells[1][7]] {
-            assert_span(&wide[7], value, tone);
+            assert_span(claim_line, value, tone);
         }
-        assert!(wide[6].0.contains(&Span::new("█████", Tone::Ok)));
-        assert!(wide[6].0.contains(&Span::dim("░░░")));
+        assert!(wide[7].0.contains(&Span::new("█████", Tone::Ok)));
+        assert!(wide[7].0.contains(&Span::dim("░░░")));
 
         for columns in [150, 160] {
             let lines = spend_priority_lines(&view, &Ctx::new(columns));
             assert_width(&lines, columns);
-            let cells = table_body(&lines);
+            let cells = joined_body(&lines);
             assert_eq!(cells[0][4], "Weekly  █████░░░  59% used");
             assert_eq!(cells[0][6], quota_date);
             assert_eq!(cells[1][6], cutoff);
         }
 
         let narrow = spend_priority_lines(&view, &Ctx::new(99));
-        assert!(narrow[3].text().ends_with("Weekly 59% used"));
-        assert!(narrow[4].text().contains(quota_date));
-        let subrow = narrow[5].text();
+        assert!(narrow[4].text().ends_with("Weekly 59% used"));
+        assert!(narrow[5].text().contains(quota_date));
+        let subrow = narrow[6].text();
         assert!(
             subrow.starts_with("     └─ 1 ready weekly reset · in "),
             "{subrow}"
@@ -1545,7 +1569,7 @@ fn spend_priority_sequences_quota_and_expiring_balances_by_deadline() {
         (
             at(2 * DAY),
             at(DAY),
-            "1. Burn weekly; needs ~10h",
+            "1. Burn weekly; needs ~10h · 1.8%/h",
             "2. Spend before Thu 22:37",
             Tone::Warn,
         ),
@@ -1553,13 +1577,13 @@ fn spend_priority_sequences_quota_and_expiring_balances_by_deadline() {
             at(HOUR),
             at(2 * DAY),
             "1. Spend before Today 23:37",
-            "2. Burn weekly; needs ~10h",
+            "2. Burn weekly; needs ~10h · 0.9%/h",
             Tone::Crit,
         ),
         (
             at(2 * DAY),
             at(2 * DAY),
-            "1. Burn weekly; needs ~10h",
+            "1. Burn weekly; needs ~10h · 0.9%/h",
             "2. Spend before Thu 22:37",
             Tone::Warn,
         ),
@@ -1589,7 +1613,7 @@ fn spend_priority_sequences_quota_and_expiring_balances_by_deadline() {
         let index = usize::from(quota_at <= balance_at);
         assert!(cells[index][4].ends_with("25 USD · Booster"));
         for value in [&cells[index][5], &cells[index][6], &cells[index][7]] {
-            assert_span(&lines[6 + index], value, tone);
+            assert_span(&lines[7 + index], value, tone);
         }
     }
 }
@@ -1606,7 +1630,7 @@ fn spend_priority_keeps_non_colliding_reset_buffers_as_dim_later_steps() {
     let lines = spend_priority_lines(&view, &Ctx::new(160));
     let cells = table_body(&lines);
     assert_eq!(cells.len(), 2);
-    assert_eq!(cells[0][7], "1. Burn weekly; needs ~10h");
+    assert_eq!(cells[0][7], "1. Burn weekly; needs ~10h · 0.6%/h");
     assert_eq!(cells[1][4], "└─ 2 ready limit resets");
     assert_eq!(cells[1][6], "19 Dec");
     assert_eq!(
@@ -1617,7 +1641,7 @@ fn spend_priority_keeps_non_colliding_reset_buffers_as_dim_later_steps() {
         "2 ready limit resets",
         "2. Spare reset; claim only at cap, before 19 Dec",
     ] {
-        assert_span(&lines[7], value, Tone::Dim);
+        assert_span(&lines[8], value, Tone::Dim);
     }
 }
 
@@ -1723,15 +1747,15 @@ fn spend_priority_collision_step_one_uses_earlier_of_quota_and_reset() {
         vec![reset("weekly", at(28 * HOUR), 1)],
         vec![meter("Weekly", Role::Overall, 0.59, Some(at(4 * HOUR)))],
     )]);
-    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let lines = spend_priority_lines(&view, &Ctx::new(200));
     let rows = table_body(&lines);
     assert_eq!(
         rows[0][7],
-        "1. Burn weekly now at full pace; needs ~10h, 4h left"
+        "1. Burn weekly now at full pace; needs ~10h, 4h left · 10.3%/h"
     );
-    assert_span(&lines[6], &rows[0][7], Tone::Crit);
+    assert_span(&lines[7], &rows[0][7], Tone::Crit);
     assert_eq!(rows[1][7], "2. Claim by Thu 02:37, then burn again (~24h)");
-    assert_span(&lines[7], &rows[1][7], Tone::Warn);
+    assert_span(&lines[8], &rows[1][7], Tone::Warn);
 }
 
 #[test]
@@ -2409,7 +2433,7 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
     let wide = render::plain(&spend_priority_lines(&view, &Ctx::new(140)));
     assert!(
         wide.contains(
-            "takes 24h.\nRows with the same # can run in parallel; higher numbers come next.\n┌"
+            "takes 24h.\nRows with the same # can run in parallel; higher numbers come next.\n%/h is the pace that uses a window up by its deadline.\n┌"
         ),
         "{wide}"
     );

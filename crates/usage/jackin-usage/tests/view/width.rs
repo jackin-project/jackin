@@ -715,6 +715,7 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
     let table_attention = table
         .split("\nSubscriptions")
         .next()
+        .and_then(|text| text.split("Needs attention").nth(1))
         .ok_or("missing table attention")?;
     assert!(
         table_attention.contains('┌'),
@@ -747,6 +748,7 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
     let narrow_attention = narrow
         .split("\nSubscriptions")
         .next()
+        .and_then(|text| text.split("Needs attention").nth(1))
         .ok_or("missing narrow attention")?;
     assert!(
         !narrow_attention.contains("… · Alpha"),

@@ -728,6 +728,13 @@ fn plan_cells(shown: &str) -> Vec<String> {
     plans
 }
 
+fn without_pace(plan: &str) -> String {
+    plan.split_whitespace()
+        .filter(|word| *word != "·" && !word.ends_with("%/h"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -759,7 +766,11 @@ fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_c
         let shown = render::plain(&lines);
         if shown.contains('┌') {
             drawn.push(columns);
-            assert_eq!(plan_cells(&shown), expected, "{columns} columns");
+            let plans: Vec<_> = plan_cells(&shown)
+                .iter()
+                .map(|plan| without_pace(plan))
+                .collect();
+            assert_eq!(plans, expected, "{columns} columns");
             for line in shown.lines().filter(|line| line.starts_with('│')) {
                 let cells: Vec<&str> = line.split('│').collect();
                 for index in [2, 6, 7] {

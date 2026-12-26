@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use jackin_usage::accounts::FailureKind;
+use jackin_usage::state::{FreshnessState, LastOutcome};
+use jackin_usage::view::render;
+use jackin_usage::view::{
+    AccountQuota, Ctx, Currency, Meter, Role, Unit, UsageView, spend_priority_lines,
+    spend_summary_lines,
+};
+
+use super::priority::{account, at, balance, meter, reset, view};
+use super::{NOW, Result};
+
+const HOUR: i64 = 3_600;
+const DAY: i64 = 24 * HOUR;
+const USD: Unit = Unit::Money(Currency::USD);
+
+fn weekly(used: f64, resets_at: i64) -> Meter {
+    Meter {
+        window_secs: Some(7 * 86_400),
+        ..meter("Weekly", Role::Overall, used, Some(at(resets_at)))
+    }
+}
+
+fn summary(view: &UsageView, columns: u16) -> String {
+    render::plain(&spend_summary_lines(view, &Ctx::new(columns)))
+}
+
+fn failed(mut account: AccountQuota) -> AccountQuota {
+    account.outcome = LastOutcome::Failed {
+        kind: FailureKind::Service,
+        message: "unavailable".to_owned(),
+        retry_at: None,
+        failed_at: Some(NOW.0),
+    };
+    account
+}
+
+fn read(mut account: AccountQuota, freshness: FreshnessState) -> AccountQuota {
+    account.freshness = freshness;
+    account
+}
+
+#[test]
+fn the_summary_names_what_to_start_and_what_to_claim_now() {
+    let view = view(vec![
+        account(1, "late", Vec::new(), vec![weekly(0.5, 5 * HOUR)]),
+        account(2, "calm", Vec::new(), vec![weekly(0.5, 5 * DAY)]),
+        account(
+            3,
+            "capped",
+            vec![reset("weekly", at(3 * DAY), 1)],
+            vec![weekly(1.0, 6 * DAY)],
+        ),
+        account(
+            4,
+            "money",
+            vec![balance("Prepaid", 20.0, USD, Some(at(12 * HOUR)))],
+            Vec::new(),
+        ),
+    ]);
+    let text = summary(&view, 160);
+    let lines: Vec<_> = text.lines().map(str::trim_end).collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(
+        lines[0].starts_with("Now      Claude · no email · "),
+        "{text}"
+    );
+    assert!(
+        text.contains("late · Weekly 50% used · needs 10.0%/h until Wed 03:37"),
+        "{text}"
+    );
+    assert!(
+        text.contains("money · 20 USD · Prepaid · until Wed 10:37"),
+        "{text}"
+    );
+    assert!(lines[2].starts_with("Claim    "), "{text}");
+    assert!(
+        lines[2].contains("capped · 1 ready weekly reset · by Fri 22:37"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("calm") && !text.contains("Look at"),
+        "{text}"
+    );
+}
+
+#[test]
+fn without_urgent_work_the_summary_names_the_next_start() {
+    let next = view(vec![
+        account(1, "later", Vec::new(), vec![weekly(0.5, 6 * DAY)]),
+        account(2, "sooner", Vec::new(), vec![weekly(0.5, 5 * DAY)]),
+    ]);
+    let text = summary(&next, 160);
+    assert_eq!(
+        text.trim_end(),
+        "Now      nothing has to start yet · next: Claude · no email · sooner, by Sun 10:37"
+    );
+    assert_eq!(summary(&view(Vec::new()), 160), "");
+}
+
+#[test]
+fn look_at_names_each_real_cause_and_nothing_else() {
+    let window = || vec![weekly(0.5, 5 * DAY)];
+    let old = FreshnessState::Stale {
+        fetched_at: NOW.0 - 30 * HOUR,
+    };
+    let view = view(vec![
+        account(
+            1,
+            "good",
+            vec![balance("Dated", 5.0, USD, Some(at(5 * DAY)))],
+            window(),
+        ),
+        failed(account(2, "broken", Vec::new(), window())),
+        read(account(3, "old", Vec::new(), window()), old),
+        read(
+            account(4, "unread", Vec::new(), Vec::new()),
+            FreshnessState::NeverRead,
+        ),
+        account(
+            5,
+            "undated",
+            vec![balance("Prepaid", 5.0, USD, None)],
+            Vec::new(),
+        ),
+        account(
+            6,
+            "empty",
+            vec![
+                balance("Prepaid", 0.0, USD, None),
+                balance("payAsYouGo", 9.0, USD, None),
+            ],
+            Vec::new(),
+        ),
+    ]);
+    let text = summary(&view, 200);
+    let look = &text[text.find("Look at").unwrap_or(text.len())..];
+    for (cause, name) in [
+        ("failed reading", "broken"),
+        ("never read", "unread"),
+        ("old reading", "old (1d 6h)"),
+        ("balance without an end date", "undated"),
+    ] {
+        let line = look.lines().find(|line| line.contains(cause));
+        assert!(
+            line.is_some_and(|line| line.trim_end().ends_with(name)),
+            "{cause}\n{text}"
+        );
+    }
+    assert_eq!(look.lines().count(), 4, "{text}");
+    assert!(!look.contains("good") && !look.contains("empty"), "{text}");
+}
+
+#[test]
+fn many_accounts_with_one_cause_are_counted_and_every_width_holds() {
+    let accounts = (1..=6)
+        .map(|id| failed(account(id, &format!("name-{id}"), Vec::new(), Vec::new())))
+        .chain([account(9, "late", Vec::new(), vec![weekly(0.1, 5 * HOUR)])])
+        .collect();
+    let view = view(accounts);
+    let text = summary(&view, 200);
+    assert!(
+        text.contains("name-3 · 3 more") && !text.contains("name-4"),
+        "{text}"
+    );
+    for columns in [40, 60, 80, 100, 160] {
+        for line in summary(&view, columns).lines() {
+            let width = jackin_usage::view::text::width(line);
+            assert!(width <= usize::from(columns), "{columns}: {line}");
+        }
+    }
+}
+
+#[test]
+fn each_window_row_shows_the_pace_it_needs_and_a_balance_shows_none() -> Result<()> {
+    let view = view(vec![
+        account(1, "week", Vec::new(), vec![weekly(0.5, 100 * HOUR)]),
+        account(2, "slow", Vec::new(), vec![weekly(0.89, 6 * DAY)]),
+        account(
+            3,
+            "money",
+            vec![balance("Prepaid", 20.0, USD, Some(at(5 * DAY)))],
+            Vec::new(),
+        ),
+    ]);
+    for columns in [80, 160] {
+        let text = render::plain(&spend_priority_lines(&view, &Ctx::new(columns)));
+        assert!(text.contains("needs ~12h · 0.5%/h"), "{text}");
+        assert_eq!(text.matches("%/h").count(), 3, "{text}");
+        assert!(text.contains("· 0.1%/h"), "{text}");
+        let money = text
+            .lines()
+            .find(|line| line.contains("Spend before"))
+            .ok_or("balance")?;
+        assert!(!money.contains("%/h"), "{text}");
+    }
+    Ok(())
+}
