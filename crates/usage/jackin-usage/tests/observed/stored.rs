@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::CriticalWrite;
+use jackin_core::{CriticalWrite, Provider};
 use jackin_usage::accounts::{AccountPreferences, CandidateIdentity, FailureKind, UsageProvider};
-use jackin_usage::view::ViewFilter;
+use jackin_usage::view::{HintStatus, ViewFilter};
 use serde_json::{Value, json};
 
+use super::hints::hinted_for;
 use super::story::{
     DAY, EMPTY, END, FULL, HOUR, PROVIDER, Reading, Result, Story, UNKNOWN, WEEK, secret, window,
 };
@@ -311,6 +312,33 @@ fn a_new_login_keeps_what_was_seen_and_starts_a_new_comparison() -> Result<()> {
         (EMPTY, &used(0.0).0),
     )?;
     assert_eq!(story.cause(EMPTY + 60)?, None);
+    Ok(())
+}
+
+#[test]
+fn use_that_comes_back_after_a_new_login_takes_the_landing_back() -> Result<()> {
+    let mut story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    let filter = hinted_for(Provider::Codex, &[story.id], FULL + 600, EMPTY + 10 * HOUR)?;
+    story.then(EMPTY, &used(0.0))?;
+    let version = story.version()?;
+    story.db.replace_with_snapshot(
+        &CriticalWrite::begin(),
+        story.id,
+        version,
+        &CandidateIdentity::OAuth(Some("subject-one".into())),
+        None,
+        &secret(),
+        (EMPTY + 600, &used(1.0).0),
+    )?;
+    for (at, percent, expected) in [
+        (EMPTY + 660, 1.0, HintStatus::Landed),
+        (EMPTY + 1_200, 90.0, HintStatus::Active),
+    ] {
+        story.then(at, &used(percent))?;
+        let view = story.view(&filter, at + 60)?;
+        assert_eq!(view.expected_resets[0].status, expected, "{percent}");
+    }
+    assert_eq!(story.cause(EMPTY + 1_260)?.as_deref(), UNKNOWN);
     Ok(())
 }
 
