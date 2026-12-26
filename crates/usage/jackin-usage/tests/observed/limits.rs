@@ -251,3 +251,16 @@ fn a_recent_record_survives_an_oversized_field() -> Result<()> {
     assert_eq!(cause.as_deref(), UNKNOWN);
     Ok(())
 }
+
+#[test]
+fn a_reading_just_under_the_size_limit_stays_storable_with_its_history() -> Result<()> {
+    let reading = |used| Reading::weekly(used, FAR).saved(&[]).plan(json!("Pro"));
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &reading(80.0))?;
+    let mut large = reading(0.0);
+    large.0["padding"] = json!("");
+    let room = (4 << 20) - 300 - large.0.to_string().len();
+    large.0["padding"] = json!("p".repeat(room));
+    story.then(FULL + HOUR, &large)?;
+    assert_eq!(stored(&story)?["padding"], large.0["padding"]);
+    Ok(())
+}

@@ -365,7 +365,9 @@ fn advance(
 }
 
 fn limit_evidence(snapshot: &mut Value, own: Value) {
-    let limit = size_of(&own).saturating_add(MAX_EVIDENCE_BYTES);
+    let limit = size_of(&own)
+        .saturating_add(MAX_EVIDENCE_BYTES)
+        .min(MAX_SNAPSHOT_BYTES);
     if size_of(snapshot) <= limit {
         return;
     }
