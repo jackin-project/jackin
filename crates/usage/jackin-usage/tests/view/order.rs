@@ -6,8 +6,8 @@ use jackin_usage::accounts::UsageProvider;
 use jackin_usage::export::{EXPORT_SCHEMA, SpendPriorityExport};
 use jackin_usage::view::render;
 use jackin_usage::view::{
-    AccountQuota, Ctx, Currency, Meter, MeterTree, Role, SpendKind, SpendPriorityRow, StartState,
-    Unit, pace_text, spend_priority_rows,
+    AccountQuota, Ctx, Currency, Meter, MeterTree, Role, SpendKind, SpendPriorityRow, SpendRoute,
+    StartState, Unit, pace_text, spend_priority_rows,
 };
 
 use super::priority::{
@@ -660,7 +660,7 @@ fn the_seventeenth_of_december_fleet_matches_the_goldens() -> Result<()> {
         (100, "spend-order-100"),
         (80, "spend-order-80"),
     ] {
-        let shown = render::plain(&spend_section(&fleet, &Ctx::new(columns)));
+        let shown = render::plain(&spend_section(&fleet, Ctx::new(columns)));
         assert_golden(&format!("tests/golden/view/{name}.txt"), &shown, &[])?;
     }
     Ok(())
@@ -714,8 +714,8 @@ fn the_plan_stays_whole_at_every_width_and_switches_layout() {
     let fleet = view(dec17_accounts());
     let rows = spend_priority_rows(&fleet);
     let mut table_widths = Vec::new();
-    for columns in (100..=200).step_by(5) {
-        let lines = spend_section(&fleet, &Ctx::new(columns));
+    for columns in (100..=200).step_by(5).chain([119]) {
+        let lines = spend_section(&fleet, Ctx::new(columns));
         assert!(
             lines
                 .iter()
@@ -723,11 +723,20 @@ fn the_plan_stays_whole_at_every_width_and_switches_layout() {
         );
         let shown = render::plain(&lines);
         let table = shown.contains("Time left  Needs");
+        if columns == 119 {
+            assert!(!table, "{shown}");
+        }
         if table {
             table_widths.push(columns);
         }
         let mut blocks = Vec::<String>::new();
         for line in shown.lines() {
+            if line
+                .trim_start()
+                .starts_with("Ordered by latest safe start")
+            {
+                break;
+            }
             if line
                 .get(..4)
                 .is_some_and(|rank| rank.trim().parse::<usize>().is_ok())
@@ -746,13 +755,21 @@ fn the_plan_stays_whole_at_every_width_and_switches_layout() {
                 normalized.contains(account_name(row)),
                 "{columns}: {normalized}"
             );
+            assert_eq!(
+                normalized.matches("%/h").count(),
+                usize::from(row.required_pct_per_hour.is_some()),
+                "{columns}: {normalized}"
+            );
             if let Some(rate) = row.required_pct_per_hour {
                 assert!(
                     normalized.contains(&pace_text(rate)),
                     "{columns}: {normalized}"
                 );
             }
-            if row.steps.len() > 1 {
+            if row.route == SpendRoute::ApiKey {
+                assert!(normalized.contains("[API key]"), "{columns}: {normalized}");
+            }
+            if row.steps.len() > 1 || row.kind != SpendKind::QuotaWindow {
                 for step in &row.steps {
                     let plan = step
                         .recommendation
@@ -768,6 +785,7 @@ fn the_plan_stays_whole_at_every_width_and_switches_layout() {
         }
     }
     assert!(!table_widths.contains(&100), "{table_widths:?}");
+    assert!(table_widths.contains(&120), "{table_widths:?}");
     assert!(table_widths.contains(&200), "{table_widths:?}");
     assert!(
         table_widths.windows(2).all(|pair| pair[1] == pair[0] + 5),
@@ -936,7 +954,7 @@ fn a_reset_with_the_largest_possible_count_does_not_overflow() {
         vec![reset("full", at(DAY), u64::MAX)],
         Vec::new(),
     )]);
-    assert!(!spend_section(&fleet, &Ctx::new(160)).is_empty());
+    assert!(!spend_section(&fleet, Ctx::new(160)).is_empty());
     let encoded = serde_json::to_value(SpendPriorityExport::from(rows[0].clone())).expect("json");
     assert!(encoded["start_by"].is_i64());
 }

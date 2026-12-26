@@ -191,7 +191,7 @@ fn each_window_row_shows_the_pace_it_needs_and_a_balance_shows_none() -> Result<
         ),
     ]);
     for columns in [80, 160] {
-        let text = render::plain(&spend_section(&view, &Ctx::new(columns)));
+        let text = render::plain(&spend_section(&view, Ctx::new(columns)));
         assert!(text.contains("~12h") && text.contains("0.5%/h"), "{text}");
         assert_eq!(text.matches("%/h").count(), 3, "{text}");
         assert!(text.contains("0.1%/h"), "{text}");
@@ -221,7 +221,7 @@ fn the_shown_pace_is_exact_on_a_tenth_and_rounds_up_above_it() {
             Vec::new(),
             vec![weekly(1.0 - left, 100 * HOUR)],
         )]);
-        let text = render::plain(&spend_section(&view, &Ctx::new(160)));
+        let text = render::plain(&spend_section(&view, Ctx::new(160)));
         assert!(text.contains(shown), "{left}: {text}");
     }
 }

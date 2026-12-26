@@ -14,6 +14,7 @@ use jackin_usage::view::{
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use serde_json::json;
+use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 use super::{NOW, OFFSET, Result, Seeded};
@@ -22,8 +23,8 @@ const HOUR: i64 = 3_600;
 const DAY: i64 = 24 * HOUR;
 const USD: Unit = Unit::Money(Currency::USD);
 
-pub(super) fn spend_section(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    let lines = report(view, ctx, Report::Usage);
+pub(super) fn spend_section(view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    let lines = report(view, &ctx, Report::Usage);
     let Some(start) = lines
         .iter()
         .position(|line| line.text().starts_with("Spend first ("))
@@ -195,7 +196,7 @@ fn spend_priority_sequences_positive_expiring_balances_on_one_account() {
     assert_eq!(rows[0].deadline_at, at(3 * DAY));
     assert_eq!(rows[0].deadline, "27 Nov (in 3d 0h)");
     assert_eq!(rows[0].spendable, "100 USD · Prepaid");
-    let lines = spend_section(&view, &Ctx::new(160));
+    let lines = spend_section(&view, Ctx::new(160));
     let shown = render::plain(&lines);
     for value in [
         "100 USD Prepaid",
@@ -741,7 +742,7 @@ fn spend_priority_draws_a_table_when_the_plan_fits_whole_and_uses_two_lines_belo
     )]);
 
     let ctx = Ctx::new(140);
-    let wide = spend_section(&view, &ctx);
+    let wide = spend_section(&view, ctx);
     assert_eq!(wide[0].0, [Span::strong("Spend first (1)")]);
     let shown = render::plain(&wide);
     for text in [
@@ -757,7 +758,7 @@ fn spend_priority_draws_a_table_when_the_plan_fits_whole_and_uses_two_lines_belo
     assert!(!shown.contains('┌'), "{shown}");
     for width in [40, 80, 99, 100] {
         let ctx = Ctx::new(width);
-        let narrow = spend_section(&view, &ctx);
+        let narrow = spend_section(&view, ctx);
         assert_eq!(narrow[0].0, [Span::strong("Spend first (1)")]);
         assert!(
             narrow.iter().all(|line| line.width() <= ctx.columns()),
@@ -774,7 +775,7 @@ fn spend_priority_draws_a_table_when_the_plan_fits_whole_and_uses_two_lines_belo
 #[test]
 fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() -> Result<()> {
     let empty = view(Vec::new());
-    assert!(spend_section(&empty, &Ctx::new(80)).is_empty());
+    assert!(spend_section(&empty, Ctx::new(80)).is_empty());
 
     let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
     view.groups[0].accounts[0].notes.push(Note::Balance {
@@ -1131,22 +1132,34 @@ fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
     .map(|(index, expiry)| {
         account(
             index as u128,
-            &format!("account {index}"),
+            &format!("account {index} 界"),
             vec![balance("API credit", 100.0, USD, Some(at(expiry)))],
             Vec::new(),
         )
     })
     .collect();
     let view = view(accounts);
-    let lines = spend_section(&view, &Ctx::new(160));
+    let lines = spend_section(&view, Ctx::new(160));
     let shown = render::plain(&lines);
     let header = lines[1].text();
     let rank_end = header.find('#').unwrap() + 1;
-    let time_end = header.find("Time left").unwrap() + "Time left".len();
+    let (before_time, _) = header.split_once("Time left").unwrap();
+    let time_end = before_time.width() + "Time left".width();
     for (index, duration) in [(0, "1h"), (9, "14d 0h")] {
-        let row = lines[2 + index].text();
-        assert_eq!(row[..rank_end].trim(), (index + 1).to_string());
-        assert!(row[..time_end].ends_with(duration), "{row}");
+        let identity = format!("account {index} 界");
+        let row = lines
+            .iter()
+            .map(Line::text)
+            .find(|line| line.contains(&identity))
+            .expect("account row");
+        let rank = index + 1;
+        assert!(row.starts_with(&format!("{rank:>rank_end$}  ")), "{row}");
+        let (before_duration, _) = row.split_once(duration).unwrap();
+        assert_eq!(
+            before_duration.width() + duration.width(),
+            time_end,
+            "{row}"
+        );
     }
     for date in ["Today 23:37", "Fri 22:37", "1 Dec", "8 Dec"] {
         assert!(shown.contains(date), "{shown}");
@@ -1154,7 +1167,7 @@ fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
     for value in ["Time left", "1h", "14d"] {
         assert!(shown.contains(value), "{shown}");
     }
-    let narrow = render::plain(&spend_section(&view, &Ctx::new(99)));
+    let narrow = render::plain(&spend_section(&view, Ctx::new(99)));
     assert!(narrow.contains("Claude · no email · account 0"), "{narrow}");
     assert!(narrow.contains("Today 23:37"), "{narrow}");
 }
@@ -1274,7 +1287,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
             vec![balance("API credit", 200.0, USD, Some(at(HOUR)))],
             Vec::new(),
         )]),
-        &Ctx::new(40),
+        Ctx::new(40),
     ));
     assert!(
         narrow40.contains("[API key] Spend before Today 23:37"),
@@ -1305,7 +1318,7 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
             vec![],
         ),
     ]);
-    let lines = spend_section(&view, &Ctx::new(160));
+    let lines = spend_section(&view, Ctx::new(160));
     let shown = render::plain(&lines);
     let rows = spend_priority_rows(&view);
     assert_eq!(
@@ -1367,7 +1380,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
         assert_eq!(rows[0].recommendation_tone, tone);
 
         for columns in [40, 60, 99, 150, 160, 180] {
-            let lines = spend_section(&view, &Ctx::new(columns));
+            let lines = spend_section(&view, Ctx::new(columns));
             assert_width(&lines, columns);
             let shown = render::plain(&lines);
             let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1375,6 +1388,10 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
                 assert!(flat.contains(value), "{shown}");
             }
         }
+
+        let wide = spend_section(&view, Ctx::new(180));
+        assert_tone(&wide, &burn, tone);
+        assert_tone(&wide, &claim, tone);
 
         view.groups[0].accounts.push(account(
             2,
@@ -1411,7 +1428,7 @@ fn spend_priority_interleaves_later_collisions_with_balances() {
             vec![meter("Weekly", Role::Overall, 0.59, Some(at(3 * DAY)))],
         )],
     );
-    let lines = spend_section(&view, &Ctx::new(160));
+    let lines = spend_section(&view, Ctx::new(160));
     let shown = render::plain(&lines);
     let positions: Vec<_> = [
         "Weekly",
@@ -1470,7 +1487,7 @@ fn spend_priority_sequences_quota_and_expiring_balances_by_deadline() {
         );
         let rows = spend_priority_rows(&view);
         assert_eq!(rows[0].deadline_at, balance_at.min(quota_at));
-        let lines = spend_section(&view, &Ctx::new(160));
+        let lines = spend_section(&view, Ctx::new(160));
         let shown = render::plain(&lines);
         let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains("25 USD"), "{shown}");
@@ -1517,7 +1534,7 @@ fn spend_priority_keeps_non_colliding_reset_buffers_as_dim_later_steps() {
         vec![meter("Weekly", Role::Overall, 0.59, Some(at(15 * DAY)))],
     )]);
     view.now = at(12 * DAY);
-    let lines = spend_section(&view, &Ctx::new(160));
+    let lines = spend_section(&view, Ctx::new(160));
     let shown = render::plain(&lines);
     assert!(
         lines.iter().flat_map(|line| &line.0).any(|span| {
@@ -1550,7 +1567,7 @@ fn spend_priority_merges_ready_reset_groups_with_balances_without_quota() {
             vec![],
         )],
     );
-    let lines = spend_section(&view, &Ctx::new(160));
+    let lines = spend_section(&view, Ctx::new(160));
     let shown = render::plain(&lines);
     let positions: Vec<_> = [
         "1 ready limit reset",
@@ -1635,16 +1652,24 @@ fn spend_priority_collision_step_one_uses_earlier_of_quota_and_reset() {
         vec![reset("weekly", at(28 * HOUR), 1)],
         vec![meter("Weekly", Role::Overall, 0.59, Some(at(4 * HOUR)))],
     )]);
-    let lines = spend_section(&view, &Ctx::new(160));
-    let shown = render::plain(&lines);
-    let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
-    for value in [
-        "1. Burn weekly now at full pace",
-        "10.3%/h",
-        "2. Claim by Thu 02:37",
-    ] {
-        assert!(flat.contains(value), "{shown}");
-    }
+    let lines = spend_section(&view, Ctx::new(160));
+    assert_tone(&lines, "1. Burn weekly now at full pace", Tone::Crit);
+    assert_tone(&lines, "10.3%/h", Tone::Crit);
+    assert_tone(
+        &lines,
+        "2. Claim by Thu 02:37, then burn again (~24h)",
+        Tone::Warn,
+    );
+}
+
+fn assert_tone(lines: &[Line], value: &str, tone: Tone) {
+    assert!(
+        lines
+            .iter()
+            .flat_map(|line| &line.0)
+            .any(|span| { span.text.contains(value) && span.tone == tone }),
+        "expected {value:?} with {tone:?} in {lines:?}"
+    );
 }
 
 #[test]
@@ -2310,7 +2335,7 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
     let encoded = serde_json::to_value(&exports[1]).expect("json");
     assert!(encoded.get("required_pct_per_hour").is_none());
 
-    let wide = render::plain(&spend_section(&view, &Ctx::new(140)));
+    let wide = render::plain(&spend_section(&view, Ctx::new(140)));
     assert!(wide.contains("Ordered by latest safe start"), "{wide}");
     assert!(
         wide.contains("Needs: burn time if a full weekly window takes 24h"),
@@ -2320,7 +2345,7 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
     assert!(!wide.contains("Other clients"), "{wide}");
     assert!(wide.contains("[Browser] Spend before Thu 22:37"), "{wide}");
 
-    let narrow = render::plain(&spend_section(&view, &Ctx::new(80)));
+    let narrow = render::plain(&spend_section(&view, Ctx::new(80)));
     assert!(narrow.contains("\n  1  OpenAI"), "{narrow}");
     assert!(!narrow.contains("Other clients"), "{narrow}");
     assert!(narrow.contains("  2  Google Cloud"), "{narrow}");
@@ -2333,7 +2358,7 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
         groups: vec![view.groups[1].clone()],
         ..view
     };
-    let only_other_text = render::plain(&spend_section(&only_other, &Ctx::new(120)));
+    let only_other_text = render::plain(&spend_section(&only_other, Ctx::new(120)));
     assert!(only_other_text.starts_with("Spend first (1)\n"));
     assert!(!only_other_text.contains("OpenAI"));
     assert!(!only_other_text.contains("Other clients"));
@@ -3163,7 +3188,7 @@ fn priority_truncation_ignores_hex_suffix_on_non_duplicates_and_preserves_duplic
     let beta_b_short = jackin_usage::view::short_id(beta_b_id);
 
     for width in [140, 55] {
-        let shown = render::plain(&spend_section(&built, &Ctx::new(width)));
+        let shown = render::plain(&spend_section(&built, Ctx::new(width)));
         let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains("alpha-long-address"), "{shown}");
         assert!(flat.contains("beta-long-address"), "{shown}");
