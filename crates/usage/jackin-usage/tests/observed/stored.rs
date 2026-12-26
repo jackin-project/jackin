@@ -667,8 +667,35 @@ fn partial_names_can_reveal_a_changed_saved_reset() -> Result<()> {
     for (partial, expected) in [("a", PROVIDER), ("c", UNKNOWN)] {
         let story = Story::begin(UsageProvider::ChatGpt, FULL, &reading("a", Some("b"), 90.0))?;
         story.then(FULL + 600, &reading(partial, None, 90.0))?;
-        story.then(EMPTY, &reading("a", Some("b"), 0.0))?;
+        story.then(EMPTY, &reading(partial, None, 0.0))?;
         assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{partial}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conflicting_partial_name_at_the_fall_is_not_a_gift() -> Result<()> {
+    let reading = |first: Option<&str>, second: Option<&str>, used: f64| {
+        let mut reading = Reading::weekly(used, END)
+            .saved(&[EXPIRES, EXPIRES])
+            .all_read();
+        if let Some(id) = first {
+            reading.0["resets"][0]["id"] = json!(id);
+        }
+        if let Some(id) = second {
+            reading.0["resets"][1]["id"] = json!(id);
+        }
+        reading
+    };
+    for (name, expected) in [("a", PROVIDER), ("c", UNKNOWN)] {
+        let story = Story::begin(
+            UsageProvider::ChatGpt,
+            FULL,
+            &reading(Some("a"), Some("b"), 90.0),
+        )?;
+        story.then(FULL + 600, &reading(None, None, 90.0))?;
+        story.then(EMPTY, &reading(Some(name), None, 0.0))?;
+        assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{name}");
     }
     Ok(())
 }

@@ -124,6 +124,13 @@ impl SavedResets {
         }
         self
     }
+
+    fn contradicts_names(&self, before: &Self) -> bool {
+        !self.names_all()
+            && self.total == before.total
+            && self.by_expiry == before.by_expiry
+            && self.merged_names(before).is_none()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,10 +390,17 @@ fn restarts(
                 return None;
             }
             let plan = prior["plan"].as_str().map(str::to_owned);
+            let known = Entitlement::last_known(provider, prior);
+            let current_saved = keeps_saved_resets(provider).then(|| saved_resets(snapshot));
+            let conflicting_names = known
+                .saved
+                .as_ref()
+                .zip(current_saved.as_ref())
+                .is_some_and(|(before, now)| now.contradicts_names(before));
             let saved = keeps_saved_resets(provider).then(|| {
                 let saved = saved_resets(prior);
-                if saved_resets(snapshot).names_all() {
-                    saved.with_names_from(Entitlement::last_known(provider, prior).saved.as_ref())
+                if current_saved.as_ref().is_some_and(SavedResets::names_all) {
+                    saved.with_names_from(known.saved.as_ref())
                 } else {
                     saved
                 }
@@ -399,6 +413,7 @@ fn restarts(
             let comparable = prior[FAILED_SINCE] != true
                 && prior[DOUBT] != true
                 && snapshot[DOUBT] != true
+                && !conflicting_names
                 && prior[CHANGED]
                     .as_i64()
                     .is_none_or(|changed_at| prior_at.saturating_sub(changed_at) >= LAG_SECS)
@@ -599,11 +614,7 @@ impl Entitlement {
                 .as_ref()
                 .zip(now.saved.as_ref())
                 .is_some_and(|(before, now)| {
-                    if !now.names_all()
-                        && now.total == before.total
-                        && now.by_expiry == before.by_expiry
-                        && now.merged_names(before).is_none()
-                    {
+                    if now.contradicts_names(before) {
                         return true;
                     }
                     let mut before = before.clone();
