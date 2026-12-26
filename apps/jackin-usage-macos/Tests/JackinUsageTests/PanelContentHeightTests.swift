@@ -337,6 +337,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await clock.waitForSlide()
         try await clock.finish()
         try await eventually { scrollViews(in: hosted.host).count == 1 && self.fitsContent(hosted) }
+        try await Task.sleep(for: .milliseconds(400))
     }
 
     private func runSlide(_ clock: ManualSlideClock, _ hosted: HostedPopover) async throws {
