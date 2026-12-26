@@ -844,6 +844,26 @@ fn a_plan_confirmed_after_the_fall_is_used_when_the_level_returns() -> Result<()
 }
 
 #[test]
+fn a_reset_before_the_hint_does_not_land_it_when_only_a_balance_is_left() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(80.0))?;
+    story.then(EMPTY, &used(0.0))?;
+    let balance = json!({"plan": "Pro", "resources": {"credits":
+        {"kind": "balance", "currency": "USD", "available": 5.0}}});
+    let at = END + HOUR;
+    story.then(at, &Reading(balance))?;
+    let by = HintTime::By(Timestamp(at + DAY));
+    let filter = hinted_as(
+        Provider::Codex,
+        &[story.id],
+        EMPTY + 600,
+        by,
+        HintKind::Refill,
+    )?;
+    assert_eq!(status(&story, &filter, at + 60)?, HintStatus::Active);
+    Ok(())
+}
+
+#[test]
 fn a_hint_waits_for_each_window_also_when_only_a_balance_is_left() -> Result<()> {
     let both = |gemini: f64, other: f64| {
         let mut reading = Reading::weekly(0.0, END).all_read();

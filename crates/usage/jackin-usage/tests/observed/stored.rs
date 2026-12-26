@@ -598,6 +598,16 @@ fn a_claim_or_a_plan_change_seen_across_a_gap_is_never_a_gift() -> Result<()> {
             UNKNOWN,
         ),
         (
+            "another name after a nameless reading",
+            [named("a"), full(), named("b")],
+            UNKNOWN,
+        ),
+        (
+            "the same name after a nameless reading",
+            [named("a"), full(), named("a")],
+            PROVIDER,
+        ),
+        (
             "the same one without its name",
             [named("a"), named("a"), full()],
             PROVIDER,
@@ -619,6 +629,46 @@ fn a_claim_or_a_plan_change_seen_across_a_gap_is_never_a_gift() -> Result<()> {
         fallen.0["resources"]["weekly"] = window(0.0, END);
         story.then(EMPTY, &fallen)?;
         assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_name_replaced_at_the_fall_after_an_unnamed_reading_is_not_a_gift() -> Result<()> {
+    let named = |id: &str, used: f64| {
+        let mut reading = Reading::weekly(used, END).saved(&[EXPIRES]).all_read();
+        reading.0["resets"][0]["id"] = json!(id);
+        reading
+    };
+    for (id, expected) in [("a", PROVIDER), ("b", UNKNOWN)] {
+        let story = Story::begin(UsageProvider::ChatGpt, FULL, &named("a", 90.0))?;
+        story.then(
+            FULL + 600,
+            &Reading::weekly(90.0, END).saved(&[EXPIRES]).all_read(),
+        )?;
+        story.then(EMPTY, &named(id, 0.0))?;
+        assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{id}");
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_names_can_reveal_a_changed_saved_reset() -> Result<()> {
+    let reading = |first: &str, second: Option<&str>, used: f64| {
+        let mut reading = Reading::weekly(used, END)
+            .saved(&[EXPIRES, EXPIRES])
+            .all_read();
+        reading.0["resets"][0]["id"] = json!(first);
+        if let Some(id) = second {
+            reading.0["resets"][1]["id"] = json!(id);
+        }
+        reading
+    };
+    for (partial, expected) in [("a", PROVIDER), ("c", UNKNOWN)] {
+        let story = Story::begin(UsageProvider::ChatGpt, FULL, &reading("a", Some("b"), 90.0))?;
+        story.then(FULL + 600, &reading(partial, None, 90.0))?;
+        story.then(EMPTY, &reading("a", Some("b"), 0.0))?;
+        assert_eq!(story.cause(EMPTY + 60)?.as_deref(), expected, "{partial}");
     }
     Ok(())
 }
@@ -679,5 +729,19 @@ fn an_old_reading_stays_doubtful_through_a_login_and_a_rewrite() -> Result<()> {
             "new login: {logs_in}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_gift_an_hour_after_an_update_is_told() -> Result<()> {
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &used(90.0))?;
+    rusqlite::Connection::open(story.path())?.execute(
+        "UPDATE accounts SET snapshot=?1,fetched_at=?2",
+        rusqlite::params![used(90.0).0.to_string(), FULL + 60],
+    )?;
+    story.then(FULL + 120, &used(90.0))?;
+    story.then(FULL + 120 + HOUR, &used(90.0))?;
+    story.then(FULL + 2 * HOUR, &used(0.0))?;
+    assert_eq!(story.cause(FULL + 2 * HOUR + 60)?.as_deref(), PROVIDER);
     Ok(())
 }

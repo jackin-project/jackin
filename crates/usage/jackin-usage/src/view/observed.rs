@@ -102,6 +102,28 @@ impl SavedResets {
         let named = self.by_id.values().copied().fold(0, u64::saturating_add);
         self.total == Some(named)
     }
+
+    fn merged_names(&self, before: &Self) -> Option<BTreeMap<String, u64>> {
+        let mut names = self.by_id.clone();
+        for (id, count) in &before.by_id {
+            let known = names.entry(id.clone()).or_default();
+            *known = (*known).max(*count);
+        }
+        let count = names.values().copied().fold(0, u64::saturating_add);
+        self.total.filter(|total| count <= *total).map(|_| names)
+    }
+
+    fn with_names_from(mut self, before: Option<&Self>) -> Self {
+        if let Some(before) = before
+            && !self.names_all()
+            && self.total == before.total
+            && self.by_expiry == before.by_expiry
+            && let Some(names) = self.merged_names(before)
+        {
+            self.by_id = names;
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,7 +383,14 @@ fn restarts(
                 return None;
             }
             let plan = prior["plan"].as_str().map(str::to_owned);
-            let saved = keeps_saved_resets(provider).then(|| saved_resets(prior));
+            let saved = keeps_saved_resets(provider).then(|| {
+                let saved = saved_resets(prior);
+                if saved_resets(snapshot).names_all() {
+                    saved.with_names_from(Entitlement::last_known(provider, prior).saved.as_ref())
+                } else {
+                    saved
+                }
+            });
             let unsteady = earlier.iter().any(|record| {
                 record.window == window
                     && record.returned
@@ -570,6 +599,13 @@ impl Entitlement {
                 .as_ref()
                 .zip(now.saved.as_ref())
                 .is_some_and(|(before, now)| {
+                    if !now.names_all()
+                        && now.total == before.total
+                        && now.by_expiry == before.by_expiry
+                        && now.merged_names(before).is_none()
+                    {
+                        return true;
+                    }
                     let mut before = before.clone();
                     if !now.names_all() {
                         before.by_id.clear();
@@ -589,7 +625,11 @@ fn track_entitlement(provider: UsageProvider, prior: &Value, at: i64, snapshot: 
     }
     let known = Entitlement {
         plan: now.plan.clone().or(before.plan),
-        saved: now.saved.clone().or(before.saved),
+        saved: now
+            .saved
+            .clone()
+            .map(|saved| saved.with_names_from(before.saved.as_ref()))
+            .or(before.saved),
     };
     if known != now {
         snapshot[ENTITLEMENT] = json!(known);
