@@ -609,8 +609,7 @@ fn stale_browser_capture_command_stays_atomic_in_summary_at_60_columns() -> Resu
 }
 
 #[test]
-fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_commands_or_short_ids()
--> Result<()> {
+fn needs_attention_labels_overdue_retries_and_keeps_duplicate_commands_and_ids() -> Result<()> {
     let seeded = Seeded::new()?;
     let view = seeded.view(&ViewFilter::default(), NOW)?;
     let (dup_keep, dup_remove) = view
@@ -634,18 +633,29 @@ fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_c
         assert!(!rendered.contains("NEAR LIMIT"), "{width}:\n{rendered}");
         assert!(!rendered.contains("EXPIRING"), "{width}:\n{rendered}");
         let attention = rendered
+            .split_once("\nNeeds attention")
+            .ok_or("missing Needs attention section")?
+            .1
             .split("\nStale")
             .next()
-            .ok_or("missing Needs attention section")?;
+            .ok_or("missing attention rows")?;
         assert!(
             !attention.contains('┌'),
             "expected unboxed attention rows:\n{attention}"
         );
+        let failure = attention
+            .split_once("\nFAILING")
+            .ok_or("missing failed reading")?
+            .1
+            .split("\n\n")
+            .next()
+            .ok_or("missing failure details")?;
+        let failure = failure.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            !attention.contains("in 1d 0h")
-                && attention.contains("now")
-                && attention.contains("23 Nov"),
-            "expected past deadline to render as `now` / `23 Nov` at {width} cols:\n{attention}"
+            failure.contains("retry due since 23 Nov")
+                && !failure.contains("next retry")
+                && !failure.contains("in 1d 0h"),
+            "expected overdue retry at {width} cols: {failure}"
         );
         assert!(
             attention.lines().any(|line| line.contains(&rm_cmd)),

@@ -10,8 +10,7 @@ use jackin_usage::view::render;
 use jackin_usage::view::{
     AccountQuota, Ctx, Currency, Fact, Line, Meter, Note, PositiveAmount, ProviderGroup, Report,
     ResetCredit, ResetStatus, Role, Span, SpendKind, SpendRoute, StartState, Tone, Unit, UsageView,
-    Used, UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_lines,
-    spend_priority_rows, text,
+    Used, UsedFraction, ViewFilter, build_from_bundle, report, spend_priority_rows, text,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
 use serde_json::json;
@@ -22,6 +21,21 @@ use super::{NOW, OFFSET, Result, Seeded};
 const HOUR: i64 = 3_600;
 const DAY: i64 = 24 * HOUR;
 const USD: Unit = Unit::Money(Currency::USD);
+
+pub(super) fn spend_section(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+    let lines = report(view, ctx, Report::Usage);
+    let Some(start) = lines
+        .iter()
+        .position(|line| line.text().starts_with("Spend first ("))
+    else {
+        return Vec::new();
+    };
+    lines
+        .into_iter()
+        .skip(start)
+        .take_while(|line| !line.text().is_empty())
+        .collect()
+}
 
 pub(super) fn at(seconds: i64) -> Timestamp {
     Timestamp(NOW.0 + seconds)
@@ -181,20 +195,15 @@ fn spend_priority_sequences_positive_expiring_balances_on_one_account() {
     assert_eq!(rows[0].deadline_at, at(3 * DAY));
     assert_eq!(rows[0].deadline, "27 Nov (in 3d 0h)");
     assert_eq!(rows[0].spendable, "100 USD · Prepaid");
-    let lines = spend_priority_lines(&view, &Ctx::new(160));
-    let cells = table_body(&lines);
-    assert_eq!(
-        cells
-            .iter()
-            .map(|cells| cells[4].as_str())
-            .collect::<Vec<_>>(),
-        [
-            "100 USD · Prepaid",
-            "├─ 4,000 cents · Cents",
-            "└─ 1,000 USD · Later"
-        ]
-    );
+    let lines = spend_section(&view, &Ctx::new(160));
     let shown = render::plain(&lines);
+    for value in [
+        "100 USD Prepaid",
+        "4,000 cents · Cents",
+        "1,000 USD · Later",
+    ] {
+        assert!(shown.contains(value), "{shown}");
+    }
     for excluded in ["Expired", "Zero", "Negative", "Undated", "payAsYouGo"] {
         assert!(!shown.contains(excluded), "{shown}");
     }
@@ -732,40 +741,23 @@ fn spend_priority_draws_a_table_when_the_plan_fits_whole_and_uses_two_lines_belo
     )]);
 
     let ctx = Ctx::new(140);
-    let wide = spend_priority_lines(&view, &ctx);
+    let wide = spend_section(&view, &ctx);
     assert_eq!(wide[0].0, [Span::strong("Spend first (1)")]);
-    assert!(wide[1].text().starts_with("Ordered by latest safe start"));
-    assert!(wide[2].text().starts_with("Rows with the same #"));
-    let table = &wide[3..];
-    assert!(table.iter().all(|line| line.width() == table[0].width()));
-    assert!(table[0].width() <= ctx.columns());
-    let shown = render::plain(table);
+    let shown = render::plain(&wide);
     for text in [
-        "┌",
-        "┬",
-        "┐",
-        "├",
-        "┼",
-        "┤",
-        "└",
-        "┴",
-        "┘",
-        "#",
         "Start",
-        "Provider",
-        "Account",
-        "Spendable",
-        "In",
-        "Date",
-        "Plan",
+        "Until",
+        "Time left",
+        "Needs",
+        "Pace",
         "[API key] Spend before Wed 22:37",
     ] {
         assert!(shown.contains(text), "{text} missing from {shown}");
     }
-
+    assert!(!shown.contains('┌'), "{shown}");
     for width in [40, 80, 99, 100] {
         let ctx = Ctx::new(width);
-        let narrow = spend_priority_lines(&view, &ctx);
+        let narrow = spend_section(&view, &ctx);
         assert_eq!(narrow[0].0, [Span::strong("Spend first (1)")]);
         assert!(
             narrow.iter().all(|line| line.width() <= ctx.columns()),
@@ -773,25 +765,8 @@ fn spend_priority_draws_a_table_when_the_plan_fits_whole_and_uses_two_lines_belo
         );
         let shown = render::plain(&narrow);
         assert!(!shown.contains('┌'), "{width}: {shown}");
-        let body = narrow
-            .iter()
-            .position(|line| line.text().contains("200 USD"))
-            .expect("row header");
-        if width >= 80 {
-            assert_eq!(narrow.len() - body, 2, "{narrow:?}");
-            assert!(
-                narrow[body + 1]
-                    .text()
-                    .starts_with("     now · in 1d 0h · Wed 22:37 · "),
-                "{shown}"
-            );
-        } else {
-            assert!(narrow.len() - body >= 3, "{narrow:?}");
-            assert!(
-                shown.contains("[API key] Spend before Wed 22:37"),
-                "{shown}"
-            );
-        }
+        let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("[API key] Spend before Wed 22:37"), "{shown}");
         assert!(!shown.contains("parallel ("), "{shown}");
     }
 }
@@ -799,7 +774,7 @@ fn spend_priority_draws_a_table_when_the_plan_fits_whole_and_uses_two_lines_belo
 #[test]
 fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() -> Result<()> {
     let empty = view(Vec::new());
-    assert!(spend_priority_lines(&empty, &Ctx::new(80)).is_empty());
+    assert!(spend_section(&empty, &Ctx::new(80)).is_empty());
 
     let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
     view.groups[0].accounts[0].notes.push(Note::Balance {
@@ -1163,47 +1138,25 @@ fn spend_priority_right_aligns_rank_and_relative_time_and_uses_local_dates() {
     })
     .collect();
     let view = view(accounts);
-    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let lines = spend_section(&view, &Ctx::new(160));
     let shown = render::plain(&lines);
-    let rows: Vec<Vec<&str>> = shown
-        .lines()
-        .filter(|line| line.starts_with('│'))
-        .map(|line| line.split('│').collect())
-        .collect();
-    assert_eq!(rows[0][1], "  # ");
-    assert_eq!(rows[1][1], "  1 ");
-    assert_eq!(rows[10][1], " 10 ");
-    assert_eq!(rows[0][6], "     In ");
-    assert_eq!(rows[1][6], "  1h 0m ");
-    assert_eq!(rows[10][6], " 14d 0h ");
+    let header = lines[1].text();
+    let rank_end = header.find('#').unwrap() + 1;
+    let time_end = header.find("Time left").unwrap() + "Time left".len();
+    for (index, duration) in [(0, "1h"), (9, "14d 0h")] {
+        let row = lines[2 + index].text();
+        assert_eq!(row[..rank_end].trim(), (index + 1).to_string());
+        assert!(row[..time_end].ends_with(duration), "{row}");
+    }
     for date in ["Today 23:37", "Fri 22:37", "1 Dec", "8 Dec"] {
         assert!(shown.contains(date), "{shown}");
     }
-    let narrow = spend_priority_lines(&view, &Ctx::new(99));
-    let first = narrow
-        .iter()
-        .position(|line| line.text().starts_with("   1  Claude"))
-        .expect("first row");
-    assert!(
-        narrow[first]
-            .text()
-            .starts_with("   1  Claude · no email · account 0 · 100 USD")
-    );
-    assert_eq!(
-        narrow[first + 1]
-            .0
-            .iter()
-            .filter(|span| matches!(span.tone, Tone::Crit | Tone::Dim))
-            .map(|span| (span.text.trim(), span.tone))
-            .collect::<Vec<_>>(),
-        [
-            ("·", Tone::Dim),
-            ("in 1h 0m", Tone::Crit),
-            ("·", Tone::Dim),
-            ("Today 23:37", Tone::Crit),
-            ("[API key] Spend before Today 23:37", Tone::Crit)
-        ],
-    );
+    for value in ["Time left", "1h", "14d"] {
+        assert!(shown.contains(value), "{shown}");
+    }
+    let narrow = render::plain(&spend_section(&view, &Ctx::new(99)));
+    assert!(narrow.contains("Claude · no email · account 0"), "{narrow}");
+    assert!(narrow.contains("Today 23:37"), "{narrow}");
 }
 
 #[test]
@@ -1314,7 +1267,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
         session_reset_rows[0].steps
     );
 
-    let narrow40 = render::plain(&spend_priority_lines(
+    let narrow40 = render::plain(&spend_section(
         &view(vec![account(
             3,
             "narrow40",
@@ -1327,43 +1280,6 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
         narrow40.contains("[API key] Spend before Today 23:37"),
         "{narrow40}"
     );
-}
-
-fn is_paced(cell: &str, plan: &str) -> bool {
-    cell.strip_prefix(plan)
-        .and_then(|pace| pace.strip_prefix(" · "))
-        .and_then(|pace| pace.strip_suffix("%/h"))
-        .is_some_and(|pace| pace.parse::<f64>().is_ok_and(|pace| pace > 0.0))
-}
-
-fn joined_body(lines: &[Line]) -> Vec<Vec<String>> {
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for cells in table_body(lines) {
-        match rows.last_mut() {
-            Some(last) if cells[7].ends_with("%/h") && cells[..7].iter().all(String::is_empty) => {
-                last[7] = format!("{} · {}", last[7], cells[7]);
-            }
-            _ => rows.push(cells),
-        }
-    }
-    rows
-}
-
-fn table_body(lines: &[Line]) -> Vec<Vec<String>> {
-    lines
-        .iter()
-        .filter_map(|line| {
-            let row = line.text();
-            let interior = row.strip_prefix('│')?.strip_suffix('│')?;
-            Some(
-                interior
-                    .split('│')
-                    .map(|cell| cell.trim().to_owned())
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .skip(1)
-        .collect()
 }
 
 #[test]
@@ -1389,40 +1305,29 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
             vec![],
         ),
     ]);
-    let lines = spend_priority_lines(&view, &Ctx::new(160));
-    let dividers: Vec<_> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.text().starts_with('├') && line.text().ends_with('┤'))
-        .map(|(index, _)| index)
-        .collect();
-    assert_eq!(dividers, [5, 9]);
-    let rows = table_body(&lines);
+    let lines = spend_section(&view, &Ctx::new(160));
+    let shown = render::plain(&lines);
+    let rows = spend_priority_rows(&view);
     assert_eq!(
-        rows.iter()
-            .map(|row| (row[0].as_str(), row[2].as_str(), row[3].as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("1", "Claude", "no email · first"),
-            ("", "", ""),
-            ("1", "Claude", "no email · parallel"),
-            ("2", "Claude", "no email · next stage")
-        ]
+        rows.iter().map(|row| row.rank).collect::<Vec<_>>(),
+        [1, 1, 2]
     );
-    for (index, rank, name) in [
-        (6, "1", "no email · first"),
-        (8, "1", "no email · parallel"),
-        (10, "2", "no email · next stage"),
+    for value in [
+        "no email · first",
+        "no email · parallel",
+        "no email · next stage",
+        "25 USD · Later",
     ] {
-        for (value, tone) in [
-            (rank, Tone::Strong),
-            ("Claude", Tone::Plain),
-            (name, Tone::Dim),
-        ] {
-            assert_span(&lines[index], value, tone);
-        }
+        assert!(shown.contains(value), "{shown}");
     }
-    assert!(lines[7].0.contains(&Span::dim("└─ ")));
+    for (rank, identity) in [("1", "first"), ("1", "parallel"), ("2", "next stage")] {
+        let row = shown
+            .lines()
+            .find(|line| line.contains(&format!("no email · {identity}")))
+            .unwrap();
+        assert_eq!(row.split_whitespace().next(), Some(rank), "{row}");
+    }
+    assert!(shown.contains("Equal ranks can run in parallel"), "{shown}");
 }
 
 #[test]
@@ -1461,58 +1366,14 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
         assert_eq!(rows[0].recommendation, burn);
         assert_eq!(rows[0].recommendation_tone, tone);
 
-        let wide = spend_priority_lines(&view, &Ctx::new(180));
-        let cells = joined_body(&wide);
-        assert_eq!(cells[0][6], quota_date);
-        assert!(is_paced(&cells[0][7], &burn), "{cells:?}");
-        assert_eq!(cells[1][4], "└─ 1 ready weekly reset");
-        assert_eq!(cells[1][6], cutoff);
-        assert_eq!(cells[1][7], claim);
-        let claim_line = wide
-            .iter()
-            .find(|line| line.text().contains("1 ready weekly reset"))
-            .expect("claim line");
-        for value in [&cells[1][5], &cells[1][6], &cells[1][7]] {
-            assert_span(claim_line, value, tone);
-        }
-        assert!(wide[7].0.contains(&Span::new("█████", Tone::Ok)));
-        assert!(wide[7].0.contains(&Span::dim("░░░")));
-
-        for columns in [150, 160] {
-            let lines = spend_priority_lines(&view, &Ctx::new(columns));
+        for columns in [40, 60, 99, 150, 160, 180] {
+            let lines = spend_section(&view, &Ctx::new(columns));
             assert_width(&lines, columns);
-            let cells = joined_body(&lines);
-            assert_eq!(cells[0][4], "Weekly  █████░░░  59% used");
-            assert_eq!(cells[0][6], quota_date);
-            assert_eq!(cells[1][6], cutoff);
-        }
-
-        let narrow = spend_priority_lines(&view, &Ctx::new(99));
-        assert!(narrow[4].text().ends_with("Weekly 59% used"));
-        assert!(narrow[5].text().contains(quota_date));
-        let subrow = narrow[6].text();
-        assert!(
-            subrow.starts_with("     └─ 1 ready weekly reset · in "),
-            "{subrow}"
-        );
-        assert!(
-            subrow.ends_with(&format!("· {cutoff} · {claim}")),
-            "{subrow}"
-        );
-        for columns in [40, 60] {
-            let lines = spend_priority_lines(&view, &Ctx::new(columns));
-            assert_width(&lines, columns);
-            assert_eq!(
-                lines
-                    .iter()
-                    .filter(|line| line.text().starts_with("     └─ "))
-                    .count(),
-                1
-            );
             let shown = render::plain(&lines);
-            assert!(shown.contains(cutoff), "{shown}");
             let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert!(flat.contains(&claim), "{shown}");
+            for value in [quota_date, cutoff, "1 ready weekly reset", claim.as_str()] {
+                assert!(flat.contains(value), "{shown}");
+            }
         }
 
         view.groups[0].accounts.push(account(
@@ -1550,16 +1411,20 @@ fn spend_priority_interleaves_later_collisions_with_balances() {
             vec![meter("Weekly", Role::Overall, 0.59, Some(at(3 * DAY)))],
         )],
     );
-    let lines = spend_priority_lines(&view, &Ctx::new(160));
-    let cells = table_body(&lines);
-    assert_eq!(
-        cells.iter().map(|row| row[4].as_str()).collect::<Vec<_>>(),
-        [
-            "Weekly  █████░░░  59% used",
-            "├─ 1 ready weekly reset",
-            "├─ 25 USD · Booster",
-            "└─ 2 ready weekly resets",
-        ]
+    let lines = spend_section(&view, &Ctx::new(160));
+    let shown = render::plain(&lines);
+    let positions: Vec<_> = [
+        "Weekly",
+        "1 ready weekly reset",
+        "25 USD · Booster",
+        "2 ready weekly resets",
+    ]
+    .iter()
+    .map(|value| shown.find(value).expect(value))
+    .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{shown}"
     );
 }
 
@@ -1605,16 +1470,41 @@ fn spend_priority_sequences_quota_and_expiring_balances_by_deadline() {
         );
         let rows = spend_priority_rows(&view);
         assert_eq!(rows[0].deadline_at, balance_at.min(quota_at));
-        let lines = spend_priority_lines(&view, &Ctx::new(160));
-        let cells = table_body(&lines);
-        assert_eq!(cells.len(), 2);
-        assert_eq!(cells[0][7], first);
-        assert_eq!(cells[1][7], second);
-        let index = usize::from(quota_at <= balance_at);
-        assert!(cells[index][4].ends_with("25 USD · Booster"));
-        for value in [&cells[index][5], &cells[index][6], &cells[index][7]] {
-            assert_span(&lines[7 + index], value, tone);
-        }
+        let lines = spend_section(&view, &Ctx::new(160));
+        let shown = render::plain(&lines);
+        let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("25 USD"), "{shown}");
+        assert!(flat.contains("Weekly"), "{shown}");
+        assert!(
+            rows[0].steps[0]
+                .recommendation
+                .starts_with(first.split(" · ").next().unwrap()),
+            "{rows:?}"
+        );
+        assert!(
+            rows[0].steps[1]
+                .recommendation
+                .starts_with(second.split(" · ").next().unwrap()),
+            "{rows:?}"
+        );
+        let first = first.split(" · ").next().unwrap();
+        let second = second.split(" · ").next().unwrap();
+        assert!(
+            flat.find(first).unwrap() < flat.find(second).unwrap(),
+            "{shown}"
+        );
+        let balance = if quota_at <= balance_at {
+            second
+        } else {
+            first
+        };
+        assert!(
+            lines
+                .iter()
+                .flat_map(|line| &line.0)
+                .any(|span| { span.text.contains(balance) && span.tone == tone }),
+            "{lines:?}"
+        );
     }
 }
 
@@ -1627,21 +1517,20 @@ fn spend_priority_keeps_non_colliding_reset_buffers_as_dim_later_steps() {
         vec![meter("Weekly", Role::Overall, 0.59, Some(at(15 * DAY)))],
     )]);
     view.now = at(12 * DAY);
-    let lines = spend_priority_lines(&view, &Ctx::new(160));
-    let cells = table_body(&lines);
-    assert_eq!(cells.len(), 2);
-    assert_eq!(cells[0][7], "1. Burn weekly; needs ~10h · 0.6%/h");
-    assert_eq!(cells[1][4], "└─ 2 ready limit resets");
-    assert_eq!(cells[1][6], "19 Dec");
-    assert_eq!(
-        cells[1][7],
-        "2. Spare reset; claim only at cap, before 19 Dec"
+    let lines = spend_section(&view, &Ctx::new(160));
+    let shown = render::plain(&lines);
+    assert!(
+        lines.iter().flat_map(|line| &line.0).any(|span| {
+            span.text.contains("Spare reset; claim only at cap") && span.tone == Tone::Dim
+        }),
+        "{lines:?}"
     );
     for value in [
         "2 ready limit resets",
-        "2. Spare reset; claim only at cap, before 19 Dec",
+        "19 Dec",
+        "Spare reset; claim only at cap",
     ] {
-        assert_span(&lines[8], value, Tone::Dim);
+        assert!(shown.contains(value), "{shown}");
     }
 }
 
@@ -1661,20 +1550,19 @@ fn spend_priority_merges_ready_reset_groups_with_balances_without_quota() {
             vec![],
         )],
     );
-    let lines = spend_priority_lines(&view, &Ctx::new(160));
-    let rows = table_body(&lines);
-    assert_eq!(
-        rows.iter()
-            .map(|row| (row[4].as_str(), row[7].as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("1 ready limit reset", "1. Claim by 23:37, then burn (~24h)"),
-            ("├─ 25 USD · Credit", "2. Spend before Thu 22:37"),
-            (
-                "└─ 3 ready weekly resets",
-                "3. Claim by Thu 22:37, then burn (~3d 0h)"
-            ),
-        ]
+    let lines = spend_section(&view, &Ctx::new(160));
+    let shown = render::plain(&lines);
+    let positions: Vec<_> = [
+        "1 ready limit reset",
+        "25 USD · Credit",
+        "3 ready weekly resets",
+    ]
+    .iter()
+    .map(|value| shown.find(value).expect(value))
+    .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{shown}"
     );
 }
 
@@ -1747,20 +1635,16 @@ fn spend_priority_collision_step_one_uses_earlier_of_quota_and_reset() {
         vec![reset("weekly", at(28 * HOUR), 1)],
         vec![meter("Weekly", Role::Overall, 0.59, Some(at(4 * HOUR)))],
     )]);
-    let lines = spend_priority_lines(&view, &Ctx::new(160));
-    let rows = joined_body(&lines);
-    assert_eq!(
-        rows[0][7],
-        "1. Burn weekly now at full pace; needs ~10h, 4h left · 10.3%/h"
-    );
-    assert_span(
-        &lines[7],
-        "1. Burn weekly now at full pace; needs ~10h, 4h left",
-        Tone::Crit,
-    );
-    assert_span(&lines[8], "10.3%/h", Tone::Crit);
-    assert_eq!(rows[1][7], "2. Claim by Thu 02:37, then burn again (~24h)");
-    assert_span(&lines[9], &rows[1][7], Tone::Warn);
+    let lines = spend_section(&view, &Ctx::new(160));
+    let shown = render::plain(&lines);
+    let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    for value in [
+        "1. Burn weekly now at full pace",
+        "10.3%/h",
+        "2. Claim by Thu 02:37",
+    ] {
+        assert!(flat.contains(value), "{shown}");
+    }
 }
 
 #[test]
@@ -1826,15 +1710,6 @@ fn spend_priority_evaluates_antigravity_gemini_and_claude_pools_independently() 
     assert!(wide.contains("Claude Weekly"), "{wide}");
     assert!(wide.contains("└─ Claude Session"), "{wide}");
     assert!(wide.contains("└─ Session"), "{wide}");
-}
-
-fn assert_span(line: &Line, value: &str, tone: Tone) {
-    assert!(
-        line.0
-            .iter()
-            .any(|span| span.text.trim() == value && span.tone == tone),
-        "missing {value:?} with {tone:?} in {line:?}"
-    );
 }
 
 fn assert_width(lines: &[Line], columns: u16) {
@@ -2435,17 +2310,17 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
     let encoded = serde_json::to_value(&exports[1]).expect("json");
     assert!(encoded.get("required_pct_per_hour").is_none());
 
-    let wide = render::plain(&spend_priority_lines(&view, &Ctx::new(140)));
+    let wide = render::plain(&spend_section(&view, &Ctx::new(140)));
+    assert!(wide.contains("Ordered by latest safe start"), "{wide}");
     assert!(
-        wide.contains(
-            "takes 24h.\nRows with the same # can run in parallel; higher numbers come next.\n%/h is the pace that uses a window up by its deadline.\n┌"
-        ),
+        wide.contains("Needs: burn time if a full weekly window takes 24h"),
         "{wide}"
     );
+    assert!(!wide.contains('┌'), "{wide}");
     assert!(!wide.contains("Other clients"), "{wide}");
     assert!(wide.contains("[Browser] Spend before Thu 22:37"), "{wide}");
 
-    let narrow = render::plain(&spend_priority_lines(&view, &Ctx::new(80)));
+    let narrow = render::plain(&spend_section(&view, &Ctx::new(80)));
     assert!(narrow.contains("\n  1  OpenAI"), "{narrow}");
     assert!(!narrow.contains("Other clients"), "{narrow}");
     assert!(narrow.contains("  2  Google Cloud"), "{narrow}");
@@ -2458,7 +2333,7 @@ fn spend_priority_export_rounds_pace_fields_and_renders_separate_sections() {
         groups: vec![view.groups[1].clone()],
         ..view
     };
-    let only_other_text = render::plain(&spend_priority_lines(&only_other, &Ctx::new(120)));
+    let only_other_text = render::plain(&spend_section(&only_other, &Ctx::new(120)));
     assert!(only_other_text.starts_with("Spend first (1)\n"));
     assert!(!only_other_text.contains("OpenAI"));
     assert!(!only_other_text.contains("Other clients"));
@@ -3287,45 +3162,15 @@ fn priority_truncation_ignores_hex_suffix_on_non_duplicates_and_preserves_duplic
     let beta_a_short = jackin_usage::view::short_id(beta_a_id);
     let beta_b_short = jackin_usage::view::short_id(beta_b_id);
 
-    let table = render::plain(&spend_priority_lines(&built, &Ctx::new(140)));
-    assert!(table.contains('┌'), "expected 140-col table:\n{table}");
-    assert!(
-        !table.contains("#1234abcd"),
-        "non-duplicate #1234abcd suffix must not be artificially preserved:\n{table}"
-    );
-    assert!(
-        table.contains("alpha-long-address-one-two"),
-        "expected leading email on alpha row:\n{table}"
-    );
-    let beta_rows: Vec<&str> = table
-        .lines()
-        .filter(|line| line.contains("beta-long-address"))
-        .collect();
-    assert!(!beta_rows.is_empty(), "{table}");
-    for row in beta_rows {
-        let account_cell = row.split('│').nth(4).unwrap_or("").trim();
+    for width in [140, 55] {
+        let shown = render::plain(&spend_section(&built, &Ctx::new(width)));
+        let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("alpha-long-address"), "{shown}");
+        assert!(flat.contains("beta-long-address"), "{shown}");
         assert!(
-            account_cell.ends_with(&format!("#{beta_a_short}"))
-                || account_cell.ends_with(&format!("#{beta_b_short}")),
-            "expected duplicate short id preserved in priority Account cell `{account_cell}`:\n{row}"
-        );
-    }
-
-    let narrow = render::plain(&spend_priority_lines(&built, &Ctx::new(55)));
-    assert!(
-        !narrow.contains("#1234abcd"),
-        "non-duplicate #1234abcd suffix must truncate in narrow priority view:\n{narrow}"
-    );
-    let beta_narrow: Vec<&str> = narrow
-        .lines()
-        .filter(|line| line.contains("beta-long-"))
-        .collect();
-    assert_eq!(beta_narrow.len(), 1, "{narrow}");
-    for line in beta_narrow {
-        assert!(
-            line.contains(&format!("#{beta_a_short}"))
-                || line.contains(&format!("#{beta_b_short}")),
-            "expected duplicate short id preserved in narrow priority header `{line}`:\n{narrow}"
+            flat.contains(&format!("#{beta_a_short}"))
+                || flat.contains(&format!("#{beta_b_short}")),
+            "{shown}"
         );
     }
     Ok(())

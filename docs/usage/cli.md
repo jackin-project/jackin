@@ -99,7 +99,7 @@ In the catalog JSON, each product has an `id`, `name`, `account_count` and `stat
 
 Use `jackin usage details` to inspect all saved accounts side by side in text. Filter by provider or stable account ID. Add `--json` for numeric readings, quota reset times, and available model, day, and billing histories. The details command can run offline.
 
-The usage dashboard opens with any saved announcements, then **Now** for immediate work and **Look at** for issues to check. **Needs attention** lists failures and expiring balances that have no entry in **Spend first**. Polled accounts show the retry time when recorded. If you need to sign in again, the report shows the reconnect command. Browser capture shows a manual recovery command and any active rate-limit hold. A **Stale** line summarizes old readings. **Spend first** shows the spending order. The details command expands the individual accounts. Accounts are grouped by provider. Below 120 columns, each account is a card. Wider terminals use tables. Each account shows its plan, its freshness, and a bar for its main limit with the percentage used and the reset as both a relative and a local time. Secondary windows, credits and reset inventory are indented below the main limit. The percentage is always the amount used, and a reading too close to a bound shows `>99%` or `<1%`. Color appears only on a terminal. `NO_COLOR` and `TERM=dumb` turn it off.
+The usage dashboard opens with any saved announcements, then **Now** for immediate work and **Look at** for issues to check. **Needs attention** lists failed readings, claimable resets, duplicate connections, browser capture issues and expiring balances without a matching step in **Spend first**. Polled accounts show the retry time when recorded. If you need to sign in again, the report shows the reconnect command. Browser capture shows a manual recovery command and any active rate-limit hold. A **Stale** line summarizes old readings. **Spend first** shows the spending order. The details command expands the individual accounts. Accounts are grouped by provider. Below 120 columns, each account is a card. Wider terminals use tables. Each account shows its plan, its freshness, and a bar for its main limit with the percentage used and the reset as both a relative and a local time. Secondary windows, credits and reset inventory are indented below the main limit. The percentage is always the amount used, and a reading too close to a bound shows `>99%` or `<1%`. Color appears only on a terminal. `NO_COLOR` and `TERM=dumb` turn it off.
 
 ```text
 Usage · Sat 19 Dec 2026 12:41 (+07) · 5 accounts · 3 providers
@@ -124,12 +124,14 @@ Stale  all 5 readings, fetched 1h 0m ago · jackin usage refresh
 
 Spend first (4)
   1  OpenAI · north@example.test · Weekly 34% used
-     Start now · until Sun 07:00 (hint) · 18h 19m left · needs ~16h · 3.7%/h
+     Start now · until Sun 07:00 (hint) · 18h 19m left · needs ~16h
+     pace 3.7%/h
   1  OpenAI · south@example.test · Weekly 36% used
-     Start now · until Sun 07:00 (hint) · 18h 19m left · needs ~15h · 3.5%/h
+     Start now · until Sun 07:00 (hint) · 18h 19m left · needs ~15h
+     pace 3.5%/h
   2  Claude · west@example.test · Weekly >99% used
      Start by Mon 06:59 · until Mon 07:00 (hint) · 1d 18h left · needs ~1m
-     0.1%/h
+     pace 0.1%/h
      1. Burn weekly; needs ~1m
      └─ 1 ready weekly reset · in 6d 0h · Fri 12:41
         2. Keep until after the expected reset; claim at cap, before Fri 12:41

@@ -27,7 +27,6 @@ pub use expected::{
     ExpectedMark, ExpectedReset, HintStatus, expected_lines, expected_summary, hint_provider_name,
     recorded_hints, takes_hints,
 };
-pub use first::spend_summary_lines;
 pub use model::{
     AccountQuota, Activity, Attention, Currency, ExpectedDeadline, Fact, MatchedLocalProfile,
     Meter, MeterTree, Note, OfferState, PositiveAmount, ProviderGroup, ResetCredit, ResetStatus,
@@ -35,8 +34,7 @@ pub use model::{
 };
 pub use observed::{ObservedReset, ResetCause, WindowPoint, observed_lines};
 pub use priority::{
-    SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, pace_text, spend_priority_lines,
-    spend_priority_rows,
+    SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, pace_text, spend_priority_rows,
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
 pub use report::report;

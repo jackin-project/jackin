@@ -4,7 +4,7 @@
 use super::model::{AccountQuota, ProviderGroup, UsageView};
 use super::priority::{
     Candidate, SpendKind, SpendRoute, Step, canonical_accounts, clock_at, pace_text,
-    route_plan_prefix, shortfall, spend_priority_candidates, start_text, windows_start_now,
+    route_plan_prefix, shortfall, start_text, windows_start_now,
 };
 use super::render::{Ctx, Line, Span, Tone};
 use super::text::{self, Part};
@@ -12,27 +12,18 @@ use super::timing::StartState;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const TAG_WIDTH: usize = 9;
-const NAMES_SHOWN: usize = 3;
-
-pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    summary_lines(view, *ctx, false, &spend_priority_candidates(view))
-}
 
 pub(super) fn dashboard_summary_lines(
     view: &UsageView,
     ctx: Ctx,
     candidates: &[Candidate],
 ) -> Vec<Line> {
-    summary_lines(view, ctx, true, candidates)
-}
-
-fn summary_lines(view: &UsageView, ctx: Ctx, compact: bool, candidates: &[Candidate]) -> Vec<Line> {
     let mut now: Vec<Vec<Part>> = candidates
         .iter()
         .flat_map(|candidate| {
             starting_steps(view, candidate)
                 .into_iter()
-                .map(|step| start_parts(view, candidate, step, compact))
+                .map(|step| start_parts(view, candidate, step))
         })
         .collect();
     let is_quiet = candidates
@@ -49,27 +40,20 @@ fn summary_lines(view: &UsageView, ctx: Ctx, compact: bool, candidates: &[Candid
         let row = &next.row;
         let (start, _) = start_text(view, row.start, row.start_by, row.available_at);
         let quiet = Part::new("nothing has to start yet", Tone::Dim);
-        if compact {
-            let step = &next.steps[0];
-            let label = step.window_name().unwrap_or(&step.plain_label);
-            let start = if row.start == StartState::By {
-                format!("start {start}")
-            } else {
-                start
-            };
-            now.push(vec![quiet]);
-            now.push(vec![
-                Part::new(format!("next: {}", who(next)), Tone::Plain),
-                Part::new(label, Tone::Plain),
-                Part::new(start, Tone::Strong),
-            ]);
+        let step = &next.steps[0];
+        let label = step.window_name().unwrap_or(&step.plain_label);
+        let start = if row.start == StartState::By {
+            format!("start {start}")
         } else {
-            now.push(vec![
-                quiet,
-                Part::new(format!("next: {}, {start}", who(next)), Tone::Plain),
-            ]);
-        }
-    } else if compact && candidates.is_empty() {
+            start
+        };
+        now.push(vec![quiet]);
+        now.push(vec![
+            Part::new(format!("next: {}", who(next)), Tone::Plain),
+            Part::new(label, Tone::Plain),
+            Part::new(start, Tone::Strong),
+        ]);
+    } else if candidates.is_empty() {
         if view.account_count() == 0 {
             now.push(vec![
                 Part::new("No accounts in this scope", Tone::Plain),
@@ -84,7 +68,7 @@ fn summary_lines(view: &UsageView, ctx: Ctx, compact: bool, candidates: &[Candid
     }
     [
         ("Now", Tone::Strong, now),
-        ("Look at", Tone::Warn, look_at(view, ctx.columns(), compact)),
+        ("Look at", Tone::Warn, look_at(view, ctx.columns())),
     ]
     .into_iter()
     .flat_map(|(tag, tone, entries)| tagged(tag, tone, &entries, ctx.columns()))
@@ -136,13 +120,12 @@ fn who(candidate: &Candidate) -> String {
     format!("{} · {}", candidate.row.provider, candidate.row.account)
 }
 
-fn start_parts(view: &UsageView, candidate: &Candidate, step: &Step, compact: bool) -> Vec<Part> {
+fn start_parts(view: &UsageView, candidate: &Candidate, step: &Step) -> Vec<Part> {
     let route = candidate.row.route;
     let burn = step
         .required_burn()
         .filter(|_| route == SpendRoute::RunningClient);
-    if compact
-        && candidate.steps.len() == 1
+    if candidate.steps.len() == 1
         && let Some(window) = step.window_name()
     {
         let due = burn.map_or(step.deadline_at, |(_, at)| at);
@@ -180,108 +163,80 @@ fn start_parts(view: &UsageView, candidate: &Candidate, step: &Step, compact: bo
     ]
 }
 
-fn look_at(view: &UsageView, columns: usize, compact: bool) -> Vec<Vec<Part>> {
+fn look_at(view: &UsageView, columns: usize) -> Vec<Vec<Part>> {
     let mut failed = Vec::new();
-    let mut unread = Vec::new();
+    let mut unread = 0;
     let mut old = Vec::new();
     let mut browser = 0;
-    if compact {
-        for (group, account) in view.accounts() {
-            if matches!(account.outcome, LastOutcome::Failed { .. }) {
-                failed.push(format!(
-                    "{} · {}",
-                    group.name,
-                    text::account_identity_text(group, account)
-                ));
-            }
+    for (group, account) in view.accounts() {
+        if matches!(account.outcome, LastOutcome::Failed { .. }) {
+            failed.push(format!(
+                "{} · {}",
+                group.name,
+                text::account_identity_text(group, account)
+            ));
         }
     }
     for (group, account) in canonical_accounts(view) {
         if matches!(account.outcome, LastOutcome::Failed { .. }) {
-            if !compact {
-                failed.push(name_of(group, account));
-            }
             continue;
         }
-        let name = name_of(group, account);
         match account.freshness {
-            FreshnessState::NeverRead => unread.push(name),
+            FreshnessState::NeverRead => unread += 1,
             FreshnessState::Stale { fetched_at } | FreshnessState::PastReset { fetched_at, .. } => {
-                if compact && account.acquisition == AcquisitionMode::BrowserCapture {
+                if account.acquisition == AcquisitionMode::BrowserCapture {
                     browser += 1;
                 } else {
-                    old.push((fetched_at, name));
+                    old.push((fetched_at, name_of(group, account)));
                 }
             }
             FreshnessState::Fresh { .. } => {}
         }
     }
     let room = columns.saturating_sub(TAG_WIDTH);
-    let mut entries: Vec<_> = if compact {
-        let mut entries = Vec::new();
-        if !failed.is_empty() {
-            let mut failure = vec![Part::new(
-                text::plural(failed.len(), "failed reading"),
-                Tone::Crit,
-            )];
-            if let [name] = failed.as_slice() {
-                failure.push(Part::new(name, Tone::Plain));
-            }
-            entries.push(failure);
+    let mut entries = Vec::new();
+    if !failed.is_empty() {
+        let mut failure = vec![Part::new(
+            text::plural(failed.len(), "failed reading"),
+            Tone::Crit,
+        )];
+        if let [name] = failed.as_slice() {
+            failure.push(Part::new(name, Tone::Plain));
         }
-        if !unread.is_empty() {
-            entries.push(vec![Part::new(
-                format!("{} never read", text::plural(unread.len(), "account")),
-                Tone::Warn,
-            )]);
-        }
-        if browser > 0 {
-            entries.push(vec![Part::new(
-                text::plural(browser, "old browser reading"),
-                Tone::Warn,
-            )]);
-        }
-        entries
-    } else {
-        [("failed reading", failed), ("never read", unread)]
-            .into_iter()
-            .filter(|(_, names)| !names.is_empty())
-            .map(|(cause, names)| named(cause, &names, room))
-            .collect()
-    };
+        entries.push(failure);
+    }
+    if unread > 0 {
+        entries.push(vec![Part::new(
+            format!("{} never read", text::plural(unread, "account")),
+            Tone::Warn,
+        )]);
+    }
+    if browser > 0 {
+        entries.push(vec![Part::new(
+            text::plural(browser, "old browser reading"),
+            Tone::Warn,
+        )]);
+    }
     if old.is_empty() {
         return entries;
     }
-    if compact && old.len() > 1 {
+    if old.len() > 1 {
         entries.push(vec![Part::new(
             text::plural(old.len(), "old reading"),
             Tone::Warn,
         )]);
         return entries;
     }
-    old.sort();
-    let old = old
-        .into_iter()
-        .map(|(fetched_at, name)| {
-            let age = text::rel(view.now.0.saturating_sub(fetched_at));
-            format!("{name} ({age})")
-        })
-        .collect::<Vec<_>>();
-    entries.push(named("old reading", &old, room));
+    let (fetched_at, name) = &old[0];
+    let age = text::rel(view.now.0.saturating_sub(*fetched_at));
+    entries.push(vec![
+        Part::new("old reading", Tone::Warn),
+        Part::new(
+            text::truncate(&format!("{name} ({age})"), room),
+            Tone::Plain,
+        ),
+    ]);
     entries
-}
-
-fn named(cause: &str, names: &[String], room: usize) -> Vec<Part> {
-    let more = names.len().saturating_sub(NAMES_SHOWN);
-    std::iter::once(Part::new(cause, Tone::Warn))
-        .chain(
-            names
-                .iter()
-                .take(NAMES_SHOWN)
-                .map(|name| Part::new(text::truncate(name, room), Tone::Plain)),
-        )
-        .chain((more > 0).then(|| Part::new(format!("{more} more"), Tone::Dim)))
-        .collect()
 }
 
 fn name_of(group: &ProviderGroup, account: &AccountQuota) -> String {

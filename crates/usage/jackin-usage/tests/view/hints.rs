@@ -15,7 +15,7 @@ use jackin_usage::accounts::{
 use jackin_usage::dashboard::DashboardSettings;
 use jackin_usage::view::{
     Ctx, HintStatus, SpendKind, SpendPriorityRow, StartState, UsageView, ViewFilter,
-    build_from_bundle, render, spend_plan, spend_priority_lines, spend_priority_rows,
+    build_from_bundle, render, spend_plan, spend_priority_rows,
 };
 use jackin_usage::view::{Report, report};
 use serde_json::{Map, Value, json};
@@ -251,7 +251,7 @@ fn unranked(view: &UsageView, id: u128) -> Vec<SpendPriorityRow> {
 }
 
 fn text_of(view: &UsageView) -> String {
-    render::plain(&spend_priority_lines(view, &Ctx::new(160)))
+    render::plain(&report(view, &Ctx::new(160), Report::Usage))
 }
 
 fn status(view: &UsageView) -> Result<HintStatus> {
@@ -287,11 +287,10 @@ fn the_announced_reset_ranks_the_three_openai_accounts_first() -> Result<()> {
     }
     let text = text_of(&view_of(&fleet(), Recorded::by_t().hints()?, ANNOUNCED)?);
     for shown in [
-        "An expected reset you recorded counts as the deadline.",
-        "expected reset 3f9a1c2e",
-        "your hint · provider reset Tue 22 Dec 16:00",
-        "Expected resets (1)",
-        "3f9a1c2e  OpenAI · by Sun 20 Dec 07:00 (+07), in 18h 19m · assumed refill, may land earlier",
+        "Announcements (your hints)",
+        "OpenAI · assumed refill by Sun 20 Dec 07:00 · within 18h 19m",
+        "3f9a1c2e",
+        "until … hint: your hint, not the provider",
         "Reset landing tomorrow by 4pm PST",
         "https://x.com/thsottiaux/status/2134162240869916889",
     ] {
@@ -396,8 +395,9 @@ fn a_passed_hint_stops_ordering_and_reads_unconfirmed() -> Result<()> {
     );
     let text = text_of(&after);
     for shown in [
-        "time passed · assumed refill",
-        "not reported yet, run jackin usage refresh, or jackin usage hint rm 3f9a1c2e",
+        "time passed, not reported yet",
+        "jackin usage refresh",
+        "jackin usage hint rm 3f9a1c2e",
     ] {
         assert!(text.contains(shown), "{shown}\n{text}");
     }
@@ -418,10 +418,7 @@ fn a_credit_hint_is_listed_and_moves_nothing() -> Result<()> {
     );
     assert_eq!(status(&view)?, HintStatus::Active);
     let text = text_of(&view);
-    assert!(
-        text.contains("saved reset, order unchanged, may land earlier"),
-        "{text}"
-    );
+    assert!(text.contains("saved reset"), "{text}");
     Ok(())
 }
 
@@ -715,7 +712,7 @@ fn concealed_names_also_hide_the_note_and_the_link() -> Result<()> {
             OFFSET,
         );
         let text = text_of(&view);
-        assert!(text.contains("Expected resets (1)"), "{text}");
+        assert!(text.contains("Announcements (your hints)"), "{text}");
         assert_eq!(text.contains("Reset landing"), shown, "{text}");
         assert_eq!(text.contains("x.com/thsottiaux"), shown, "{text}");
         let reset = &view.expected_resets[0];

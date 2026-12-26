@@ -23,12 +23,14 @@
 
 [bold]Spend first (6)[/]
 [bold]  1  [/]OpenAI · north@example.test · Weekly 34% used
-     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left · needs ~16h · 3.7%/h[/]
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left · needs ~16h[/]
+     [yellow]pace 3.7%/h[/]
 [bold]  1  [/]OpenAI · south@example.test · Weekly 36% used
-     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left · needs ~15h · 3.5%/h[/]
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left · needs ~15h[/]
+     [yellow]pace 3.5%/h[/]
 [bold]  2  [/]Claude · west@example.test · Weekly >99% used
      Start by Mon 06:59 · until Mon 07:00 (hint)[yellow] · 1d 18h left · needs ~1m[/]
-     [yellow]0.1%/h[/]
+     [yellow]pace 0.1%/h[/]
      [yellow]1. Burn weekly; needs ~1m[/]
      [dim]└─ [/]1 ready weekly reset · in 6d 0h · Fri 12:41
 [dim]        [/]2. Keep until after the expected reset; claim at cap, before Fri 12:41
@@ -90,11 +92,14 @@
 
 [bold]Spend first (3)[/]
 [bold]  1  [/]OpenAI · east@example.test · Weekly 34% used
-     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left · needs ~16h · 0.9%/h
+     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left · needs ~16h
+     pace 0.9%/h
 [bold]  1  [/]OpenAI · north@example.test · Weekly 34% used
-     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left · needs ~16h · 0.9%/h
+     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left · needs ~16h
+     pace 0.9%/h
 [bold]  1  [/]OpenAI · south@example.test · Weekly 34% used
-     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left · needs ~16h · 0.9%/h
+     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left · needs ~16h
+     pace 0.9%/h
   [dim]Ordered by latest safe start · Equal ranks can run in parallel[/]
   [dim]Needs: burn time if a full weekly window takes 24h[/]
   [dim]Pace: %/h that uses the window up in time[/]
@@ -124,7 +129,7 @@
 
 [bold]Spend first (1)[/]
 [bold]  1  [/]OpenAI · north@example.test · Weekly 80% used
-     Start by Tue 11:12 · until Tue 16:00 · 3d 3h left · needs ~5h · 0.3%/h
+     Start by Tue 11:12 · until Tue 16:00 · 3d 3h left · needs ~5h · pace 0.3%/h
   [dim]Ordered by latest safe start[/]
   [dim]Needs: burn time if a full weekly window takes 24h[/]
   [dim]Pace: %/h that uses the window up in time[/]
@@ -159,11 +164,13 @@
 
 [bold]Spend first (3)[/]
 [bold]  1  [/]Claude · west@example.test · Weekly 30% used
-     Start by Mon 23:12 · until Tue 16:00[yellow] · 2d 9h left · needs ~17h · 1.3%/h[/]
+     Start by Mon 23:12 · until Tue 16:00[yellow] · 2d 9h left · needs ~17h[/]
+     [yellow]pace 1.3%/h[/]
 [bold]  1  [/]OpenAI · north@example.test · Weekly 34% used
-     Start by Tue 00:09 · until Tue 16:00[yellow] · 2d 9h left · needs ~16h · 1.2%/h[/]
+     Start by Tue 00:09 · until Tue 16:00[yellow] · 2d 9h left · needs ~16h[/]
+     [yellow]pace 1.2%/h[/]
 [bold]  2  [/]OpenAI · south@example.test · Weekly 80% used
-     Start by Tue 11:12 · until Tue 16:00[yellow] · 2d 9h left · needs ~5h · 0.4%/h[/]
+     Start by Tue 11:12 · until Tue 16:00[yellow] · 2d 9h left · needs ~5h · pace 0.4%/h[/]
   [dim]Ordered by latest safe start · Equal ranks can run in parallel[/]
   [dim]Needs: burn time if a full weekly window takes 24h[/]
   [dim]Pace: %/h that uses the window up in time[/]
@@ -199,11 +206,13 @@
 
 [bold]Spend first (3)[/]
 [bold]  1  [/]OpenAI · south@example.test · Weekly 80% used
-     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 13h 27m left · needs ~5h · 1.5%/h[/]
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 13h 27m left · needs ~5h · pace 1.5%/h[/]
 [bold]  2  [/]Claude · west@example.test · Weekly 30% used
-     Start by Mon 23:12 · until Tue 16:00[yellow] · 2d 22h left · needs ~17h · 1.0%/h[/]
+     Start by Mon 23:12 · until Tue 16:00[yellow] · 2d 22h left · needs ~17h[/]
+     [yellow]pace 1.0%/h[/]
 [bold]  2  [/]OpenAI · north@example.test · Weekly 34% used
-     Start by Tue 00:09 · until Tue 16:00[yellow] · 2d 22h left · needs ~16h · 1.0%/h[/]
+     Start by Tue 00:09 · until Tue 16:00[yellow] · 2d 22h left · needs ~16h[/]
+     [yellow]pace 1.0%/h[/]
   [dim]Ordered by latest safe start · Equal ranks can run in parallel[/]
   [dim]Needs: burn time if a full weekly window takes 24h[/]
   [dim]Pace: %/h that uses the window up in time[/]
@@ -240,11 +249,13 @@
 
 [bold]Spend first (3)[/]
 [bold]  1  [/]OpenAI · Account 1 · Weekly 34% used
-     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left · needs ~16h · 3.7%/h[/]
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left · needs ~16h[/]
+     [yellow]pace 3.7%/h[/]
 [bold]  1  [/]OpenAI · Account 2 · Weekly 80% used
-     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left · needs ~5h · 1.1%/h[/]
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left · needs ~5h · pace 1.1%/h[/]
 [bold]  2  [/]Claude · Account 3 · Weekly 30% used
-     Start by Mon 23:12 · until Tue 16:00 · 3d 3h left · needs ~17h · 1.0%/h
+     Start by Mon 23:12 · until Tue 16:00 · 3d 3h left · needs ~17h
+     pace 1.0%/h
   [dim]Ordered by latest safe start · Equal ranks can run in parallel[/]
   [dim]Needs: burn time if a full weekly window takes 24h[/]
   [dim]Pace: %/h that uses the window up in time[/]
