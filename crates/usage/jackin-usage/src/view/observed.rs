@@ -26,8 +26,9 @@ const PROVIDER_RESETS: &str = "provider_resets";
 const GRANTED: &str = "saved_reset_granted_at";
 pub(crate) const MAX_SAVED_RESETS: usize = 256;
 const MAX_WINDOWS: usize = 64;
-const MAX_WINDOW_KEY_BYTES: usize = 256;
+const MAX_NAME_BYTES: usize = 256;
 const MAX_RECORDS: usize = 256;
+const MAX_LANDINGS: usize = 256;
 const ABSENT_SECS: i64 = 31 * DAY_SECS;
 const CLEAR_FALL_BP: u16 = 500;
 const CLOCK_SKEW_SECS: i64 = 300;
@@ -63,10 +64,15 @@ pub(crate) fn is_oversized(provider: UsageProvider, snapshot: &Value, at: i64) -
     let mut windows: BTreeSet<String> = last_windows(snapshot).into_keys().collect();
     windows.extend(long_windows(provider, snapshot, at).into_keys());
     windows.len() > MAX_WINDOWS
-        || windows.iter().any(|key| key.len() > MAX_WINDOW_KEY_BYTES)
-        || snapshot["resets"]
-            .as_array()
-            .is_some_and(|grants| grants.len() > MAX_SAVED_RESETS)
+        || windows.iter().any(|key| key.len() > MAX_NAME_BYTES)
+        || snapshot["resets"].as_array().is_some_and(|grants| {
+            grants.len() > MAX_SAVED_RESETS
+                || grants.iter().any(|grant| {
+                    grant["id"]
+                        .as_str()
+                        .is_some_and(|id| id.len() > MAX_NAME_BYTES)
+                })
+        })
 }
 
 pub(crate) fn carry_window(snapshot: &mut Value, prior: &Value, window: &str) {
@@ -126,7 +132,9 @@ impl SavedResets {
             *known = (*known).max(*count);
         }
         let count = names.values().copied().fold(0, u64::saturating_add);
-        self.total.filter(|total| count <= *total).map(|_| names)
+        self.total
+            .filter(|total| count <= *total && names.len() <= MAX_SAVED_RESETS)
+            .map(|_| names)
     }
 
     fn with_names_from(mut self, before: Option<&Self>) -> Self {
@@ -330,6 +338,9 @@ fn advance(
             }
         }
     }
+    forget_oldest(&mut resets, |window| {
+        new.contains_key(window) || absent.contains_key(window)
+    });
     store_resets(snapshot, &resets);
     if let Some(body) = snapshot.as_object_mut() {
         if kept.is_empty() {
@@ -337,6 +348,22 @@ fn advance(
         } else {
             body.insert(RECORDS.to_owned(), json!(kept));
         }
+    }
+}
+
+fn forget_oldest(resets: &mut BTreeMap<String, Timestamp>, is_kept: impl Fn(&str) -> bool) {
+    let excess = resets.len().saturating_sub(MAX_LANDINGS);
+    if excess == 0 {
+        return;
+    }
+    let mut gone: Vec<(Timestamp, String)> = resets
+        .iter()
+        .filter(|(window, _)| !is_kept(window))
+        .map(|(window, reset_at)| (*reset_at, window.clone()))
+        .collect();
+    gone.sort_unstable();
+    for (_, window) in gone.into_iter().take(excess) {
+        resets.remove(&window);
     }
 }
 

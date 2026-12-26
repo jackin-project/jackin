@@ -357,6 +357,72 @@ async fn an_imported_balance_does_not_hide_a_failed_reading() -> Result<()> {
     Ok(())
 }
 
+fn status_line(email: &str, end: i64) -> Value {
+    json!({"product": "antigravity", "email": email, "plan_tier": "ultra",
+        "quota": {"gemini-weekly": {"remaining_fraction": 0.99, "reset_time": utc(end)}}})
+}
+
+fn receive(google: &Login, report: &Value) -> Result<bool> {
+    Ok(receive_antigravity_statusline(
+        google.login.database(),
+        &serde_json::to_vec(report)?,
+        google.clock.now().0,
+        MemoryVault::shared(),
+    )?)
+}
+
+async fn connect_status_line(google: &Login, email: &str, report: &Value) -> Result<Uuid> {
+    let service = google.login.clone();
+    let (send, mut prompts) = tokio::sync::mpsc::channel(2);
+    let connecting = tokio::spawn(async move {
+        service
+            .connect_antigravity_statusline(None, send, &CancellationToken::new())
+            .await
+    });
+    let Some(LoginPrompt::Field { reply, .. }) = prompts.recv().await else {
+        return Err("missing email prompt".into());
+    };
+    reply
+        .send(Secret::new(email.into()))
+        .map_err(|_| "closed prompt")?;
+    let Some(LoginPrompt::AntigravityStatusLine { .. }) = prompts.recv().await else {
+        return Err("missing status-line command".into());
+    };
+    assert!(receive(google, report)?);
+    Ok(connecting.await??)
+}
+
+#[tokio::test]
+async fn a_connection_change_with_too_many_old_windows_starts_without_them() -> Result<()> {
+    let google = Login::new().await?;
+    let email = "one@example.com";
+    let end = google.start + 3 * DAY;
+    let resources: serde_json::Map<String, Value> = (0..64)
+        .map(|number| (format!("model-{number}/weekly"), window(50.0, end)))
+        .collect();
+    let mut elsewhere =
+        AccountRegistry::with_vault(google.login.database(), MemoryVault::shared())?;
+    let id = elsewhere.add_with_snapshot(
+        &CriticalWrite::begin(),
+        UsageProvider::Antigravity,
+        None,
+        email,
+        &CandidateIdentity::OAuth(Some(email.to_owned())),
+        &SecretBytes::new(vec![1]),
+        (google.start, &json!({"resources": resources})),
+    )?;
+    google.clock.advance(Duration::from_mins(5));
+    let report = status_line(email, end);
+    assert_eq!(connect_status_line(&google, email, &report).await?, id);
+    google.clock.advance(Duration::from_mins(5));
+    assert!(receive(&google, &report)?);
+    let (_, at, snapshot) = google.db.snapshots()?.pop().ok_or("no account")?;
+    assert_eq!(at, Some(google.start + 600));
+    let shown = snapshot.ok_or("no reading")?["resources"].clone();
+    assert_eq!(shown.as_object().map(serde_json::Map::len), Some(1));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_landed_hint_survives_the_change_between_google_connections() -> Result<()> {
     let google = Login::new().await?;
@@ -389,31 +455,8 @@ async fn a_landed_hint_survives_the_change_between_google_connections() -> Resul
 
     google.clock.advance(Duration::from_mins(5));
     let now = google.clock.now().0;
-    let service = google.login.clone();
-    let (send, mut prompts) = tokio::sync::mpsc::channel(2);
-    let connecting = tokio::spawn(async move {
-        service
-            .connect_antigravity_statusline(None, send, &CancellationToken::new())
-            .await
-    });
-    let Some(LoginPrompt::Field { reply, .. }) = prompts.recv().await else {
-        return Err("missing email prompt".into());
-    };
-    reply
-        .send(Secret::new(email.into()))
-        .map_err(|_| "closed prompt")?;
-    let Some(LoginPrompt::AntigravityStatusLine { .. }) = prompts.recv().await else {
-        return Err("missing status-line command".into());
-    };
-    let report = json!({"product": "antigravity", "email": email, "plan_tier": "ultra",
-        "quota": {"gemini-weekly": {"remaining_fraction": 0.99, "reset_time": utc(end)}}});
-    assert!(receive_antigravity_statusline(
-        google.login.database(),
-        &serde_json::to_vec(&report)?,
-        now,
-        MemoryVault::shared(),
-    )?);
-    assert_eq!(connecting.await??, id);
+    let report = status_line(email, end);
+    assert_eq!(connect_status_line(&google, email, &report).await?, id);
     assert_eq!(status(now + 60)?, HintStatus::Landed);
 
     let version = elsewhere.version(id)?;

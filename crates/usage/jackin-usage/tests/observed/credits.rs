@@ -8,7 +8,7 @@ use jackin_usage::accounts::{CandidateIdentity, UsageProvider};
 use jackin_usage::view::{HintStatus, ViewFilter};
 use serde_json::json;
 
-use super::story::{DAY, EMPTY, END, FULL, HOUR, Reading, Result, Story, secret};
+use super::story::{DAY, EMPTY, END, FULL, HOUR, Reading, Result, Story, secret, window};
 
 const RECORDED: i64 = FULL + 600;
 const EXPIRES: i64 = FULL + 20 * DAY;
@@ -125,5 +125,21 @@ fn a_credit_hint_uses_complete_lists_and_the_time_of_the_grant() -> Result<()> {
     let later = EMPTY + 40 * DAY;
     story.then(later, &used(10.0, &[]))?;
     assert_eq!(credit(&story, by(10), RECORDED, later)?, HintStatus::Landed);
+    Ok(())
+}
+
+#[test]
+fn a_landed_hint_stays_landed_when_its_ended_week_comes_back() -> Result<()> {
+    let spark = |reading: Reading| reading.with("sparkWeekly", window(50.0, FULL + 60 * DAY));
+    let missing = || spark(Reading(json!({"plan": "Pro", "resources": {}})));
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &spark(used(90.0, &[])))?;
+    story.then(EMPTY, &spark(used(0.0, &[])))?;
+    story.then(EMPTY + HOUR, &missing())?;
+    story.then(END + HOUR, &missing())?;
+    let back = END + 2 * HOUR;
+    let week = Reading::weekly(5.0, END + 7 * DAY).saved(&[]).all_read();
+    story.then(back, &spark(week))?;
+    let refill = status(&story, HintKind::Refill, by(10), RECORDED, back + 60)?;
+    assert_eq!(refill, HintStatus::Landed);
     Ok(())
 }

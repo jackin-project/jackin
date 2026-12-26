@@ -1239,7 +1239,13 @@ fn with_history(
     ensure_bounded(provider, payload, at)?;
     let mut payload = payload.clone();
     if let Some(prior) = stored_reading(db, id)? {
-        observed::keep_history(provider, &prior.snapshot, at, &mut payload);
+        let mut merged = payload.clone();
+        observed::keep_history(provider, &prior.snapshot, at, &mut merged);
+        if ensure_bounded(provider, &merged, at).is_ok() {
+            payload = merged;
+        } else {
+            observed::doubt(&mut payload);
+        }
     }
     track_reading(db, id, at)?;
     Ok(payload)
