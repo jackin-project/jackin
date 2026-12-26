@@ -140,7 +140,7 @@ fn a_usable_reset_with_nothing_remaining_is_unavailable_not_ready() -> Result<()
 }
 
 #[test]
-fn an_authentication_failure_names_the_sign_in_command_and_no_retry() -> Result<()> {
+fn failures_show_scheduled_retries_and_reconnect_only_when_needed() -> Result<()> {
     let mut failing = row(UsageProvider::Claude, json!({"plan":"Max","resources":{}}));
     failing.failure = Some((
         FailureKind::Authentication,
@@ -149,24 +149,52 @@ fn an_authentication_failure_names_the_sign_in_command_and_no_retry() -> Result<
     ));
     let mut timing = row(UsageProvider::ChatGpt, json!({"plan":"Pro","resources":{}}));
     timing.label = "slow@example.com";
-    timing.failure = Some((FailureKind::Timeout, "refresh timed out", NOW.0 - 60));
-    let rows = Rows::new(vec![failing, timing])?;
+    timing.failure = Some((FailureKind::Timeout, "refresh timed out", NOW.0 - 600));
+    let mut pending = row(
+        UsageProvider::Antigravity,
+        json!({"plan":"Pro","resources":{}}),
+    );
+    pending.label = "pending@example.test";
+    pending.failure = Some((FailureKind::Timeout, "request timed out", NOW.0 - 60));
+    let mut notice = row(
+        UsageProvider::OpenRouter,
+        json!({"notice": "The saved snapshot has no quota data"}),
+    );
+    notice.label = "notice@example.test";
+    let rows = Rows::new(vec![failing, timing, pending, notice])?;
     let text = rows.text(Report::Usage)?;
     let command = format!(
         "jackin account usage reconnect {}",
         rows.ids[0].hyphenated()
     );
     assert_eq!(text.matches(&command).count(), 2, "{text}");
-    let auth_lines: Vec<&str> = text
-        .lines()
-        .filter(|line| line.contains("credential is missing"))
-        .collect();
-    assert!(!auth_lines.is_empty(), "{text}");
-    assert!(
-        auth_lines.iter().all(|line| !line.contains("retry")),
-        "{text}"
-    );
-    assert_eq!(text.matches("retry").count(), 1, "{text}");
+    let (_, attention) = text.split_once("Needs attention").ok_or("attention")?;
+    let failures: Vec<_> = attention.split("FAILING").skip(1).collect();
+    let auth = failures
+        .iter()
+        .find(|entry| entry.contains("credential is missing"))
+        .ok_or("authentication failure")?;
+    let auth = auth.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!auth.contains("retry") && auth.contains(&command), "{auth}");
+    let timeout = failures
+        .iter()
+        .find(|entry| entry.contains("refresh timed out"))
+        .ok_or("timed-out failure")?;
+    let timeout = timeout.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(timeout.contains("retry due since "), "{timeout}");
+    let pending = failures
+        .iter()
+        .find(|entry| entry.contains("request timed out"))
+        .ok_or("pending retry")?;
+    let pending = pending.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(pending.contains("next retry in "), "{pending}");
+    assert!(!pending.contains("reconnect") && !timeout.contains("reconnect"));
+    let notice = failures
+        .iter()
+        .find(|entry| entry.contains("no quota data"))
+        .ok_or("saved notice")?;
+    let notice = notice.split("\n\n").next().ok_or("notice body")?;
+    assert!(!notice.contains("retry"), "{notice}");
     assert!(
         !text.contains(&rows.ids[1].hyphenated().to_string()),
         "{text}"

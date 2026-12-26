@@ -104,7 +104,7 @@ fn the_details_report_matches_the_golden_at_60_columns() -> Result<()> {
 #[test]
 fn the_sign_in_view_matches_the_goldens_at_60_and_80_columns() -> Result<()> {
     let seeded = Seeded::new()?;
-    let view = needing_sign_in(&seeded)?;
+    let mut view = needing_sign_in(&seeded)?;
     assert_golden(
         "tests/golden/view/usage-sign-in-60.txt",
         &text(&view, 60, Report::Usage),
@@ -119,7 +119,47 @@ fn the_sign_in_view_matches_the_goldens_at_60_and_80_columns() -> Result<()> {
         "tests/golden/view/details-sign-in-60.txt",
         &text(&view, 60, Report::Details),
         &seeded.ids(),
-    )
+    )?;
+    let failed = view
+        .groups
+        .iter_mut()
+        .flat_map(|group| &mut group.accounts)
+        .find(|account| matches!(account.outcome, LastOutcome::Failed { .. }))
+        .ok_or("failed credential fixture")?;
+    failed.acquisition = AcquisitionMode::BrowserCapture;
+    let id = failed.id;
+    for (kind, held) in [
+        (FailureKind::Timeout, false),
+        (FailureKind::RateLimited, true),
+    ] {
+        let account = view
+            .groups
+            .iter_mut()
+            .flat_map(|group| &mut group.accounts)
+            .find(|account| account.id == id)
+            .ok_or("browser account")?;
+        if let LastOutcome::Failed { kind: failure, .. } = &mut account.outcome {
+            *failure = kind;
+        }
+        let shown = text(&view, 80, Report::Usage);
+        let (_, failure) = shown.split_once("FAILING").ok_or("browser failure")?;
+        let failure = failure.split("\n\n").next().ok_or("failure body")?;
+        let failure = failure.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            failure.contains(&format!("jackin usage capture {id}")),
+            "{failure}"
+        );
+        assert_eq!(
+            failure.contains("capture held until Today 22:47"),
+            held,
+            "{failure}"
+        );
+        assert!(
+            !failure.contains("next retry") && !failure.contains("retry due since"),
+            "{failure}"
+        );
+    }
+    Ok(())
 }
 
 fn with_long_model_names(seeded: &Seeded, names: &[&str]) -> Result<UsageView> {
@@ -569,8 +609,7 @@ fn stale_browser_capture_command_stays_atomic_in_summary_at_60_columns() -> Resu
 }
 
 #[test]
-fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_commands_or_short_ids()
--> Result<()> {
+fn needs_attention_labels_overdue_retries_and_keeps_duplicate_commands_and_ids() -> Result<()> {
     let seeded = Seeded::new()?;
     let view = seeded.view(&ViewFilter::default(), NOW)?;
     let (dup_keep, dup_remove) = view
@@ -594,20 +633,29 @@ fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_c
         assert!(!rendered.contains("NEAR LIMIT"), "{width}:\n{rendered}");
         assert!(!rendered.contains("EXPIRING"), "{width}:\n{rendered}");
         let attention = rendered
+            .split_once("\nNeeds attention")
+            .ok_or("missing Needs attention section")?
+            .1
             .split("\nStale")
             .next()
-            .ok_or("missing Needs attention section")?;
-        if width == 130 {
-            assert!(
-                attention.contains('┌'),
-                "expected 130-col attention table:\n{attention}"
-            );
-        }
+            .ok_or("missing attention rows")?;
         assert!(
-            !attention.contains("in 1d 0h")
-                && attention.contains("now")
-                && attention.contains("23 Nov"),
-            "expected past deadline to render as `now` / `23 Nov` at {width} cols:\n{attention}"
+            !attention.contains('┌'),
+            "expected unboxed attention rows:\n{attention}"
+        );
+        let failure = attention
+            .split_once("\nFAILING")
+            .ok_or("missing failed reading")?
+            .1
+            .split("\n\n")
+            .next()
+            .ok_or("missing failure details")?;
+        let failure = failure.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            failure.contains("retry due since 23 Nov")
+                && !failure.contains("next retry")
+                && !failure.contains("in 1d 0h"),
+            "expected overdue retry at {width} cols: {failure}"
         );
         assert!(
             attention.lines().any(|line| line.contains(&rm_cmd)),
@@ -713,21 +761,22 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
     let table = text(&view, 120, Report::Usage);
     assert_fits(&table, 120);
     let table_attention = table
+        .split("Needs attention")
+        .nth(1)
+        .ok_or("missing attention")?
+        .split("\nStale")
+        .next()
+        .ok_or("missing attention rows")?
+        .split("\nSpend first")
+        .next()
+        .ok_or("missing attention rows")?
         .split("\nSubscriptions")
         .next()
-        .and_then(|text| text.split("Needs attention").nth(1))
-        .ok_or("missing table attention")?;
+        .ok_or("missing attention rows")?;
+    assert!(!table_attention.contains('┌'), "{table_attention}");
     assert!(
-        table_attention.contains('┌'),
-        "expected 120-col attention table:\n{table_attention}"
-    );
-    assert!(
-        !table_attention.contains("… · Alpha"),
-        "expected email to take priority over nickname:\n{table_attention}"
-    );
-    assert!(
-        table_attention.contains("alpha-long-address-one-two"),
-        "expected untruncated leading email prefix:\n{table_attention}"
+        table_attention.contains("alpha-long-address-one-two@example.com · Alpha"),
+        "{table_attention}"
     );
     let beta_table_rows: Vec<&str> = table_attention
         .lines()
@@ -735,11 +784,10 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
         .collect();
     assert!(!beta_table_rows.is_empty(), "{table_attention}");
     for row in beta_table_rows {
-        let account_cell = row.split('│').nth(3).unwrap_or("").trim();
         assert!(
-            account_cell.ends_with(&format!("#{beta_a_short}"))
-                || account_cell.ends_with(&format!("#{beta_b_short}")),
-            "expected duplicate short id preserved in Account cell `{account_cell}`:\n{row}"
+            row.ends_with(&format!("#{beta_a_short}"))
+                || row.ends_with(&format!("#{beta_b_short}")),
+            "expected duplicate short id preserved on attention row:\n{row}"
         );
     }
 

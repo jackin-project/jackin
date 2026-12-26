@@ -5,17 +5,15 @@ use jackin_core::Timestamp;
 
 use super::card::{self, reset_phrase};
 use super::model::{
-    AccountQuota, Attention, Currency, Note, OfferState, ProviderGroup, SHORT_ID, UsageView,
-    short_id,
+    AccountQuota, Attention, Currency, Note, OfferState, ProviderGroup, UsageView, short_id,
 };
-use super::render::{self, Align, Cell, Ctx, Depth, Line, Report, RowKind, Segment, Span, Tone};
+use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, DeadlineKind, Part};
-use super::{accounts, balances, first, observed, priority};
+use super::{accounts, balances, expected, first, observed, priority};
+use crate::accounts::FailureKind;
 use crate::fx;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
-const MAX_ATTENTION_WIDTH: usize = 140;
-const ATTENTION_TABLE_MIN_WIDTH: u16 = 100;
 const TAG_WIDTH: usize = 10;
 const DETAIL_INDENT: usize = 12;
 const BANNER: &str = "Saved readings only; no provider or credential access.";
@@ -49,8 +47,18 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
             ctx.columns(),
         ));
     }
+    let candidates = if kind == Report::Details {
+        Vec::new()
+    } else {
+        priority::spend_priority_candidates(view)
+    };
     if kind != Report::Details {
-        let summary = first::spend_summary_lines(view, ctx);
+        let announcements = expected::announcement_lines(view, ctx.columns());
+        if !announcements.is_empty() {
+            lines.push(Line::blank());
+            lines.extend(announcements);
+        }
+        let summary = first::dashboard_summary_lines(view, *ctx, &candidates);
         if !summary.is_empty() {
             lines.push(Line::blank());
             lines.extend(summary);
@@ -58,7 +66,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
     }
     let mut before = Vec::new();
     if kind != Report::Details {
-        before.extend(attention_lines(view, ctx));
+        before.extend(render_attention(view, *ctx, &candidates));
     }
     before.extend(stale_lines(view, ctx));
     if !before.is_empty() {
@@ -66,7 +74,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
         lines.extend(before);
     }
     if kind != Report::Details {
-        let spend = priority::spend_priority_lines(view, ctx);
+        let spend = priority::dashboard_priority_lines(view, *ctx, &candidates);
         if !spend.is_empty() {
             lines.push(Line::blank());
             lines.extend(spend);
@@ -347,46 +355,90 @@ struct CliAttentionRow {
     tag: &'static str,
     tone: Tone,
     provider: &'static str,
-    account: Vec<Span>,
-    is_duplicate: bool,
+    account: String,
     detail: String,
     command: Option<String>,
     deadline_at: Option<Timestamp>,
 }
 
-fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
+fn cli_failure_row(view: &UsageView, id: uuid::Uuid) -> Option<CliAttentionRow> {
+    let (group, account) = view.account(id)?;
+    let LastOutcome::Failed {
+        kind,
+        message,
+        retry_at,
+        failed_at,
+        ..
+    } = &account.outcome
+    else {
+        return None;
+    };
+    let command = text::failure_recovery_command(account, text::IdForm::Hyphenated);
+    let mut detail = message.clone();
+    if command.is_some()
+        && account.acquisition == AcquisitionMode::BrowserCapture
+        && !message.to_ascii_lowercase().contains("browser capture")
+    {
+        detail.push_str(" · browser capture needed");
+    }
+    if let Some(at) = failed_at {
+        let date = text::date(Timestamp(*at), view.now, view.utc_offset_secs);
+        detail.push_str(&format!(" · since {date}"));
+    }
+    if let Some(at) = retry_at {
+        let at = Timestamp(*at);
+        let date = text::deadline_date(at, view.now, view.utc_offset_secs);
+        match account.acquisition {
+            AcquisitionMode::PolledApi if command.is_some() => {}
+            AcquisitionMode::PolledApi if at > view.now => {
+                let left = text::rel(at.0.saturating_sub(view.now.0));
+                detail.push_str(&format!(" · next retry in {left} · {date}"));
+            }
+            AcquisitionMode::PolledApi => {
+                detail.push_str(&format!(" · retry due since {date}"));
+            }
+            AcquisitionMode::BrowserCapture
+                if *kind == FailureKind::RateLimited && at > view.now =>
+            {
+                detail.push_str(&format!(" · capture held until {date}"));
+            }
+            AcquisitionMode::BrowserCapture | AcquisitionMode::PushStatusLine => {}
+        }
+    }
+    Some(CliAttentionRow {
+        tag: "FAILING",
+        tone: Tone::Crit,
+        provider: group.name,
+        account: text::account_identity_text(group, account),
+        detail,
+        command,
+        deadline_at: None,
+    })
+}
+
+fn cli_expiry_row(view: &UsageView, item: &Attention, id: uuid::Uuid) -> Option<CliAttentionRow> {
+    let (group, account) = view.account(id)?;
+    let entry = attention_text(view, item)?;
+    Some(CliAttentionRow {
+        tag: entry.tag,
+        tone: entry.tone,
+        provider: group.name,
+        account: text::account_identity_text(group, account),
+        detail: entry.detail,
+        command: None,
+        deadline_at: None,
+    })
+}
+
+fn cli_attention_rows(
+    view: &UsageView,
+    candidates: &[priority::Candidate],
+) -> Vec<CliAttentionRow> {
     let mut rows = Vec::new();
     for item in &view.attention {
         match item {
             Attention::Failing { account } => {
-                let Some((group, account)) = view.account(*account) else {
-                    continue;
-                };
-                let LastOutcome::Failed {
-                    message, retry_at, ..
-                } = &account.outcome
-                else {
-                    continue;
-                };
-                let command = text::failure_recovery_command(account, text::IdForm::Hyphenated);
-                let detail = if command.is_some()
-                    && account.acquisition == AcquisitionMode::BrowserCapture
-                    && !message.to_ascii_lowercase().contains("browser capture")
-                {
-                    format!("{message} · browser capture needed")
-                } else {
-                    message.clone()
-                };
-                rows.push(CliAttentionRow {
-                    tag: "FAILING",
-                    tone: Tone::Crit,
-                    provider: group.name,
-                    account: text::account_identity_spans(group, account),
-                    is_duplicate: account.is_duplicate(),
-                    detail,
-                    command,
-                    deadline_at: retry_at.map(Timestamp),
-                });
+                rows.extend(cli_failure_row(view, *account));
             }
             Attention::Claimable { accounts, meter } => {
                 let Some(first_id) = accounts.first() else {
@@ -440,8 +492,7 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                     tag: "CLAIMABLE",
                     tone: Tone::Warn,
                     provider: group.name,
-                    account: text::account_identity_spans(group, account),
-                    is_duplicate: account.is_duplicate(),
+                    account: text::account_identity_text(group, account),
                     detail: detail_text,
                     command: None,
                     deadline_at: expires_at,
@@ -468,14 +519,24 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                     tag: "DUPLICATE",
                     tone: Tone::Warn,
                     provider: group.name,
-                    account: text::account_identity_spans(group, remove_account),
-                    is_duplicate: remove_account.is_duplicate(),
+                    account: text::account_identity_text(group, remove_account),
                     detail,
                     command: Some(text::remove_command(*remove, text::IdForm::Hyphenated)),
                     deadline_at: None,
                 });
             }
-            Attention::NearLimit { .. } | Attention::ExpiringBalance { .. } => {}
+            Attention::ExpiringBalance { account, key } => {
+                if !candidates.iter().any(|candidate| {
+                    candidate.row.account_id == *account
+                        && candidate
+                            .steps
+                            .iter()
+                            .any(|step| step.balance_key.as_ref() == Some(key))
+                }) {
+                    rows.extend(cli_expiry_row(view, item, *account));
+                }
+            }
+            Attention::NearLimit { .. } => {}
         }
     }
     for (group, account) in view.accounts() {
@@ -487,31 +548,34 @@ fn cli_attention_rows(view: &UsageView) -> Vec<CliAttentionRow> {
                 tag: "CAPTURE",
                 tone: Tone::Warn,
                 provider: group.name,
-                account: text::account_identity_spans(group, account),
-                is_duplicate: account.is_duplicate(),
+                account: text::account_identity_text(group, account),
                 detail: "Browser capture needed".to_owned(),
                 command: Some(text::capture_command(account.id, text::IdForm::Hyphenated)),
                 deadline_at: None,
             });
         }
     }
+    rows.sort_by_key(|row| match row.tag {
+        "FAILING" => 0,
+        "CLAIMABLE" => 1,
+        "DUPLICATE" => 2,
+        _ => 3,
+    });
     rows
 }
 
 pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    let entries = cli_attention_rows(view);
+    render_attention(view, *ctx, &priority::spend_priority_candidates(view))
+}
+
+fn render_attention(view: &UsageView, ctx: Ctx, candidates: &[priority::Candidate]) -> Vec<Line> {
+    let entries = cli_attention_rows(view, candidates);
     if entries.is_empty() {
         return Vec::new();
     }
     let mut lines = vec![Line::of(vec![Span::strong(attention_heading(
         entries.len(),
     ))])];
-    if ctx.width >= ATTENTION_TABLE_MIN_WIDTH
-        && let Some(table) = attention_table_lines(view, &entries, ctx.columns())
-    {
-        lines.extend(table);
-        return lines;
-    }
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
             lines.push(Line::blank());
@@ -519,22 +583,17 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         let prefix = vec![
             Span::new(text::pad(entry.tag, TAG_WIDTH), entry.tone),
             Span::plain("  "),
-            Span::plain(entry.provider),
-            Span::plain(" · "),
         ];
-        let prefix_width: usize = prefix.iter().map(Span::width).sum();
-        let line_spans = if ctx.columns() > prefix_width {
-            let mut head = prefix;
-            head.extend(render::truncate_account_spans(
-                entry.account.clone(),
-                entry.is_duplicate,
-                ctx.columns() - prefix_width,
-            ));
-            head
-        } else {
-            render::truncate_spans(prefix, ctx.columns())
-        };
-        lines.push(Line::of(line_spans));
+        let indent = " ".repeat(DETAIL_INDENT);
+        lines.extend(text::wrap_hanging(
+            prefix,
+            &indent,
+            &[
+                Part::new(entry.provider, Tone::Plain),
+                Part::new(&entry.account, Tone::Plain),
+            ],
+            ctx.columns(),
+        ));
         let mut detail_parts = vec![Part::new(&entry.detail, Tone::Plain)];
         if let Some(at) = entry.deadline_at {
             let (in_cell, date_cell) = text::deadline_cells(
@@ -553,9 +612,9 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
             };
             detail_parts.push(Part::new(summary, in_tone));
         }
-        lines.extend(text::wrap(
-            vec![Span::plain(" ".repeat(DETAIL_INDENT))],
-            DETAIL_INDENT,
+        lines.extend(text::wrap_hanging(
+            vec![Span::plain(&indent)],
+            &indent,
             &detail_parts,
             ctx.columns(),
         ));
@@ -585,189 +644,6 @@ pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         }
     }
     lines
-}
-
-fn attention_table_rows(
-    view: &UsageView,
-    entries: &[CliAttentionRow],
-    has_deadlines: bool,
-    account_width: Option<usize>,
-) -> Vec<RowKind> {
-    let mut rows = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        if index > 0 {
-            rows.push(RowKind::Divider);
-        }
-        let account_spans = match account_width {
-            Some(width) => {
-                render::truncate_account_spans(entry.account.clone(), entry.is_duplicate, width)
-            }
-            None => entry.account.clone(),
-        };
-        let account_cell = Cell::from_spans(account_spans);
-        let mut data = vec![
-            Segment {
-                span: 1,
-                align: Align::Left,
-                cell: Cell::styled(entry.tag, entry.tone),
-            },
-            Segment {
-                span: 1,
-                align: Align::Left,
-                cell: Cell::plain(entry.provider),
-            },
-            Segment {
-                span: 1,
-                align: Align::Left,
-                cell: account_cell,
-            },
-            Segment {
-                span: 1,
-                align: Align::Left,
-                cell: Cell::plain(&entry.detail),
-            },
-        ];
-        if has_deadlines {
-            let (in_cell, date_cell) = text::deadline_cells(
-                entry.deadline_at,
-                view.now,
-                view.utc_offset_secs,
-                DeadlineKind::Attention,
-            );
-            data.push(Segment {
-                span: 1,
-                align: Align::Right,
-                cell: in_cell,
-            });
-            data.push(Segment {
-                span: 1,
-                align: Align::Left,
-                cell: date_cell,
-            });
-        }
-        rows.push(RowKind::Data(data));
-        if let Some(cmd) = &entry.command {
-            let mut sub = vec![
-                Segment {
-                    span: 1,
-                    align: Align::Left,
-                    cell: Cell::plain(""),
-                },
-                Segment {
-                    span: 1,
-                    align: Align::Left,
-                    cell: Cell::plain(""),
-                },
-                Segment {
-                    span: 1,
-                    align: Align::Left,
-                    cell: Cell::plain(""),
-                },
-                Segment {
-                    span: 1,
-                    align: Align::Left,
-                    cell: Cell::from_spans(vec![Span::dim("↳ "), Span::plain(cmd)]),
-                },
-            ];
-            if has_deadlines {
-                sub.push(Segment {
-                    span: 1,
-                    align: Align::Right,
-                    cell: Cell::plain(""),
-                });
-                sub.push(Segment {
-                    span: 1,
-                    align: Align::Left,
-                    cell: Cell::plain(""),
-                });
-            }
-            rows.push(RowKind::Data(sub));
-        }
-    }
-    rows
-}
-
-fn attention_table_lines(
-    view: &UsageView,
-    entries: &[CliAttentionRow],
-    columns: usize,
-) -> Option<Vec<Line>> {
-    let has_deadlines = entries.iter().any(|entry| entry.deadline_at.is_some());
-    let columns = columns.min(MAX_ATTENTION_WIDTH);
-    let mut rows = attention_table_rows(view, entries, has_deadlines, None);
-    let max_cmd_width = entries
-        .iter()
-        .filter_map(|entry| entry.command.as_deref())
-        .map(|cmd| 2 + text::width(cmd))
-        .max()
-        .unwrap_or(0);
-    let detail_floor = 24.max(max_cmd_width);
-    let account_floor = if entries.iter().any(|entry| entry.is_duplicate) {
-        SHORT_ID + 7
-    } else {
-        text::width("Account").max(12)
-    };
-    if has_deadlines {
-        let headers = ["Status", "Provider", "Account", "Detail", "In", "Date"];
-        let aligns = [
-            Align::Left,
-            Align::Left,
-            Align::Left,
-            Align::Left,
-            Align::Right,
-            Align::Left,
-        ];
-        let mut widths = render::column_widths(headers, &rows);
-        let initial_account_width = widths[2];
-        let locked = usize::MAX;
-        let mins = headers.map(text::width);
-        let acct_min = mins[2].max(account_floor);
-        for floors in [
-            [
-                locked,
-                locked,
-                16.max(account_floor),
-                detail_floor,
-                locked,
-                locked,
-            ],
-            [locked, locked, acct_min, detail_floor, locked, locked],
-        ] {
-            render::shrink_columns(&mut widths, columns, floors);
-        }
-        if render::table_width(&widths) > columns || widths[3] < detail_floor {
-            return None;
-        }
-        if widths[2] < initial_account_width {
-            rows = attention_table_rows(view, entries, has_deadlines, Some(widths[2]));
-        }
-        Some(render::table_rich(headers, aligns, &rows, |target| {
-            *target = widths;
-        }))
-    } else {
-        let headers = ["Status", "Provider", "Account", "Detail"];
-        let aligns = [Align::Left, Align::Left, Align::Left, Align::Left];
-        let mut widths = render::column_widths(headers, &rows);
-        let initial_account_width = widths[2];
-        let locked = usize::MAX;
-        let mins = headers.map(text::width);
-        let acct_min = mins[2].max(account_floor);
-        for floors in [
-            [locked, locked, 16.max(account_floor), detail_floor],
-            [locked, locked, acct_min, detail_floor],
-        ] {
-            render::shrink_columns(&mut widths, columns, floors);
-        }
-        if render::table_width(&widths) > columns || widths[3] < detail_floor {
-            return None;
-        }
-        if widths[2] < initial_account_width {
-            rows = attention_table_rows(view, entries, has_deadlines, Some(widths[2]));
-        }
-        Some(render::table_rich(headers, aligns, &rows, |target| {
-            *target = widths;
-        }))
-    }
 }
 
 fn missing_email_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {

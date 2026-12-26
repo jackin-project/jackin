@@ -7,11 +7,12 @@ use jackin_usage::export::{EXPORT_SCHEMA, SpendPriorityExport};
 use jackin_usage::view::render;
 use jackin_usage::view::{
     AccountQuota, Ctx, Currency, Meter, MeterTree, Role, SpendKind, SpendPriorityRow, SpendRoute,
-    StartState, Unit, pace_text, spend_priority_lines, spend_priority_rows,
+    StartState, Unit, pace_text, spend_priority_rows,
 };
 
 use super::priority::{
-    account, account_name, at, balance, balance_with_key, meter, provider_view, reset, view,
+    account, account_name, at, balance, balance_with_key, meter, provider_view, reset,
+    spend_section, view,
 };
 use super::{NOW, Result};
 
@@ -659,7 +660,7 @@ fn the_seventeenth_of_december_fleet_matches_the_goldens() -> Result<()> {
         (100, "spend-order-100"),
         (80, "spend-order-80"),
     ] {
-        let shown = render::plain(&spend_priority_lines(&fleet, &Ctx::new(columns)));
+        let shown = render::plain(&spend_section(&fleet, Ctx::new(columns)));
         assert_golden(&format!("tests/golden/view/{name}.txt"), &shown, &[])?;
     }
     Ok(())
@@ -708,124 +709,87 @@ fn the_export_carries_the_start_fields_in_schema_four() {
     }
 }
 
-fn plan_cells(shown: &str) -> Vec<String> {
-    let mut plans: Vec<String> = Vec::new();
-    for line in shown.lines().filter(|line| line.starts_with('│')) {
-        let cells: Vec<&str> = line.split('│').collect();
-        if cells[1].trim() == "#" {
-            continue;
-        }
-        let plan = cells[8].trim();
-        if cells[1..8].iter().all(|cell| cell.trim().is_empty()) {
-            if let Some(last) = plans.last_mut() {
-                last.push(' ');
-                last.push_str(plan);
-            }
-        } else {
-            plans.push(plan.to_owned());
-        }
-    }
-    plans
-}
-
-fn row_blocks(shown: &str) -> Vec<String> {
-    let mut blocks: Vec<String> = Vec::new();
-    for line in shown.lines() {
-        let is_header = line
-            .get(..4)
-            .is_some_and(|rank| rank.starts_with("  ") && rank.trim().parse::<usize>().is_ok());
-        if is_header {
-            blocks.push(String::new());
-        }
-        if let Some(block) = blocks.last_mut() {
-            block.push_str(line);
-            block.push('\n');
-        }
-    }
-    blocks.iter().map(|block| without_dots(block)).collect()
-}
-
-fn without_dots(text: &str) -> String {
-    text.split_whitespace()
-        .filter(|word| *word != "·")
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[test]
-fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_cannot() {
+fn the_plan_stays_whole_at_every_width_and_switches_layout() {
     let fleet = view(dec17_accounts());
     let rows = spend_priority_rows(&fleet);
-    let expected: Vec<Vec<String>> = rows
-        .iter()
-        .map(|row| {
-            let window = row
-                .steps
-                .iter()
-                .position(|step| step.kind == SpendKind::QuotaWindow);
-            row.steps
-                .iter()
-                .enumerate()
-                .map(move |(index, step)| {
-                    let route = if index == 0 && row.route == SpendRoute::ApiKey {
-                        "[API key] "
-                    } else {
-                        ""
-                    };
-                    let pace = row
-                        .required_pct_per_hour
-                        .filter(|_| window == Some(index))
-                        .map_or(String::new(), |rate| format!(" {}", pace_text(rate)));
-                    format!("{route}{}{pace}", step.recommendation)
-                })
-                .collect()
-        })
-        .collect();
-    let paced = expected
-        .iter()
-        .flatten()
-        .filter(|plan| plan.ends_with("%/h"))
-        .count();
-    assert!(paced > 10, "{expected:?}");
-    let mut drawn = Vec::new();
-    for columns in (100..=200).step_by(5) {
-        let lines = spend_priority_lines(&fleet, &Ctx::new(columns));
+    let mut table_widths = Vec::new();
+    for columns in (100..=200).step_by(5).chain([119]) {
+        let lines = spend_section(&fleet, Ctx::new(columns));
         assert!(
             lines
                 .iter()
                 .all(|line| line.width() <= usize::from(columns))
         );
         let shown = render::plain(&lines);
-        if shown.contains('┌') {
-            drawn.push(columns);
-            let plans: Vec<_> = plan_cells(&shown)
-                .iter()
-                .map(|plan| without_dots(plan))
-                .collect();
-            assert_eq!(plans, expected.concat(), "{columns} columns");
-            for line in shown.lines().filter(|line| line.starts_with('│')) {
-                let cells: Vec<&str> = line.split('│').collect();
-                for index in [2, 6, 7] {
-                    assert!(!cells[index].contains('…'), "{columns}: {line}");
-                }
+        let table = shown.contains("Time left  Needs");
+        if columns == 119 {
+            assert!(!table, "{shown}");
+        }
+        if table {
+            table_widths.push(columns);
+        }
+        let mut blocks = Vec::<String>::new();
+        for line in shown.lines() {
+            if line
+                .trim_start()
+                .starts_with("Ordered by latest safe start")
+            {
+                break;
             }
-        } else {
-            let blocks = row_blocks(&shown);
-            assert_eq!(blocks.len(), expected.len(), "{columns}: {shown}");
-            for (block, plans) in blocks.iter().zip(&expected) {
-                for plan in plans {
-                    assert!(block.contains(plan.as_str()), "{columns}: {plan}\n{block}");
+            if line
+                .get(..4)
+                .is_some_and(|rank| rank.trim().parse::<usize>().is_ok())
+            {
+                blocks.push(String::new());
+            }
+            if let Some(block) = blocks.last_mut() {
+                block.push_str(line);
+                block.push(' ');
+            }
+        }
+        assert_eq!(blocks.len(), rows.len(), "{columns}: {shown}");
+        for (row, block) in rows.iter().zip(&blocks) {
+            let normalized = block.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                normalized.contains(account_name(row)),
+                "{columns}: {normalized}"
+            );
+            assert_eq!(
+                normalized.matches("%/h").count(),
+                usize::from(row.required_pct_per_hour.is_some()),
+                "{columns}: {normalized}"
+            );
+            if let Some(rate) = row.required_pct_per_hour {
+                assert!(
+                    normalized.contains(&pace_text(rate)),
+                    "{columns}: {normalized}"
+                );
+            }
+            if row.route == SpendRoute::ApiKey {
+                assert!(normalized.contains("[API key]"), "{columns}: {normalized}");
+            }
+            if row.steps.len() > 1 || row.kind != SpendKind::QuotaWindow {
+                for step in &row.steps {
+                    let plan = step
+                        .recommendation
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    assert!(
+                        normalized.contains(&plan),
+                        "{columns}: {plan}\n{normalized}"
+                    );
                 }
-                let paces = plans.iter().filter(|plan| plan.ends_with("%/h")).count();
-                assert_eq!(block.matches("%/h").count(), paces, "{columns}: {block}");
             }
         }
     }
-    assert!(drawn.contains(&200), "{drawn:?}");
-    assert!(!drawn.contains(&100), "{drawn:?}");
+    assert!(!table_widths.contains(&100), "{table_widths:?}");
+    assert!(table_widths.contains(&120), "{table_widths:?}");
+    assert!(table_widths.contains(&200), "{table_widths:?}");
     assert!(
-        drawn.windows(2).all(|pair| pair[0] < pair[1]) && drawn.first() > Some(&100),
-        "{drawn:?}"
+        table_widths.windows(2).all(|pair| pair[1] == pair[0] + 5),
+        "{table_widths:?}"
     );
 }
 
@@ -990,7 +954,7 @@ fn a_reset_with_the_largest_possible_count_does_not_overflow() {
         vec![reset("full", at(DAY), u64::MAX)],
         Vec::new(),
     )]);
-    assert!(!spend_priority_lines(&fleet, &Ctx::new(160)).is_empty());
+    assert!(!spend_section(&fleet, Ctx::new(160)).is_empty());
     let encoded = serde_json::to_value(SpendPriorityExport::from(rows[0].clone())).expect("json");
     assert!(encoded["start_by"].is_i64());
 }

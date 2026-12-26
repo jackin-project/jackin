@@ -5,11 +5,12 @@ use jackin_usage::accounts::{FailureKind, UsageProvider};
 use jackin_usage::state::{FreshnessState, LastOutcome};
 use jackin_usage::view::render;
 use jackin_usage::view::{
-    AccountQuota, Ctx, Currency, Meter, Role, Unit, UsageView, spend_priority_lines,
-    spend_summary_lines,
+    AccountQuota, Ctx, Currency, Meter, Report, Role, Unit, UsageView, report,
 };
 
-use super::priority::{account, at, balance, balance_with_key, meter, provider_view, reset, view};
+use super::priority::{
+    account, at, balance, balance_with_key, meter, provider_view, reset, spend_section, view,
+};
 use super::{NOW, Result};
 
 const HOUR: i64 = 3_600;
@@ -24,7 +25,13 @@ fn weekly(used: f64, resets_at: i64) -> Meter {
 }
 
 fn summary(view: &UsageView, columns: u16) -> String {
-    render::plain(&spend_summary_lines(view, &Ctx::new(columns)))
+    let text = render::plain(&report(view, &Ctx::new(columns), Report::Usage));
+    let start = text
+        .find("Now ")
+        .or_else(|| text.find("Look at "))
+        .unwrap_or(text.len());
+    let tail = &text[start..];
+    tail.split("\n\n").next().unwrap_or("").to_owned()
 }
 
 fn failed(mut account: AccountQuota) -> AccountQuota {
@@ -68,7 +75,7 @@ fn the_summary_names_what_to_start_now_and_no_saved_reset() {
         "{text}"
     );
     assert!(
-        text.contains("late · Weekly 50% used · needs 10.0%/h until Wed 03:37"),
+        text.contains("late · Weekly · until Wed 03:37 · needs 10.0%/h"),
         "{text}"
     );
     assert!(
@@ -88,11 +95,12 @@ fn without_urgent_work_the_summary_names_the_next_start() {
         account(2, "sooner", Vec::new(), vec![weekly(0.5, 5 * DAY)]),
     ]);
     let text = summary(&next, 160);
-    assert_eq!(
-        text.trim_end(),
-        "Now      nothing has to start yet · next: Claude · no email · sooner, by Sun 10:37"
+    assert!(text.contains("nothing has to start yet"), "{text}");
+    assert!(
+        text.contains("next: Claude · no email · sooner · Weekly · start by Sun 10:37"),
+        "{text}"
     );
-    assert_eq!(summary(&view(Vec::new()), 160), "");
+    assert!(summary(&view(Vec::new()), 160).contains("No accounts in this scope"));
 }
 
 #[test]
@@ -134,7 +142,7 @@ fn look_at_names_each_real_cause_and_nothing_else() {
     let look = &text[text.find("Look at").unwrap_or(text.len())..];
     for (cause, name) in [
         ("failed reading", "broken"),
-        ("never read", "unread"),
+        ("never read", "1 account never read"),
         ("old reading", "old (1d 6h)"),
     ] {
         let line = look.lines().find(|line| line.contains(cause));
@@ -159,7 +167,7 @@ fn many_accounts_with_one_cause_are_counted_and_every_width_holds() {
     let view = view(accounts);
     let text = summary(&view, 200);
     assert!(
-        text.contains("name-3 · 3 more") && !text.contains("name-4"),
+        text.contains("6 failed readings") && !text.contains("name-4"),
         "{text}"
     );
     for columns in [40, 60, 80, 100, 160] {
@@ -183,14 +191,17 @@ fn each_window_row_shows_the_pace_it_needs_and_a_balance_shows_none() -> Result<
         ),
     ]);
     for columns in [80, 160] {
-        let text = render::plain(&spend_priority_lines(&view, &Ctx::new(columns)));
-        assert!(text.contains("needs ~12h · 0.5%/h"), "{text}");
+        let text = render::plain(&spend_section(&view, Ctx::new(columns)));
+        assert!(text.contains("~12h") && text.contains("0.5%/h"), "{text}");
         assert_eq!(text.matches("%/h").count(), 3, "{text}");
-        assert!(text.contains("· 0.1%/h"), "{text}");
+        assert!(text.contains("0.1%/h"), "{text}");
         let money = text
-            .lines()
-            .find(|line| line.contains("Spend before"))
-            .ok_or("balance")?;
+            .split_once("money")
+            .ok_or("balance")?
+            .1
+            .split_once("Spend before")
+            .ok_or("balance action")?
+            .0;
         assert!(!money.contains("%/h"), "{text}");
     }
     Ok(())
@@ -210,8 +221,8 @@ fn the_shown_pace_is_exact_on_a_tenth_and_rounds_up_above_it() {
             Vec::new(),
             vec![weekly(1.0 - left, 100 * HOUR)],
         )]);
-        let text = render::plain(&spend_priority_lines(&view, &Ctx::new(160)));
-        assert!(text.contains(&format!("· {shown}")), "{left}: {text}");
+        let text = render::plain(&spend_section(&view, Ctx::new(160)));
+        assert!(text.contains(shown), "{left}: {text}");
     }
 }
 
@@ -259,7 +270,10 @@ fn a_saved_reset_that_leads_a_row_leaves_the_summary_without_a_line() {
     let capped = vec![reset("weekly", at(3 * DAY), 1)];
     for (saved, window) in [(unused, month), (capped, weekly(1.0, 6 * DAY))] {
         let view = view(vec![account(1, "saver", saved, vec![window])]);
-        assert_eq!(summary(&view, 160), "");
+        assert!(!summary(&view, 160).contains("saver"));
+        let dashboard = render::plain(&report(&view, &Ctx::new(160), Report::Usage));
+        assert!(dashboard.contains("Spend first"), "{dashboard}");
+        assert!(!dashboard.contains("No spending scheduled"), "{dashboard}");
     }
 }
 

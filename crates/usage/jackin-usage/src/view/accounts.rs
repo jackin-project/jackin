@@ -12,8 +12,8 @@ use super::model::{
     short_id,
 };
 use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
-use super::resets;
 use super::text::{self, DeadlineKind, IdForm, Part};
+use super::{expected, resets};
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 pub const ACCOUNTS_TABLE_MIN_WIDTH: u16 = 120;
@@ -21,6 +21,7 @@ pub const ACCOUNTS_TABLE_MIN_WIDTH: u16 = 120;
 const MAX_ACCOUNTS_WIDTH: usize = 140;
 const USAGE_WIDTH: usize = 13;
 const UPDATED_WIDTH: usize = 13;
+const HINT_WIDTH: usize = 14;
 const HEADERS: [&str; 7] = [
     "Provider", "Account", "Meter", "Usage", "In", "Date", "Updated",
 ];
@@ -41,7 +42,7 @@ struct AccountBlock<'a> {
 }
 
 enum Content<'a> {
-    Meter(&'a Meter),
+    Meter(&'a Meter, Option<String>),
     ResetBucket {
         kind: &'a str,
         queued: bool,
@@ -143,7 +144,18 @@ pub fn accounts_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     } else {
         text::width(HEADERS[1])
     };
-    shrink(&mut widths, columns, account_floor, full, short);
+    let mark_width = blocks
+        .iter()
+        .flat_map(|block| {
+            block
+                .account
+                .meters()
+                .filter_map(move |meter| expected::meter_mark(view, block.account, meter))
+        })
+        .map(|mark| text::width(&mark))
+        .max()
+        .unwrap_or_default();
+    shrink(&mut widths, columns, account_floor, full, short, mark_width);
     let command_width = blocks
         .iter()
         .flat_map(|block| block.alerts(view, false, ""))
@@ -191,11 +203,13 @@ fn shrink(
     account_floor: usize,
     full: usize,
     short: usize,
+    mark_width: usize,
 ) {
     widths[3] = widths[3].max(USAGE_WIDTH);
     let mut minimums = HEADERS.map(text::width);
     minimums[1] = account_floor;
     minimums[3] = USAGE_WIDTH;
+    minimums[5] = minimums[5].max(mark_width.min(HINT_WIDTH));
     if short > 0 {
         minimums[4] = 6;
         minimums[5] = minimums[5].max(short.saturating_sub(minimums[4] + 3));
@@ -518,8 +532,11 @@ fn push_meter_tree_rows<'a>(
     for (tree_idx, tree) in account.meter_trees.iter().enumerate() {
         let is_first_row = tree_idx == 0;
         let is_last_tree = tree_idx + 1 == tree_count;
-        let mut tree_children: Vec<Content<'_>> =
-            tree.children.iter().map(Content::Meter).collect();
+        let mut tree_children: Vec<Content<'_>> = tree
+            .children
+            .iter()
+            .map(|meter| Content::Meter(meter, expected::meter_mark(view, account, meter)))
+            .collect();
         if is_last_tree {
             tree_children.append(&mut inline_notes);
         }
@@ -538,6 +555,9 @@ fn push_meter_tree_rows<'a>(
             Cell::plain("")
         }));
         rows.push(RowKind::Data(root));
+        if let Some(mark) = expected::meter_mark(view, account, &tree.root) {
+            push_meter_mark(rows, next_account_cell, &mark, geometry);
+        }
         if let Some(part) = quantity(&tree.root) {
             push_wide(
                 rows,
@@ -672,12 +692,15 @@ fn push_children_list(
         let branch = Branch::Child { last };
         let account_cell = next_account_cell();
         match child {
-            Content::Meter(meter) => {
+            Content::Meter(meter, mark) => {
                 push_child(
                     rows,
                     account_cell,
                     meter_cells(meter, branch, view, geometry, false),
                 );
+                if let Some(mark) = mark {
+                    push_meter_mark(rows, next_account_cell, &mark, geometry);
+                }
                 if let Some(part) = quantity(meter) {
                     push_wide(
                         rows,
@@ -809,6 +832,26 @@ fn inline_balance_cells(
         segment(1, Align::Right, in_cell),
         single(date_cell),
     ]
+}
+
+fn push_meter_mark(
+    rows: &mut Vec<RowKind>,
+    next_account_cell: &mut impl FnMut() -> Cell,
+    mark: &str,
+    geometry: Option<&Geometry>,
+) {
+    let width = geometry.map_or(usize::MAX, |geometry| geometry.widths[5]);
+    for line in text::wrap_hanging(Vec::new(), "", &[Part::new(mark, Tone::Warn)], width) {
+        push_child(
+            rows,
+            next_account_cell(),
+            [
+                segment(3, Align::Left, Cell::plain("")),
+                single(Cell::from_spans(line.0)),
+                single(Cell::plain("")),
+            ],
+        );
+    }
 }
 
 fn meter_cells(

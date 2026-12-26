@@ -1,15 +1,15 @@
 Usage · 24 Nov 22:37 (+07) · 14 accounts · 11 providers
 
-Now      MiniMax · no email · Weekly 34% used
-         needs 7.9%/h until Wed 07:04
-Look at  old reading
-         Google AI personal@example.com #a0000013 (1d 7h)
-         OpenAI work@example.com (13h 57m)
-         Claude work@example.com (13h 57m) · 10 more
+Now      MiniMax · no email · Weekly · until Wed 07:04
+         needs 7.9%/h · short by ~7h at full pace
+Look at  1 failed reading
+         Google AI · personal@example.com #a0000014
+         13 old readings
 
 Needs attention (2)
 FAILING     Google AI · personal@example.com #a0000014
-            HTTP 403 SERVICE_DISABLED · now · 23 Nov
+            HTTP 403 SERVICE_DISABLED · since 23 Nov · retry
+            due since 23 Nov
 
 DUPLICATE   Google AI · personal@example.com #a0000014
             Duplicate of #a0000013
@@ -18,41 +18,40 @@ Stale  all 14 readings, fetched 13h 57m to 1d 7h ago
        jackin usage refresh
 
 Spend first (9)
-Ordered by latest safe start:
-deadline minus burn time, if a full weekly window takes 24h.
-Rows with the same # can run in parallel; higher numbers
-come next.
-%/h is the pace that uses a window up by its deadline.
   1  MiniMax · no email · Weekly 34% used
-     now · in 8h 27m · Wed 07:04
-     Burn weekly now at full pace; needs ~16h, 8h left
-     7.9%/h
+     Start now · until Wed 07:04 · 8h 27m left · needs ~16h
+     pace 7.9%/h · short by ~7h at full pace
   2  Claude · work@example.com · Weekly 9% used
-     by Thu 16:09 · in 2d 15h · Fri 13:59
-     Burn weekly; needs ~22h · 1.5%/h
-  3  Google AI · personal@examp… #a0000013 · Weekly <1% used
-     by Fri 19:09 · in 3d 20h · Sat 19:05
-     Burn weekly; needs ~24h · 1.1%/h
+     Start by Thu 16:09 · until Fri 13:59 · 2d 15h left
+     needs ~22h · pace 1.5%/h
+  3  Google AI · personal@example.com #a0000013
+     Weekly <1% used
+     Start by Fri 19:09 · until Sat 19:05 · 3d 20h left
+     needs ~24h · pace 1.1%/h
   4  OpenAI · work@example.com · Weekly 1% used
-     by Sat 05:26 · in 4d 6h · Sun 05:12
-     Burn weekly; needs ~24h · 1.0%/h
+     Start by Sat 05:26 · until Sun 05:12 · 4d 6h left
+     needs ~24h · pace 1.0%/h
   5  OpenAI · home@example.com · Weekly 2% used
-     by Sat 12:03 · in 4d 12h · Sun 11:35
-     1. Burn weekly; needs ~24h · 0.9%/h
+     Start by Sat 12:03 · until Sun 11:35 · 4d 12h left
+     needs ~24h · pace 0.9%/h
+     1. Burn weekly; needs ~24h
      └─ 1 ready full reset · in 7d 7h · 2 Dec
         2. Spare reset; claim only at cap, before 2 Dec
   6  Z.AI · no email · Weekly 0% used
-     by Sat 22:49 · in 5d 0h · Sun 22:49
-     Burn weekly; needs ~24h · 0.9%/h
+     Start by Sat 22:49 · until Sun 22:49 · 5d 0h left
+     needs ~24h · pace 0.9%/h
   7  Claude · work2@example.com · Weekly 2% used
-     by Sun 02:28 · in 5d 3h · Mon 02:00
-     Burn weekly; needs ~24h · 0.8%/h
+     Start by Sun 02:28 · until Mon 02:00 · 5d 3h left
+     needs ~24h · pace 0.8%/h
   8  OpenCode · work@example.com · Weekly 8% used
-     by Sun 08:55 · in 5d 8h · Mon 07:00
-     Burn weekly; needs ~22h · 0.8%/h
+     Start by Sun 08:55 · until Mon 07:00 · 5d 8h left
+     needs ~22h · pace 0.8%/h
   9  Kimi · no email · Weekly <1% used
-     by Sun 21:33 · in 5d 22h · Mon 21:33
-     Burn weekly; needs ~24h · 0.7%/h
+     Start by Sun 21:33 · until Mon 21:33 · 5d 22h left
+     needs ~24h · pace 0.7%/h
+  Ordered by latest safe start
+  Needs: burn time if a full weekly window takes 24h
+  Pace: %/h that uses the window up in time
 
 Subscriptions (13)
 

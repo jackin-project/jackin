@@ -1,50 +1,42 @@
 Spend first (20)
-Ordered by latest safe start: deadline minus burn time, if a full weekly window takes 24h.
-Rows with the same # can run in parallel; higher numbers come next.
-%/h is the pace that uses a window up by its deadline.
-   1  Claude · no email · a3 · Weekly 65% used
-      now · in 4h 58m · Wed 03:35 · Burn weekly now at full pace; needs ~8h, 5h left · 7.1%/h
-   1  Claude · no email · a1 · Weekly 15% used
-      now · in 18h 58m · Wed 17:35 · Burn weekly now at full pace; needs ~20h, 19h left · 4.5%/h
-   2  Claude · no email · a2 · Weekly 0% used
-      by Fri 04:37 · in 3d 6h · Sat 04:37 · Burn weekly; needs ~24h · 1.3%/h
-   3  Claude · no email · zai · Weekly 26% used
-      by Fri 07:51 · in 3d 3h · Sat 01:37 · 1. Burn weekly; needs ~18h · 1.0%/h
+   #  Account                                   Spend               Start            Until      Time left  Needs    Pace
+   1  Claude · no email · a3                    Weekly 65% used     now              Wed 03:35     4h 58m    ~8h  7.1%/h
+      short by ~3h at full pace
+   1  Claude · no email · a1                    Weekly 15% used     now              Wed 17:35    18h 58m   ~20h  4.5%/h
+      short by ~1h at full pace
+   2  Claude · no email · a2                    Weekly 0% used      by Fri 04:37     Sat 04:37      3d 6h   ~24h  1.3%/h
+   3  Claude · no email · zai                   Weekly 26% used     by Fri 07:51     Sat 01:37      3d 3h   ~18h  1.0%/h
+      1. Burn weekly; needs ~18h
       └─ 1 ready weekly reset · in 5d 3h · Mon 01:37 · 2. Spare reset; claim only at cap, before Mon 01:37
-   3  Claude · no email · oc · Weekly 0% used
-      by Fri 09:37 · in 3d 11h · Sat 09:37 · Burn weekly; needs ~24h · 1.3%/h
-   4  Claude · no email · mm · Weekly 0% used
-      by Fri 15:37 · in 6d 23h · 1 Dec · 1. Burn weekly to the cap (~24h) · 1.2%/h
+   3  Claude · no email · oc                    Weekly 0% used      by Fri 09:37     Sat 09:37     3d 11h   ~24h  1.3%/h
+   4  Claude · no email · mm                    Weekly 0% used      by Fri 15:37     1 Dec         6d 23h   ~24h  1.2%/h
+      1. Burn weekly to the cap (~24h)
       └─ 1 ready full reset · in 3d 17h · Sat 15:37 · 2. Claim by Sat 15:37, then burn again (~24h)
-   4  Claude · no email · muse · Weekly 30% used
-      by Fri 16:49 · in 3d 11h · Sat 09:37 · Burn weekly; needs ~17h · 0.9%/h
-   5  Claude · no email · google · Weekly 73% used
-      by Sat 00:08 · in 3d 8h · Sat 06:37 · Burn weekly; needs ~6h · 0.4%/h
-   6  Claude · no email · zh · Weekly 0% used
-      by Sat 12:37 · in 4d 14h · Sun 12:37 · 1. Burn weekly; needs ~24h · 1.0%/h
+   4  Claude · no email · muse                  Weekly 30% used     by Fri 16:49     Sat 09:37     3d 11h   ~17h  0.9%/h
+   5  Claude · no email · google                Weekly 73% used     by Sat 00:08     Sat 06:37      3d 8h    ~6h  0.4%/h
+   6  Claude · no email · zh                    Weekly 0% used      by Sat 12:37     Sun 12:37     4d 14h   ~24h  1.0%/h
+      1. Burn weekly; needs ~24h
       └─ 1 ready weekly reset · in 8d 18h · 3 Dec · 2. Spare reset; claim only at cap, before 3 Dec
-   6  Claude · no email · oa2 · Weekly 15% used
-      by Sat 13:13 · in 4d 11h · Sun 09:37 · 1. Burn weekly; needs ~20h · 0.8%/h
+   6  Claude · no email · oa2                   Weekly 15% used     by Sat 13:13     Sun 09:37     4d 11h   ~20h  0.8%/h
+      1. Burn weekly; needs ~20h
       └─ 1 ready weekly reset · in 8d 18h · 3 Dec · 2. Spare reset; claim only at cap, before 3 Dec
-   7  Claude · no email · oa1 · Weekly 3% used
-      by Sat 16:20 · in 4d 17h · Sun 15:37 · 1. Burn weekly; needs ~23h · 0.9%/h
+   7  Claude · no email · oa1                   Weekly 3% used      by Sat 16:20     Sun 15:37     4d 17h   ~23h  0.9%/h
+      1. Burn weekly; needs ~23h
       └─ 1 ready weekly reset · in 8d 17h · 3 Dec · 2. Spare reset; claim only at cap, before 3 Dec
-   8  Claude · no email · grok · Weekly 1% used
-      by Sat 23:51 · in 5d 1h · Sun 23:37 · Burn weekly; needs ~24h · 0.9%/h
-   9  Claude · no email · tech · Weekly 86% used
-      by Sun 02:15 · in 4d 7h · Sun 05:37 · Burn weekly; needs ~3h · 0.2%/h
-  10  Claude · no email · ai · Weekly 0% used
-      by Sun 16:37 · in 5d 18h · Mon 16:37 · Burn weekly; needs ~24h · 0.8%/h
-  11  Claude · no email · a4 · Weekly 0% used
-      by Sun 22:37 · in 6d 0h · Mon 22:37 · Burn weekly; needs ~24h · 0.7%/h
-  12  Claude · no email · sb · Weekly 100% used
-      from Mon 06:37 · in 5d 8h · Mon 06:37 · 1. Wait for reset, then burn weekly (~24h) · 1.3%/h
+   8  Claude · no email · grok                  Weekly 1% used      by Sat 23:51     Sun 23:37      5d 1h   ~24h  0.9%/h
+   9  Claude · no email · tech                  Weekly 86% used     by Sun 02:15     Sun 05:37      4d 7h    ~3h  0.2%/h
+  10  Claude · no email · ai                    Weekly 0% used      by Sun 16:37     Mon 16:37     5d 18h   ~24h  0.8%/h
+  11  Claude · no email · a4                    Weekly 0% used      by Sun 22:37     Mon 22:37      6d 0h   ~24h  0.7%/h
+  12  Claude · no email · sb                    Weekly 100% used    from Mon 06:37   Mon 06:37      5d 8h   ~24h  1.3%/h
+      1. Wait for reset, then burn weekly (~24h)
       └─ 1 ready weekly reset · in 8d 18h · 3 Dec · 2. Claim at cap before 3 Dec, then burn again (~24h)
-  13  Claude · no email · c1 · 100 USD · API credit
-      by 12 Dec 01:37 · in 18d 3h · 13 Dec · [API key] Spend before 13 Dec
-  13  Claude · no email · c2 · 100 USD · API credit
-      by 12 Dec 02:37 · in 18d 4h · 13 Dec · [API key] Spend before 13 Dec
-  14  Claude · no email · c3 · 100 USD · API credit
-      by 13 Dec 02:37 · in 19d 4h · 14 Dec · [API key] Spend before 14 Dec
-  15  Claude · no email · c4 · 100 USD · API credit
-      by 15 Dec 15:37 · in 21d 17h · 16 Dec · [API key] Spend before 16 Dec
+  13  Claude · no email · c1                    100 USD API credit  by 12 Dec 01:37  13 Dec        18d 3h      -       -
+      [API key] Spend before 13 Dec
+  13  Claude · no email · c2                    100 USD API credit  by 12 Dec 02:37  13 Dec        18d 4h      -       -
+      [API key] Spend before 13 Dec
+  14  Claude · no email · c3                    100 USD API credit  by 13 Dec 02:37  14 Dec        19d 4h      -       -
+      [API key] Spend before 14 Dec
+  15  Claude · no email · c4                    100 USD API credit  by 15 Dec 15:37  16 Dec       21d 17h      -       -
+      [API key] Spend before 16 Dec
+  Ordered by latest safe start · Equal ranks can run in parallel · Needs: burn time if a full weekly window takes 24h
+  Pace: %/h that uses the window up in time

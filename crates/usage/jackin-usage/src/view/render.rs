@@ -31,7 +31,6 @@ pub struct Span {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Cell {
     pub spans: Vec<Span>,
-    pub shrink_at: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,16 +102,7 @@ impl Cell {
     }
 
     pub(super) fn from_spans(spans: Vec<Span>) -> Self {
-        Self {
-            spans,
-            shrink_at: None,
-        }
-    }
-
-    #[must_use]
-    pub(super) fn shrink_at(mut self, index: usize) -> Self {
-        self.shrink_at = Some(index);
-        self
+        Self { spans }
     }
 
     pub(super) fn width(&self) -> usize {
@@ -129,20 +119,7 @@ impl Cell {
                 .cloned()
                 .collect();
         }
-        let mut spans = self.spans.clone();
-        if let Some(span) = self.shrink_at.and_then(|index| spans.get_mut(index))
-            && original_width - span.width() < max_width
-        {
-            let available = max_width - (original_width - span.width());
-            let trimmed = span.text.trim_end();
-            let trailing = &span.text[trimmed.len()..];
-            span.text = format!(
-                "{}{}",
-                text::truncate(trimmed, available.saturating_sub(text::width(trailing))),
-                trailing,
-            );
-        }
-        truncate_spans(spans, max_width)
+        truncate_spans(self.spans.clone(), max_width)
     }
 }
 
