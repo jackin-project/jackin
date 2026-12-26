@@ -5,8 +5,7 @@ Look at  2 failed readings
 
 Needs attention (3)
 FAILING     Claude · work@example.com
-            the credential is missing; sign in again · since 24 Nov · next retry
-            in 59m · Today 23:36
+            the credential is missing; sign in again · since 24 Nov
            ↳ jackin account usage reconnect a0000001-0000-4000-8000-000000000001
 
 FAILING     Google AI · personal@example.com #a0000003

@@ -150,12 +150,18 @@ fn failures_show_scheduled_retries_and_reconnect_only_when_needed() -> Result<()
     let mut timing = row(UsageProvider::ChatGpt, json!({"plan":"Pro","resources":{}}));
     timing.label = "slow@example.com";
     timing.failure = Some((FailureKind::Timeout, "refresh timed out", NOW.0 - 600));
+    let mut pending = row(
+        UsageProvider::Antigravity,
+        json!({"plan":"Pro","resources":{}}),
+    );
+    pending.label = "pending@example.test";
+    pending.failure = Some((FailureKind::Timeout, "request timed out", NOW.0 - 60));
     let mut notice = row(
         UsageProvider::OpenRouter,
         json!({"notice": "The saved snapshot has no quota data"}),
     );
     notice.label = "notice@example.test";
-    let rows = Rows::new(vec![failing, timing, notice])?;
+    let rows = Rows::new(vec![failing, timing, pending, notice])?;
     let text = rows.text(Report::Usage)?;
     let command = format!(
         "jackin account usage reconnect {}",
@@ -169,16 +175,20 @@ fn failures_show_scheduled_retries_and_reconnect_only_when_needed() -> Result<()
         .find(|entry| entry.contains("credential is missing"))
         .ok_or("authentication failure")?;
     let auth = auth.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        auth.contains("next retry in ") && auth.contains(&command),
-        "{auth}"
-    );
+    assert!(!auth.contains("retry") && auth.contains(&command), "{auth}");
     let timeout = failures
         .iter()
         .find(|entry| entry.contains("refresh timed out"))
         .ok_or("timed-out failure")?;
     let timeout = timeout.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(timeout.contains("retry due since "), "{timeout}");
+    let pending = failures
+        .iter()
+        .find(|entry| entry.contains("request timed out"))
+        .ok_or("pending retry")?;
+    let pending = pending.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(pending.contains("next retry in "), "{pending}");
+    assert!(!pending.contains("reconnect") && !timeout.contains("reconnect"));
     let notice = failures
         .iter()
         .find(|entry| entry.contains("no quota data"))

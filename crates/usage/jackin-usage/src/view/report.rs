@@ -389,6 +389,7 @@ fn cli_failure_row(view: &UsageView, id: uuid::Uuid) -> Option<CliAttentionRow> 
         let at = Timestamp(*at);
         let date = text::deadline_date(at, view.now, view.utc_offset_secs);
         match account.acquisition {
+            AcquisitionMode::PolledApi if command.is_some() => {}
             AcquisitionMode::PolledApi if at > view.now => {
                 let left = text::rel(at.0.saturating_sub(view.now.0));
                 detail.push_str(&format!(" · next retry in {left} · {date}"));

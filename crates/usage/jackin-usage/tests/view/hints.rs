@@ -1021,48 +1021,7 @@ fn usage_report_matches_the_golden_for_announcements_and_spending() -> Result<()
         let plain = render::plain(&lines);
         let first = plain.split("Usage ·").nth(1).ok_or("first report")?;
         assert_eq!(first.matches("at limit").count(), 1, "{first}");
-        if width == 60 {
-            let subscriptions = first.split_once("Subscriptions").ok_or("subscriptions")?.1;
-            for (account, cap) in [(NORTH, false), ("east@example.test", true)] {
-                let rows = subscriptions.split_once(account).ok_or("account")?.1;
-                let (weekly, session) = rows.split_once("Session").ok_or("session")?;
-                assert!(
-                    weekly.contains("Tue 16:00") && weekly.contains("hint Sun 07:00"),
-                    "{rows}"
-                );
-                assert_eq!(weekly.contains("at limit"), cap, "{weekly}");
-                assert!(
-                    !session
-                        .lines()
-                        .next()
-                        .is_some_and(|line| line.contains("hint")),
-                    "{session}"
-                );
-            }
-        }
-        if width < 120 {
-            let (_, balances) = first.split_once("Balances (4)").ok_or("balance cards")?;
-            let heading = balances
-                .lines()
-                .find(|line| line.starts_with("OpenAI API"))
-                .ok_or("provider balance heading")?;
-            assert!(heading.ends_with("3 accounts"), "{heading}");
-        }
-        if width == 120 {
-            let spend = first.split_once("Spend first").ok_or("Spend first")?.1;
-            let (rows, _) = spend.split_once("Subscriptions").ok_or("subscriptions")?;
-            for identity in std::iter::once(readings[4].email).chain(LONG_IDENTITIES) {
-                assert!(rows.lines().any(|line| line.trim() == identity), "{rows}");
-            }
-        }
-        let (_, attention) = first
-            .split_once("Needs attention (1)")
-            .ok_or("expiry attention")?;
-        assert!(
-            attention.contains("Wallet 12 USD · expires 22 Dec"),
-            "{attention}"
-        );
-        assert_eq!(first.matches("EXPIRING").count(), 1, "{first}");
+        check_dashboard_rows(first, width, readings[4].email, LONG_IDENTITIES)?;
         assert!(first.contains("assumed refill around"), "{first}");
         assert!(first.contains("in about "), "{first}");
         assert!(plain.contains("Equal ranks can run in parallel"), "{plain}");
@@ -1081,5 +1040,56 @@ fn usage_report_matches_the_golden_for_announcements_and_spending() -> Result<()
     }
     assert_eq!(spend_priority_rows(&view), ranks);
     assert_eq!(spend_plan(&view), plan);
+    Ok(())
+}
+
+fn check_dashboard_rows(
+    first: &str,
+    width: u16,
+    email: &str,
+    long_identities: [&str; 2],
+) -> Result<()> {
+    if width == 60 {
+        let subscriptions = first.split_once("Subscriptions").ok_or("subscriptions")?.1;
+        for (account, cap) in [(NORTH, false), ("east@example.test", true)] {
+            let rows = subscriptions.split_once(account).ok_or("account")?.1;
+            let (weekly, session) = rows.split_once("Session").ok_or("session")?;
+            assert!(
+                weekly.contains("Tue 16:00") && weekly.contains("hint Sun 07:00"),
+                "{rows}"
+            );
+            assert_eq!(weekly.contains("at limit"), cap, "{weekly}");
+            assert!(
+                !session
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.contains("hint")),
+                "{session}"
+            );
+        }
+    }
+    if width < 120 {
+        let (_, balances) = first.split_once("Balances (4)").ok_or("balance cards")?;
+        let heading = balances
+            .lines()
+            .find(|line| line.starts_with("OpenAI API"))
+            .ok_or("provider balance heading")?;
+        assert!(heading.ends_with("3 accounts"), "{heading}");
+    }
+    if width == 120 {
+        let spend = first.split_once("Spend first").ok_or("Spend first")?.1;
+        let (rows, _) = spend.split_once("Subscriptions").ok_or("subscriptions")?;
+        for identity in std::iter::once(email).chain(long_identities) {
+            assert!(rows.lines().any(|line| line.trim() == identity), "{rows}");
+        }
+    }
+    let (_, attention) = first
+        .split_once("Needs attention (1)")
+        .ok_or("expiry attention")?;
+    assert!(
+        attention.contains("Wallet 12 USD · expires 22 Dec"),
+        "{attention}"
+    );
+    assert_eq!(first.matches("EXPIRING").count(), 1, "{first}");
     Ok(())
 }
