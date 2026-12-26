@@ -1092,20 +1092,20 @@ fn spend_priority_standalone_balance_and_reset_recommendations_follow_matrix() {
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(DAY), 1)],
-            "Keep; used share not known; expires Wed 22:37",
-            Tone::Dim,
+            "Claim by Wed 22:37, then burn (~24h)",
+            Tone::Crit,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(3 * DAY), 1)],
-            "Keep; used share not known; expires Fri 22:37",
-            Tone::Dim,
+            "Claim by Fri 22:37, then burn (~24h)",
+            Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(14 * DAY), 1)],
-            "Keep; used share not known; expires 8 Dec 22:37",
-            Tone::Dim,
+            "Claim by 8 Dec 22:37, then burn (~24h)",
+            Tone::Plain,
         ),
     ];
     for (provider, notes, expected, tone) in cases {
@@ -1309,7 +1309,7 @@ fn spend_priority_reviews_balance_before_collision_and_sooner_scoped_and_narrow_
     assert!(
         session_reset_rows[0].steps.iter().any(|step| step
             .recommendation
-            .ends_with("Keep; used share not known; expires 23:37")),
+            .ends_with("Spare reset; claim only at cap, before Today 23:37")),
         "{:#?}",
         session_reset_rows[0].steps
     );
@@ -1668,14 +1668,11 @@ fn spend_priority_merges_ready_reset_groups_with_balances_without_quota() {
             .map(|row| (row[4].as_str(), row[7].as_str()))
             .collect::<Vec<_>>(),
         [
-            ("25 USD · Credit", "1. Spend before Thu 22:37"),
-            (
-                "├─ 1 ready limit reset",
-                "2. Keep; used share not known; expires 23:37"
-            ),
+            ("1 ready limit reset", "1. Claim by 23:37, then burn (~24h)"),
+            ("├─ 25 USD · Credit", "2. Spend before Thu 22:37"),
             (
                 "└─ 3 ready weekly resets",
-                "3. Keep; used share not known; expires Thu 22:37"
+                "3. Claim by Thu 22:37, then burn (~3d 0h)"
             ),
         ]
     );
@@ -1781,15 +1778,15 @@ fn spend_priority_keeps_unmatched_ready_resets_when_balances_exist() {
         )],
     );
     let rows = spend_priority_rows(&view);
-    assert_eq!(rows[0].kind, SpendKind::ExpiringBalance);
-    assert_eq!(rows[0].deadline_at, at(2 * HOUR));
+    assert_eq!(rows[0].kind, SpendKind::ResetCredit);
+    assert_eq!(rows[0].deadline_at, at(HOUR));
     assert_eq!(
         rows[0]
             .steps
             .iter()
             .map(|step| step.spendable.as_str())
             .collect::<Vec<_>>(),
-        ["25 USD · Booster", "Weekly 59% used", "1 ready spark reset"]
+        ["1 ready spark reset", "25 USD · Booster", "Weekly 59% used"]
     );
 }
 

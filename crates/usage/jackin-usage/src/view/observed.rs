@@ -29,6 +29,7 @@ const MAX_WINDOWS: usize = 64;
 const MAX_NAME_BYTES: usize = 256;
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
 const MAX_EVIDENCE_BYTES: usize = 256 << 10;
+const MAX_FIELD_BYTES: usize = 128 << 10;
 const MAX_RECORDS: usize = 256;
 const MAX_LANDINGS: usize = 256;
 const ABSENT_SECS: i64 = 31 * DAY_SECS;
@@ -365,10 +366,11 @@ fn advance(
 
 fn limit_evidence(snapshot: &mut Value, own: Value) {
     let limit = size_of(&own).saturating_add(MAX_EVIDENCE_BYTES);
-    let mut excess = size_of(snapshot).saturating_sub(limit);
-    if excess == 0 {
+    if size_of(snapshot) <= limit {
         return;
     }
+    drop_oversized_fields(snapshot, &own);
+    let mut excess = size_of(snapshot).saturating_sub(limit);
     if let Some(records) = snapshot[RECORDS].as_array_mut() {
         let oldest = records
             .iter()
@@ -382,6 +384,19 @@ fn limit_evidence(snapshot: &mut Value, own: Value) {
     }
     if excess > 0 {
         *snapshot = own;
+        doubt(snapshot);
+    }
+}
+
+fn drop_oversized_fields(snapshot: &mut Value, own: &Value) {
+    let Some(body) = snapshot.as_object_mut() else {
+        return;
+    };
+    let fields = body.len();
+    body.retain(|key, value| {
+        key == RECORDS || own.get(key) == Some(value) || size_of(value) <= MAX_FIELD_BYTES
+    });
+    if body.len() < fields {
         doubt(snapshot);
     }
 }

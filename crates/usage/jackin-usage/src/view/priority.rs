@@ -9,7 +9,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
-use crate::state::{FreshnessState, LastOutcome};
+use crate::state::LastOutcome;
 
 use super::balances::{expiry_text, short_amount};
 use super::expected::{self, ExpectedMark};
@@ -194,14 +194,6 @@ pub(super) struct Step {
     after_refill: Option<Timestamp>,
     shadow: Option<Job>,
     pub(super) expected: Option<ExpectedMark>,
-    pub(super) window: Option<ResetWindow>,
-    pub(super) role: StepRole,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StepRole {
-    Action,
-    Note,
 }
 
 impl Step {
@@ -352,54 +344,6 @@ struct ReadyReset<'a> {
     expires_at: Timestamp,
     credits: Vec<(usize, u128)>,
     held: Option<ExpectedMark>,
-    window: ResetWindow,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum ResetWindow {
-    UsedUp,
-    Blocked,
-    Used(UsedFraction),
-    Unknown,
-}
-
-fn reset_window(account: &AccountQuota, kind: &str, now: Timestamp) -> ResetWindow {
-    let is_current = matches!(account.freshness, FreshnessState::Fresh { .. })
-        && !matches!(account.outcome, LastOutcome::Failed { .. });
-    let meters = || {
-        account
-            .meters()
-            .chain(&account.hidden_meters)
-            .filter(|meter| is_current && !meter.rolled_over && meter.live(now))
-    };
-    let mut targets: Vec<&Meter> = meters()
-        .filter(|meter| reset_matches_meter(kind, meter))
-        .collect();
-    if targets.iter().any(|meter| is_long_window(meter)) {
-        targets.retain(|meter| is_long_window(meter));
-    }
-    let Some(least) = targets
-        .iter()
-        .map(|meter| meter.fraction())
-        .min_by(|left, right| left.get().total_cmp(&right.get()))
-    else {
-        return ResetWindow::Unknown;
-    };
-    if least.get() < 1.0 - EPSILON {
-        return ResetWindow::Used(least);
-    }
-    let is_blocked = targets.iter().any(|target| {
-        meters().any(|other| {
-            is_long_window(other)
-                && is_same_scope_exhausted_blocker(target, other, now)
-                && !reset_matches_meter(kind, other)
-        })
-    });
-    if is_blocked {
-        ResetWindow::Blocked
-    } else {
-        ResetWindow::UsedUp
-    }
 }
 
 impl<'a> ReadyReset<'a> {
@@ -429,7 +373,6 @@ impl<'a> ReadyReset<'a> {
             expires_at: self.expires_at,
             credits: taken,
             held: self.held.clone(),
-            window: self.window,
         }
     }
 
@@ -1209,7 +1152,6 @@ fn ready_resets(account: &AccountQuota, now: Timestamp) -> Vec<ReadyReset<'_>> {
             expires_at,
             credits: numbers.into_iter().collect(),
             held: None,
-            window: reset_window(account, kind, now),
         })
         .collect()
 }
@@ -1550,6 +1492,88 @@ fn standalone_steps(
         .collect()
 }
 
+enum ResetUse {
+    Work {
+        full: i64,
+    },
+    Spare,
+    Blocked {
+        name: String,
+        at: Option<Timestamp>,
+        full: i64,
+    },
+}
+
+fn reset_use(account: &AccountQuota, reset: &ReadyReset<'_>, now: Timestamp) -> ResetUse {
+    let targets: Vec<&Meter> = account
+        .meters()
+        .chain(&account.hidden_meters)
+        .filter(|meter| {
+            !meter.rolled_over && meter.live(now) && reset_matches_meter(reset.kind, meter)
+        })
+        .collect();
+    if targets.is_empty() {
+        return if reset.kind == "session" {
+            ResetUse::Spare
+        } else {
+            ResetUse::Work {
+                full: timing::full_burn_secs(None),
+            }
+        };
+    }
+    let long: Vec<&Meter> = targets
+        .into_iter()
+        .filter(|meter| is_long_window(meter))
+        .collect();
+    if long.is_empty() {
+        return ResetUse::Spare;
+    }
+    let blockers = |target: &Meter| -> Vec<&Meter> {
+        account
+            .meters()
+            .chain(&account.hidden_meters)
+            .filter(|&other| {
+                is_long_window(other)
+                    && is_same_scope_exhausted_blocker(target, other, now)
+                    && !reset_matches_meter(reset.kind, other)
+            })
+            .collect()
+    };
+    let free: Vec<&Meter> = long
+        .iter()
+        .copied()
+        .filter(|target| blockers(target).is_empty())
+        .collect();
+    if let Some(full) = free
+        .iter()
+        .map(|target| timing::full_burn_secs(target.window_secs))
+        .max()
+    {
+        return ResetUse::Work { full };
+    }
+    long.iter()
+        .filter_map(|target| {
+            let blockers = blockers(target);
+            let last = blockers.iter().max_by_key(|other| other.deadline())?;
+            let at = if blockers.iter().all(|other| other.deadline().is_some()) {
+                last.deadline()
+            } else {
+                None
+            };
+            Some((
+                at,
+                last.name.clone(),
+                timing::full_burn_secs(target.window_secs),
+            ))
+        })
+        .min_by_key(|(at, _, _)| at.unwrap_or(Timestamp(i64::MAX)))
+        .map_or(ResetUse::Spare, |(at, name, full)| ResetUse::Blocked {
+            name,
+            at,
+            full,
+        })
+}
+
 fn mark_of(meter: &Meter) -> Option<ExpectedMark> {
     meter.expected.as_ref().map(|expected| ExpectedMark {
         hint: expected.hint.clone(),
@@ -1631,45 +1655,43 @@ fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyR
     if let Some(mark) = reset.held.clone() {
         return held_reset_step(view, reset, mark);
     }
-    if reset.window != ResetWindow::UsedUp {
-        return note_step(view, reset);
-    }
-    let full = account
-        .meters()
-        .chain(&account.hidden_meters)
-        .filter(|meter| reset_matches_meter(reset.kind, meter))
-        .map(|meter| timing::full_burn_secs(meter.window_secs))
-        .max()
-        .unwrap_or_else(|| timing::full_burn_secs(None));
-    let work = Work::windows(reset.count(), full, reset.expires_at);
-    let plan = format!(
-        "Claim by {}, then burn (~{})",
-        clock_at(view, reset.expires_at),
-        timing::span_text(work.secs)
-    );
-    reset_step(
-        reset,
-        (plan, plan_tone(view, reset.expires_at)),
-        Tone::Plain,
-        None,
-    )
-    .working(work)
-    .free()
-}
-
-fn note_step(view: &UsageView, reset: &ReadyReset<'_>) -> Step {
-    let reason = match reset.window {
-        ResetWindow::Unknown => "used share not known",
-        ResetWindow::Blocked => "another used-up window blocks it",
-        ResetWindow::Used(_) | ResetWindow::UsedUp => "claim when the window is at 100%",
-    };
-    let plan = format!(
-        "Keep; {reason}; expires {}",
-        clock_at(view, reset.expires_at)
-    );
-    Step {
-        role: StepRole::Note,
-        ..reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+    match reset_use(account, reset, view.now) {
+        ResetUse::Spare => buffer_reset_step(view, reset),
+        ResetUse::Blocked { name, at, full } => {
+            if let Some(at) = at.filter(|&at| at < reset.expires_at) {
+                let plan = format!(
+                    "Claim after {name} resets {}, by {}",
+                    clock_at(view, at),
+                    clock_at(view, reset.expires_at)
+                );
+                reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+                    .working(Work::windows(reset.count(), full, reset.expires_at))
+                    .available_from(at)
+                    .free()
+            } else {
+                let plan = format!(
+                    "Spare reset; {name} stays capped until after it expires, {}",
+                    deadline_date(view, reset.expires_at)
+                );
+                reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+            }
+        }
+        ResetUse::Work { full } => {
+            let work = Work::windows(reset.count(), full, reset.expires_at);
+            let plan = format!(
+                "Claim by {}, then burn (~{})",
+                clock_at(view, reset.expires_at),
+                timing::span_text(work.secs)
+            );
+            reset_step(
+                reset,
+                (plan, plan_tone(view, reset.expires_at)),
+                Tone::Plain,
+                None,
+            )
+            .working(work)
+            .free()
+        }
     }
 }
 
@@ -2352,8 +2374,6 @@ fn quota_step(
         after_refill: None,
         shadow: None,
         expected: mark_of(quota.meter),
-        window: None,
-        role: StepRole::Action,
     }
 }
 
@@ -2401,8 +2421,6 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
         after_refill: None,
         shadow: None,
         expected: None,
-        window: None,
-        role: StepRole::Action,
     }
 }
 
@@ -2440,8 +2458,6 @@ fn reset_step(
         after_refill: None,
         shadow: None,
         expected: None,
-        window: Some(reset.window),
-        role: StepRole::Action,
     }
 }
 
@@ -2635,18 +2651,6 @@ pub(super) fn start_text(
     }
 }
 
-fn row_start(view: &UsageView, candidate: &Candidate) -> (String, Tone) {
-    if candidate
-        .steps
-        .iter()
-        .all(|step| step.role == StepRole::Note)
-    {
-        return ("-".to_owned(), Tone::Dim);
-    }
-    let row = &candidate.row;
-    start_text(view, row.start, row.start_by, row.available_at)
-}
-
 fn tree_connector(index: usize, count: usize) -> Span {
     Span::dim(if index + 1 == count {
         "└─ "
@@ -2696,7 +2700,7 @@ fn narrow_lines(
     header.push(Span::plain(text::truncate(cells[2], widths[2])));
     let deadline = Deadline::new(view, first);
     let indent = " ".repeat(indent_width);
-    let (start, start_tone) = row_start(view, candidate);
+    let (start, start_tone) = start_text(view, row.start, row.start_by, row.available_at);
     let timing = vec![
         Span::plain(indent.clone()),
         Span::new(start, start_tone),
@@ -2804,7 +2808,7 @@ fn identity_cells(
         ),
         None => candidate.account_spans.clone(),
     };
-    let (start, start_tone) = row_start(view, candidate);
+    let (start, start_tone) = start_text(view, row.start, row.start_by, row.available_at);
     [
         Cell::styled(row.rank.to_string(), Tone::Strong),
         Cell::styled(start, start_tone),

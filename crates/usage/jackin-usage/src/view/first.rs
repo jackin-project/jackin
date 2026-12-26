@@ -3,8 +3,8 @@
 
 use super::model::{AccountQuota, ProviderGroup, UsageView};
 use super::priority::{
-    Candidate, DAY, ResetWindow, SpendKind, SpendRoute, Step, canonical_accounts, clock_at,
-    pace_text, route_plan_prefix, spend_priority_candidates, start_text, windows_start_now,
+    Candidate, SpendKind, SpendRoute, Step, canonical_accounts, clock_at, pace_text,
+    route_plan_prefix, spend_priority_candidates, start_text, windows_start_now,
 };
 use super::render::{Ctx, Line, Span, Tone};
 use super::text::{self, Part};
@@ -16,34 +16,17 @@ const NAMES_SHOWN: usize = 3;
 
 pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     let candidates = spend_priority_candidates(view);
-    let mut now = Vec::new();
-    let mut claims = Vec::new();
-    for candidate in &candidates {
-        let found: Vec<_> = candidate
-            .steps
-            .iter()
-            .filter(|step| is_claimable(view, step))
-            .collect();
-        let is_claimed = !found.is_empty();
-        claims.extend(
-            found
+    let mut now: Vec<Vec<Part>> = candidates
+        .iter()
+        .flat_map(|candidate| {
+            starting_steps(view, candidate)
                 .into_iter()
-                .map(|step| claim_parts(view, candidate, step)),
-        );
-        now.extend(
-            starting_steps(view, candidate, is_claimed)
-                .into_iter()
-                .map(|step| start_parts(view, candidate, step)),
-        );
-    }
-    let expiring = candidates.iter().flat_map(|candidate| {
-        candidate
-            .steps
-            .iter()
-            .filter(|step| !is_claimable(view, step))
-            .filter_map(|step| expiring_parts(view, candidate, step))
-    });
-    let attention = expiring.chain(look_at(view, ctx.columns())).collect();
+                .map(|step| start_parts(view, candidate, step))
+        })
+        .collect();
+    let is_quiet = candidates
+        .iter()
+        .all(|candidate| candidate.row.start != StartState::Now);
     let next = candidates.iter().find(|candidate| {
         !candidate.row.spare
             && candidate
@@ -51,10 +34,7 @@ pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
                 .first()
                 .is_some_and(|step| step.kind != SpendKind::ResetCredit)
     });
-    if now.is_empty()
-        && claims.is_empty()
-        && let Some(next) = next
-    {
+    if is_quiet && let Some(next) = next {
         let row = &next.row;
         let (start, _) = start_text(view, row.start, row.start_by, row.available_at);
         now.push(vec![
@@ -64,8 +44,7 @@ pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     }
     [
         ("Now", Tone::Strong, now),
-        ("Claim", Tone::Strong, claims),
-        ("Look at", Tone::Warn, attention),
+        ("Look at", Tone::Warn, look_at(view, ctx.columns())),
     ]
     .into_iter()
     .flat_map(|(tag, tone, entries)| tagged(tag, tone, &entries, ctx.columns()))
@@ -84,11 +63,7 @@ fn tagged(tag: &str, tone: Tone, entries: &[Vec<Part>], columns: usize) -> Vec<L
         .collect()
 }
 
-fn starting_steps<'a>(
-    view: &UsageView,
-    candidate: &'a Candidate,
-    is_claimed: bool,
-) -> Vec<&'a Step> {
+fn starting_steps<'a>(view: &UsageView, candidate: &'a Candidate) -> Vec<&'a Step> {
     if candidate.row.start != StartState::Now {
         return Vec::new();
     }
@@ -100,16 +75,18 @@ fn starting_steps<'a>(
         .filter(|step| step.is_due_now(view.now))
         .collect();
     let is_window_due = starting.is_empty() || windows_start_now(view.now, &candidate.steps);
-    if is_window_due && !is_claimed {
-        starting.extend(of_kind(SpendKind::QuotaWindow).find(open));
+    if is_window_due {
+        let before_a_reset = candidate
+            .steps
+            .iter()
+            .take_while(|step| step.kind != SpendKind::ResetCredit || !step.carries_work());
+        starting.extend(
+            before_a_reset
+                .filter(|step| step.kind == SpendKind::QuotaWindow)
+                .find(open),
+        );
     }
     starting
-}
-
-fn is_claimable(view: &UsageView, step: &Step) -> bool {
-    step.window == Some(ResetWindow::UsedUp)
-        && step.carries_work()
-        && step.available_at.is_none_or(|at| at <= view.now)
 }
 
 fn who(candidate: &Candidate) -> String {
@@ -130,43 +107,6 @@ fn start_parts(view: &UsageView, candidate: &Candidate, step: &Step) -> Vec<Part
         Part::new(&step.plain_label, Tone::Plain),
         Part::new(format!("{}{goal}", route_plan_prefix(route)), Tone::Strong),
     ]
-}
-
-fn claim_parts(view: &UsageView, candidate: &Candidate, step: &Step) -> Vec<Part> {
-    let count: u128 = step.reset_credits.iter().map(|(_, count)| *count).sum();
-    let what = if count > 1 {
-        format!("claim one of {}", step.plain_label)
-    } else {
-        step.plain_label.clone()
-    };
-    vec![
-        Part::new(who(candidate), Tone::Plain),
-        Part::new(what, Tone::Plain),
-        Part::new(
-            format!("by {}", clock_at(view, step.deadline_at)),
-            Tone::Strong,
-        ),
-    ]
-}
-
-fn expiring_parts(view: &UsageView, candidate: &Candidate, step: &Step) -> Option<Vec<Part>> {
-    let is_last_day = step.deadline_at.0.saturating_sub(view.now.0) <= DAY;
-    let window = step.window.filter(|_| is_last_day)?;
-    let share = match window {
-        ResetWindow::Used(used) => format!("window {} used", text::percent(used)),
-        ResetWindow::UsedUp | ResetWindow::Blocked => "window 100% used".to_owned(),
-        ResetWindow::Unknown => "used share not known".to_owned(),
-    };
-    Some(vec![
-        Part::new(
-            format!(
-                "saved reset expires {}, {share}",
-                clock_at(view, step.deadline_at)
-            ),
-            Tone::Warn,
-        ),
-        Part::new(who(candidate), Tone::Plain),
-    ])
 }
 
 fn look_at(view: &UsageView, columns: usize) -> Vec<Vec<Part>> {

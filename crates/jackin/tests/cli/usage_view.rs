@@ -405,6 +405,24 @@ fn expected_seed_plan(budget: Uuid, usage: Uuid) -> Value {
         },
         {
             "rank": 1,
+            "account_id": budget,
+            "provider": "OpenAI API",
+            "account": "no email · budget",
+            "route": "running_client",
+            "start": "now",
+            "start_by": USAGE_VIEW_NOW,
+            "available_at": USAGE_VIEW_NOW,
+            "current_action": "Now: Claim by Wed 04:37, then burn (~2d 0h)",
+            "phases": [{
+                "kind": "redeem_reset",
+                "starts_at": USAGE_VIEW_NOW,
+                "ends_at": USAGE_VIEW_NOW + 6 * HOUR,
+                "reset_credits": [{"number": 1, "count": 2}],
+                "summary": "Claim by Wed 04:37, then burn (~2d 0h)"
+            }]
+        },
+        {
+            "rank": 1,
             "account_id": usage,
             "provider": "OpenAI API",
             "account": "no email · work",
@@ -437,32 +455,32 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
         let (budget, usage) = seed_spend_priority(&cli)?;
         let expected = json!([
             {
-                "rank": 1, "parallel_count": 2, "account_id": budget,
+                "rank": 1, "parallel_count": 3, "account_id": budget,
                 "route": "api_key", "start": "now",
                 "start_by": USAGE_VIEW_NOW, "available_at": USAGE_VIEW_NOW,
                 "kind": "expiring_balance", "provider": "OpenAI API", "account": "no email · budget",
                 "spendable": "200 USD · Prepaid", "deadline": "24 Nov (in 1h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (2)",
+                "deadline_at": USAGE_VIEW_NOW + HOUR, "run": "parallel (3)",
                 "recommendation": "Spend before Today 23:37"
             },
             {
-                "rank": 1, "parallel_count": 2, "account_id": usage,
+                "rank": 1, "parallel_count": 3, "account_id": budget,
+                "route": "running_client", "start": "now",
+                "start_by": USAGE_VIEW_NOW, "available_at": USAGE_VIEW_NOW,
+                "kind": "reset_credit", "provider": "OpenAI API", "account": "no email · budget",
+                "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
+                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "parallel (3)",
+                "recommendation": "Claim by Wed 04:37, then burn (~2d 0h)"
+            },
+            {
+                "rank": 1, "parallel_count": 3, "account_id": usage,
                 "route": "running_client", "start": "by",
                 "start_by": USAGE_VIEW_NOW + 2_160, "available_at": USAGE_VIEW_NOW,
                 "kind": "quota_window", "provider": "OpenAI API", "account": "no email · work",
                 "spendable": "Weekly 90% used", "deadline": "in 3h 0m · Wed 01:37",
-                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (2)",
+                "deadline_at": USAGE_VIEW_NOW + 3 * HOUR, "run": "parallel (3)",
                 "recommendation": "Burn weekly; needs ~2h",
                 "required_pct_per_hour": 3.33
-            },
-            {
-                "rank": 2, "parallel_count": 1, "account_id": budget,
-                "route": "running_client", "start": "by",
-                "start_by": USAGE_VIEW_NOW + 6 * HOUR, "available_at": USAGE_VIEW_NOW,
-                "kind": "reset_credit", "provider": "OpenAI API", "account": "no email · budget",
-                "spendable": "2 ready full resets", "deadline": "25 Nov (in 6h 0m)",
-                "deadline_at": USAGE_VIEW_NOW + 6 * HOUR, "run": "next", "spare": true,
-                "recommendation": "Keep; used share not known; expires Wed 04:37"
             }
         ]);
         let plain = cli.run(&["usage"]).await?;
@@ -488,12 +506,12 @@ async fn usage_and_snapshot_json_export_spend_priority_and_omit_it_when_empty() 
             .await?;
         ran.ok()?;
         let parsed: Value = serde_json::from_str(&ran.stdout)?;
-        let mut single = expected[1].clone();
+        let mut single = expected[2].clone();
         single["rank"] = json!(1);
         single["parallel_count"] = json!(1);
         single["run"] = json!("next");
         assert_eq!(parsed["spend_priority"], json!([single]));
-        let mut single_plan = expected_plan[1].clone();
+        let mut single_plan = expected_plan[2].clone();
         single_plan["rank"] = json!(1);
         assert_eq!(parsed["spend_plan"], json!([single_plan]));
 

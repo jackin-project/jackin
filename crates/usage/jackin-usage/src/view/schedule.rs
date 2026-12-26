@@ -8,8 +8,7 @@ use uuid::Uuid;
 use super::expected::{self, ExpectedMark};
 use super::model::UsageView;
 use super::priority::{
-    Candidate, SpendKind, SpendRoute, Step, StepRole, clock_at, spend_priority_candidates,
-    start_text,
+    Candidate, SpendKind, SpendRoute, Step, clock_at, spend_priority_candidates, start_text,
 };
 use super::render::{self, Ctx, Line, Span, Tone};
 use super::text::{self, Part};
@@ -58,7 +57,6 @@ pub fn spend_plan(view: &UsageView) -> Vec<AccountSpendPlan> {
     spend_priority_candidates(view)
         .into_iter()
         .map(|candidate| account_plan(view, &candidate))
-        .filter(|plan| !plan.phases.is_empty())
         .collect()
 }
 
@@ -86,7 +84,6 @@ fn account_plan(view: &UsageView, candidate: &Candidate) -> AccountSpendPlan {
     let phases: Vec<SchedulePhase> = candidate
         .steps
         .iter()
-        .filter(|step| step.role == StepRole::Action)
         .map(|step| phase(view, row.route, step))
         .collect();
     let first = phases.first().map_or("", |phase| phase.summary.as_str());

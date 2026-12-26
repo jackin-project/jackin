@@ -6,7 +6,9 @@ use jackin_usage::accounts::{CandidateIdentity, UsageProvider};
 use jackin_usage::view::ViewFilter;
 use serde_json::{Value, json};
 
-use super::story::{DAY, EMPTY, FULL, HOUR, PROVIDER, Reading, Result, Story, secret, window};
+use super::story::{
+    DAY, EMPTY, FULL, HOUR, PROVIDER, Reading, Result, Story, UNKNOWN, secret, window,
+};
 
 const FAR: i64 = FULL + 400 * DAY;
 
@@ -230,5 +232,22 @@ fn evidence_that_stays_too_large_is_forgotten_and_proves_no_gift() -> Result<()>
     assert!(size < 10 << 10, "{size} bytes");
     story.then(FULL + 2 * HOUR, &reading(0.0))?;
     assert_ne!(story.cause(FULL + 2 * HOUR + 60)?.as_deref(), PROVIDER);
+    Ok(())
+}
+
+#[test]
+fn a_recent_record_survives_an_oversized_field() -> Result<()> {
+    let reading = |used| Reading::weekly(used, FAR).saved(&[]).plan(Value::Null);
+    let mut old = reading(80.0);
+    old.0["last_known_entitlement"] = json!({"plan": "p".repeat(600 << 10), "saved": null});
+    let story = Story::begin(UsageProvider::ChatGpt, FULL, &old)?;
+    story.then(FULL + HOUR, &reading(0.0))?;
+    let size = stored(&story)?.to_string().len();
+    assert!(size < 10 << 10, "{size} bytes");
+    let seen = story.exported(FULL + HOUR + 60)?;
+    assert_eq!(seen.as_array().map(Vec::len), Some(1), "{seen}");
+    story.then(FULL + 2 * HOUR, &reading(0.0).plan(json!("Pro")).all_read())?;
+    let cause = story.cause(FULL + 2 * HOUR + 60)?;
+    assert_eq!(cause.as_deref(), UNKNOWN);
     Ok(())
 }
