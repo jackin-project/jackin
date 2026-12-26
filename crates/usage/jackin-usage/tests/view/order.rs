@@ -7,7 +7,7 @@ use jackin_usage::export::{EXPORT_SCHEMA, SpendPriorityExport};
 use jackin_usage::view::render;
 use jackin_usage::view::{
     AccountQuota, Ctx, Currency, Meter, MeterTree, Role, SpendKind, SpendPriorityRow, SpendRoute,
-    StartState, Unit, spend_priority_lines, spend_priority_rows,
+    StartState, Unit, pace_text, spend_priority_lines, spend_priority_rows,
 };
 
 use super::priority::{
@@ -728,6 +728,23 @@ fn plan_cells(shown: &str) -> Vec<String> {
     plans
 }
 
+fn row_blocks(shown: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    for line in shown.lines() {
+        let is_header = line
+            .get(..4)
+            .is_some_and(|rank| rank.starts_with("  ") && rank.trim().parse::<usize>().is_ok());
+        if is_header {
+            blocks.push(String::new());
+        }
+        if let Some(block) = blocks.last_mut() {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    blocks.iter().map(|block| without_dots(block)).collect()
+}
+
 fn without_dots(text: &str) -> String {
     text.split_whitespace()
         .filter(|word| *word != "·")
@@ -739,30 +756,36 @@ fn without_dots(text: &str) -> String {
 fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_cannot() {
     let fleet = view(dec17_accounts());
     let rows = spend_priority_rows(&fleet);
-    let expected: Vec<String> = rows
+    let expected: Vec<Vec<String>> = rows
         .iter()
-        .flat_map(|row| {
+        .map(|row| {
             let window = row
                 .steps
                 .iter()
                 .position(|step| step.kind == SpendKind::QuotaWindow);
-            row.steps.iter().enumerate().map(move |(index, step)| {
-                let route = if index == 0 && row.route == SpendRoute::ApiKey {
-                    "[API key] "
-                } else {
-                    ""
-                };
-                let pace = row
-                    .required_pct_per_hour
-                    .filter(|_| window == Some(index))
-                    .map_or(String::new(), |rate| {
-                        format!(" {:.1}%/h", (rate * 10.0).ceil() / 10.0)
-                    });
-                format!("{route}{}{pace}", step.recommendation)
-            })
+            row.steps
+                .iter()
+                .enumerate()
+                .map(move |(index, step)| {
+                    let route = if index == 0 && row.route == SpendRoute::ApiKey {
+                        "[API key] "
+                    } else {
+                        ""
+                    };
+                    let pace = row
+                        .required_pct_per_hour
+                        .filter(|_| window == Some(index))
+                        .map_or(String::new(), |rate| format!(" {}", pace_text(rate)));
+                    format!("{route}{}{pace}", step.recommendation)
+                })
+                .collect()
         })
         .collect();
-    let paced = expected.iter().filter(|plan| plan.ends_with("%/h")).count();
+    let paced = expected
+        .iter()
+        .flatten()
+        .filter(|plan| plan.ends_with("%/h"))
+        .count();
     assert!(paced > 10, "{expected:?}");
     let mut drawn = Vec::new();
     for columns in (100..=200).step_by(5) {
@@ -779,7 +802,7 @@ fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_c
                 .iter()
                 .map(|plan| without_dots(plan))
                 .collect();
-            assert_eq!(plans, expected, "{columns} columns");
+            assert_eq!(plans, expected.concat(), "{columns} columns");
             for line in shown.lines().filter(|line| line.starts_with('│')) {
                 let cells: Vec<&str> = line.split('│').collect();
                 for index in [2, 6, 7] {
@@ -787,9 +810,14 @@ fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_c
                 }
             }
         } else {
-            let flat = without_dots(&shown);
-            for plan in &expected {
-                assert!(flat.contains(plan.as_str()), "{columns}: {plan}");
+            let blocks = row_blocks(&shown);
+            assert_eq!(blocks.len(), expected.len(), "{columns}: {shown}");
+            for (block, plans) in blocks.iter().zip(&expected) {
+                for plan in plans {
+                    assert!(block.contains(plan.as_str()), "{columns}: {plan}\n{block}");
+                }
+                let paces = plans.iter().filter(|plan| plan.ends_with("%/h")).count();
+                assert_eq!(block.matches("%/h").count(), paces, "{columns}: {block}");
             }
         }
     }

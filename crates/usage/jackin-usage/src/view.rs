@@ -35,7 +35,7 @@ pub use model::{
 };
 pub use observed::{ObservedReset, ResetCause, WindowPoint, observed_lines};
 pub use priority::{
-    SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, spend_priority_lines,
+    SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, pace_text, spend_priority_lines,
     spend_priority_rows,
 };
 pub use render::{Ctx, Depth, Line, Report, Span, Tone};
