@@ -333,6 +333,7 @@ struct ReadyReset<'a> {
     kind: &'a str,
     expires_at: Timestamp,
     credits: Vec<(usize, u128)>,
+    held: Option<ExpectedMark>,
 }
 
 impl<'a> ReadyReset<'a> {
@@ -361,6 +362,7 @@ impl<'a> ReadyReset<'a> {
             kind: self.kind,
             expires_at: self.expires_at,
             credits: taken,
+            held: self.held.clone(),
         }
     }
 
@@ -563,7 +565,14 @@ fn account_candidate(
     let (resets, quotas) = if failed {
         (Vec::new(), Vec::new())
     } else {
-        let resets = ready_resets(account, view.now);
+        let mut resets = ready_resets(account, view.now);
+        let held: Vec<_> = resets
+            .iter()
+            .map(|reset| held_mark(account, &resets, reset))
+            .collect();
+        for (reset, mark) in resets.iter_mut().zip(held) {
+            reset.held = mark;
+        }
         let quotas = quota_windows(account, view.now, &resets);
         (resets, quotas)
     };
@@ -1126,6 +1135,7 @@ fn ready_resets(account: &AccountQuota, now: Timestamp) -> Vec<ReadyReset<'_>> {
             kind,
             expires_at,
             credits: numbers.into_iter().collect(),
+            held: None,
         })
         .collect()
 }
@@ -1570,19 +1580,18 @@ fn may_land_now(view: &UsageView, scope: &[&Meter]) -> bool {
 }
 
 fn held_mark(
-    view: &UsageView,
     account: &AccountQuota,
+    ready: &[ReadyReset<'_>],
     reset: &ReadyReset<'_>,
 ) -> Option<ExpectedMark> {
     let expected = account.expected.as_ref()?;
-    let ready = ready_resets(account, view.now);
     account
         .meters()
         .chain(&account.hidden_meters)
         .find(|meter| {
             expected::covers(meter, expected.at)
                 && reset_matches_meter(reset.kind, meter)
-                && holds_bucket(&ready, meter, expected.time.end(), reset.bucket_key())
+                && holds_bucket(ready, meter, expected.time.end(), reset.bucket_key())
         })
         .map(|meter| ExpectedMark {
             hint: expected.hint.clone(),
@@ -1627,7 +1636,7 @@ fn held_reset_step(view: &UsageView, reset: &ReadyReset<'_>, mark: ExpectedMark)
 }
 
 fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyReset<'_>) -> Step {
-    if let Some(mark) = held_mark(view, account, reset) {
+    if let Some(mark) = reset.held.clone() {
         return held_reset_step(view, reset, mark);
     }
     match reset_use(account, reset, view.now) {
@@ -2178,7 +2187,7 @@ fn pool_steps(
     let mut held = Vec::new();
     let mut usable = Vec::new();
     for reset in pool_resets {
-        match held_mark(view, account, &reset) {
+        match reset.held.clone() {
             Some(mark) => held.push((reset, mark)),
             None => usable.push(reset),
         }
