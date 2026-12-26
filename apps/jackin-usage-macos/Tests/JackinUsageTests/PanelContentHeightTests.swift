@@ -91,7 +91,8 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await eventually { hosted.dataStore.refreshingProviderIDs.isEmpty && self.fitsContent(hosted) }
         let from = hosted.popover.dashboardTab
         let to: DashboardTab = from == .priority ? .allUsage : .priority
-        try await clock.releaseSleeps()
+        try await clock.waitForSleep()
+        try await clock.advance(by: .milliseconds(300))
         let start = hosted.panel.frame.height
         let log = HeightLog(hosted.panel)
 
@@ -134,7 +135,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await clock.waitForSlide()
         try await clock.step(to: 0.3)
         let target = PanelHeightModifier.presented.target
-        hosted.addAccount("Team")
+        await hosted.addAccount("Team")
         try await eventually { PanelHeightModifier.presented.target != target }
         try await clock.step(to: 0.6)
         try await finishSlide(clock, hosted)
@@ -157,7 +158,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await clock.step(to: 0.05)
         try await eventually { PanelHeightModifier.presented.target != dashboard }
         let accounts = PanelHeightModifier.presented.target
-        hosted.addAccount("Team")
+        await hosted.addAccount("Team")
         try await eventually { PanelHeightModifier.presented.target != accounts }
         let corrected = log.heights.count
         for step in 1..<10 { try await clock.step(to: Double(step) / 10) }
@@ -187,7 +188,50 @@ final class PanelContentHeightTests: QuietWindowTestCase {
     }
 
     func testTheDefaultSlideClockIsOneSharedInstance() {
-        XCTAssertTrue(EnvironmentValues().slideClock === EnvironmentValues().slideClock)
+        let first = EnvironmentValues()
+        let second = EnvironmentValues()
+        XCTAssertTrue(first.slideClock === second.slideClock)
+        XCTAssertTrue(first.slideClock === SystemSlideClock.shared)
+    }
+
+    func testSystemClockForwardsTheNavigationAnimationAndCompletes() async throws {
+        let observed = TestSwitch<Animation?>(nil)
+        var binding: Binding<CGFloat>?
+        var completed = false
+        _ = show(SlideProgressProbe(observed: observed) { binding = $0 }, size: CGSize(width: 20, height: 20))
+        try await eventually { binding != nil }
+        let progress = try XCTUnwrap(binding)
+
+        SystemSlideClock.shared.run(progress, to: 1, animation: Motion.navigation) { completed = true }
+
+        try await eventually { completed }
+        XCTAssertEqual(progress.wrappedValue, 1)
+        XCTAssertEqual(observed.value, .easeInOut(duration: 0.25))
+    }
+
+    func testOpeningWindowExpiresAfter300MillisecondsWithoutChangingScreens() async throws {
+        let clock = manualSlideClock()
+        let hosted = try await openWithController(accounts: ["Personal", "Work"], screen: .accounts, clock: clock)
+        try await clock.waitForSleep()
+        try await clock.waitForSlide()
+        try await clock.step(to: 0.5)
+        let slideID = hosted.popover.screenSlideID
+        try await clock.advance(by: .milliseconds(299))
+        var target = PanelHeightModifier.presented.target
+        await hosted.addAccount("Team")
+        try await eventually { PanelHeightModifier.presented.target != target }
+        try await eventually { abs(hosted.panel.frame.height - PanelHeightModifier.presented.target) <= 1 }
+        XCTAssertEqual(hosted.popover.screenSlideID, slideID)
+
+        try await clock.advance(by: .milliseconds(1))
+        let before = hosted.panel.frame.height
+        target = PanelHeightModifier.presented.target
+        await hosted.addAccount("Other")
+        try await eventually { PanelHeightModifier.presented.target != target }
+        XCTAssertEqual(hosted.popover.screenSlideID, slideID)
+        XCTAssertEqual(hosted.panel.frame.height, before, accuracy: 1)
+        try await runSlide(clock, hosted)
+        XCTAssertNotEqual(hosted.panel.frame.height, before, accuracy: 1)
     }
 
     func testOpeningAnAccountNeverReversesDirection() async throws {
@@ -268,7 +312,7 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         try await clock.waitForSleep()
         try await clock.waitForSlide()
         let target = PanelHeightModifier.presented.target
-        hosted.addAccount("Team")
+        await hosted.addAccount("Team")
         try await eventually { PanelHeightModifier.presented.target != target }
         try await runSlide(clock, hosted)
 
@@ -339,6 +383,19 @@ final class PanelContentHeightTests: QuietWindowTestCase {
         XCTAssertEqual(hosted.panel.frame.maxY, (button.minY - PanelGeometry.topGap).rounded(.down))
         XCTAssertFalse(NSScreen.screens.contains { $0.frame.intersects(hosted.panel.frame) })
         return hosted
+    }
+}
+
+private struct SlideProgressProbe: View {
+    @State private var progress: CGFloat = 0
+    let observed: TestSwitch<Animation?>
+    let ready: (Binding<CGFloat>) -> Void
+
+    var body: some View {
+        Color.clear
+            .offset(x: progress)
+            .transaction(value: progress) { observed.value = $0.animation }
+            .onAppear { ready($progress) }
     }
 }
 

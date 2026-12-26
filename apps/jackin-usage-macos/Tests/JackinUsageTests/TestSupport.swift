@@ -261,7 +261,8 @@ final class ManualSlideClock: SlideClock {
     private(set) var requested: Animation?
     private(set) var sleeps: [Duration] = []
     private var running: [SlideDial] = []
-    private var sleepers: [CheckedContinuation<Void, Never>] = []
+    private var sleepers: [(deadline: Duration, continuation: CheckedContinuation<Void, Never>)] = []
+    private var now: Duration = .zero
     private var woken = 0
 
     func run(_ progress: Binding<CGFloat>, to target: CGFloat, animation: Animation, completion: (@MainActor () -> Void)?) {
@@ -273,8 +274,18 @@ final class ManualSlideClock: SlideClock {
 
     func sleep(for duration: Duration) async throws {
         sleeps.append(duration)
-        await withCheckedContinuation { sleepers.append($0) }
+        let deadline = now + duration
+        await withCheckedContinuation { sleepers.append((deadline, $0)) }
         woken += 1
+    }
+
+    func advance(by duration: Duration, file: StaticString = #filePath, line: UInt = #line) async throws {
+        now += duration
+        let ready = sleepers.filter { $0.deadline <= now }
+        sleepers.removeAll { $0.deadline <= now }
+        let expected = woken + ready.count
+        ready.forEach { $0.continuation.resume() }
+        try await wait(for: "an elapsed sleep never returned", file: file, line: line) { woken == expected }
     }
 
     func releaseSleeps(file: StaticString = #filePath, line: UInt = #line) async throws {
@@ -319,7 +330,7 @@ final class ManualSlideClock: SlideClock {
     private func resumeSleepers() {
         let released = sleepers
         sleepers = []
-        released.forEach { $0.resume() }
+        released.forEach { $0.continuation.resume() }
     }
 
     private func wait(for failure: String, file: StaticString, line: UInt, _ happened: () -> Bool) async throws {
@@ -354,9 +365,9 @@ struct HostedPopover {
     @MainActor var accounts: [Account] { container.accounts }
 
     @MainActor
-    func addAccount(_ label: String) {
+    func addAccount(_ label: String) async {
         source.accountList += [Account(kind: .claude, label: label)]
-        Task { await container.refreshNow() }
+        await container.refreshNow()
     }
 
     @MainActor
