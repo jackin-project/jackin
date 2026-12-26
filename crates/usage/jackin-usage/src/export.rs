@@ -12,7 +12,8 @@ use crate::view::observed::observed_resets;
 use crate::view::priority::round2;
 use crate::view::{
     AccountSpendPlan, ExpectedMark, ExpectedReset, ObservedReset, ResetCause, ScheduleActionKind,
-    SchedulePhase, SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute, StartState,
+    SchedulePhase, SpendFirstAction, SpendKind, SpendPriorityRow, SpendPriorityStep, SpendRoute,
+    StartState,
 };
 use jackin_core::{HintTime, Timestamp};
 use jackin_usage_provider_core::Decimal;
@@ -27,6 +28,8 @@ pub struct UsageExportReport {
     pub schema: u32,
     pub generated_at: i64,
     pub accounts: Vec<AccountExport>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spend_first: Vec<SpendFirstAction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spend_priority: Vec<SpendPriorityExport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -171,8 +174,12 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             Vec::new()
         };
         Self {
-            rank: row.rank,
-            parallel_count: row.parallel_count,
+            rank: if row.assumed_cover { 0 } else { row.rank },
+            parallel_count: if row.assumed_cover {
+                0
+            } else {
+                row.parallel_count
+            },
             account_id: row.account_id,
             route: row.route,
             start: row.start,
@@ -184,9 +191,23 @@ impl From<SpendPriorityRow> for SpendPriorityExport {
             spendable: row.spendable,
             deadline: row.deadline,
             deadline_at: row.deadline_at.0,
-            run: row.run,
-            recommendation: row.recommendation,
-            required_pct_per_hour: row.required_pct_per_hour.map(round2),
+            run: if row.assumed_cover {
+                "estimate".to_owned()
+            } else {
+                row.run
+            },
+            recommendation: if row.assumed_cover {
+                format!(
+                    "Estimate only; check shared allowance: {}",
+                    row.recommendation
+                )
+            } else {
+                row.recommendation
+            },
+            required_pct_per_hour: (!row.assumed_cover)
+                .then_some(row.required_pct_per_hour)
+                .flatten()
+                .map(round2),
             spare: row.spare,
             steps,
             expected_reset: row.expected.map(ExpectedMarkExport::from),
@@ -215,6 +236,16 @@ pub struct SchedulePhaseExport {
 
 impl From<SchedulePhase> for SchedulePhaseExport {
     fn from(phase: SchedulePhase) -> Self {
+        if phase.assumed_cover {
+            return Self {
+                kind: ScheduleActionKind::Hold,
+                starts_at: phase.starts_at.0,
+                ends_at: phase.ends_at.map(|ts| ts.0),
+                target_pct_per_hour: None,
+                reset_credits: Vec::new(),
+                summary: format!("Estimate only; check shared allowance: {}", phase.summary),
+            };
+        }
         Self {
             kind: phase.kind,
             starts_at: phase.starts_at.0,

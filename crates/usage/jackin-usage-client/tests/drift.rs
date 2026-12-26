@@ -17,13 +17,14 @@ use jackin_usage::view::{
     SpendPriorityStep, SpendRoute, StartState, Tone, WindowPoint,
 };
 use jackin_usage_client::{
-    AccountDetails, Acquisition, ClientError, ExpectedMark as ClientExpectedMark,
+    AccountDetails, AccountId, Acquisition, ClientError, ExpectedMark as ClientExpectedMark,
     ExpectedReset as ClientExpectedReset, FailureKind, Freshness, HintForm,
     HintKind as ClientHintKind, HintStatus as ClientHintStatus, HintTime as ClientHintTime,
     KeyType, ObservedReset as ClientObservedReset, Outcome, ProviderId, Recovery,
     ResetCause as ClientResetCause, SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot,
-    SpendKind, SpendRoute as ClientSpendRoute, StartState as ClientStartState, UnixSeconds,
-    decode_details, decode_snapshot,
+    SpendFirstAction, SpendFirstKind, SpendFirstPace, SpendFirstSource, SpendKind,
+    SpendRoute as ClientSpendRoute, StartState as ClientStartState, UnixSeconds, decode_details,
+    decode_snapshot,
 };
 use uuid::Uuid;
 
@@ -70,6 +71,7 @@ fn report(accounts: Vec<AccountExport>) -> UsageExportReport {
         schema: EXPORT_SCHEMA,
         generated_at: 2_000,
         accounts,
+        spend_first: Vec::new(),
         spend_priority: Vec::new(),
         spend_plan: Vec::new(),
         expected_resets: Vec::new(),
@@ -344,6 +346,7 @@ fn priority_row(
         recommendation_tone: Tone::Plain,
         required_pct_per_hour,
         spare: false,
+        assumed_cover: false,
         expected: None,
         steps: vec![
             SpendPriorityStep {
@@ -363,6 +366,144 @@ fn priority_row(
         ],
     }
     .into())
+}
+
+fn spend_first_actions(first: Uuid, second: Uuid) -> serde_json::Value {
+    serde_json::json!([
+        {
+            "kind": "use_announced_allowance",
+            "provider": "OpenAI",
+            "source": "announced_reset",
+            "pace": "not_measured",
+            "account_ids": [first, second],
+            "accounts": ["account-one", "account-two"],
+            "window": "weekly",
+            "window_label": "Weekly",
+            "until": 4_000,
+            "target_used_percent": 70,
+            "hint_id": "example-hint",
+        },
+        {
+            "kind": "claim_reset",
+            "provider": "OpenAI",
+            "source": "saved_reset",
+            "pace": "not_measured",
+            "account_ids": [first],
+            "accounts": ["account-one"],
+            "window": "weekly",
+            "window_label": "Weekly",
+            "until": 3_000,
+            "target_used_percent": 100,
+            "used_percent": 97.5,
+        },
+        {
+            "kind": "use_allowance",
+            "provider": "OpenAI",
+            "source": "provider_window",
+            "pace": "not_measured",
+            "account_ids": [second],
+            "accounts": ["account-two"],
+            "window": "weekly",
+            "window_label": "Weekly",
+            "until": 5_000,
+            "start_by": 4_000,
+            "available_at": 3_000,
+            "used_percent": 60,
+            "required_pct_per_hour": 2.5,
+            "required_rate_from": 3_500,
+            "assumed_pct_per_hour": 4.17,
+        },
+        {
+            "kind": "future_action",
+            "provider": "OpenAI",
+            "source": "future_source",
+            "pace": "future_pace",
+            "account_ids": [second],
+            "accounts": ["account-two"],
+        },
+    ])
+}
+
+#[test]
+fn spend_first_preserves_grouped_actions_and_unknown_kinds() -> Result<(), ClientError> {
+    let first = Uuid::from_u128(7);
+    let second = Uuid::from_u128(9);
+    let mut document = serde_json::json!({
+        "schema": SUPPORTED_SCHEMA,
+        "generated_at": 2_000,
+    });
+    let omitted = decode_snapshot(document.to_string().as_bytes())?;
+    assert!(omitted.spend_first.is_empty());
+
+    document["spend_first"] = spend_first_actions(first, second);
+    let snapshot = decode_snapshot(document.to_string().as_bytes())?;
+    let announced = SpendFirstAction {
+        kind: SpendFirstKind::UseAnnouncedAllowance,
+        provider_name: "OpenAI".into(),
+        source: SpendFirstSource::AnnouncedReset,
+        pace: SpendFirstPace::NotMeasured,
+        account_ids: vec![AccountId::new(first), AccountId::new(second)],
+        account_labels: vec!["account-one".into(), "account-two".into()],
+        window: Some("weekly".into()),
+        window_label: Some("Weekly".into()),
+        until: Some(UnixSeconds::new(4_000)),
+        start_by: None,
+        available_at: None,
+        target_used_percent: Some(70),
+        used_percent: None,
+        required_pct_per_hour: None,
+        required_rate_from: None,
+        assumed_pct_per_hour: None,
+        hint_id: Some("example-hint".into()),
+    };
+    let claim = SpendFirstAction {
+        kind: SpendFirstKind::ClaimReset,
+        source: SpendFirstSource::SavedReset,
+        account_ids: vec![AccountId::new(first)],
+        account_labels: vec!["account-one".into()],
+        until: Some(UnixSeconds::new(3_000)),
+        target_used_percent: Some(100),
+        used_percent: Some(97.5),
+        hint_id: None,
+        ..announced.clone()
+    };
+    let ordinary = SpendFirstAction {
+        kind: SpendFirstKind::UseAllowance,
+        source: SpendFirstSource::ProviderWindow,
+        account_ids: vec![AccountId::new(second)],
+        account_labels: vec!["account-two".into()],
+        until: Some(UnixSeconds::new(5_000)),
+        start_by: Some(UnixSeconds::new(4_000)),
+        available_at: Some(UnixSeconds::new(3_000)),
+        target_used_percent: None,
+        used_percent: Some(60.0),
+        required_pct_per_hour: Some(2.5),
+        required_rate_from: Some(UnixSeconds::new(3_500)),
+        assumed_pct_per_hour: Some(4.17),
+        hint_id: None,
+        ..announced.clone()
+    };
+    let future = SpendFirstAction {
+        kind: SpendFirstKind::Unknown("future_action".into()),
+        provider_name: "OpenAI".into(),
+        source: SpendFirstSource::Unknown("future_source".into()),
+        pace: SpendFirstPace::Unknown("future_pace".into()),
+        account_ids: vec![AccountId::new(second)],
+        account_labels: vec!["account-two".into()],
+        window: None,
+        window_label: None,
+        until: None,
+        start_by: None,
+        available_at: None,
+        target_used_percent: None,
+        used_percent: None,
+        required_pct_per_hour: None,
+        required_rate_from: None,
+        assumed_pct_per_hour: None,
+        hint_id: None,
+    };
+    assert_eq!(snapshot.spend_first, [announced, claim, ordinary, future]);
+    Ok(())
 }
 
 #[test]

@@ -7,6 +7,7 @@ pub mod build;
 pub mod card;
 pub mod detail;
 pub mod expected;
+mod first;
 pub mod local;
 pub mod model;
 pub mod observed;
@@ -26,6 +27,7 @@ pub use expected::{
     ExpectedMark, ExpectedReset, HintStatus, expected_lines, expected_summary, hint_provider_name,
     recorded_hints, takes_hints,
 };
+pub use first::{SpendFirstAction, SpendFirstKind, spend_first};
 pub use model::{
     AccountQuota, Activity, Attention, Currency, ExpectedDeadline, Fact, MatchedLocalProfile,
     Meter, MeterTree, Note, OfferState, PositiveAmount, ProviderGroup, ResetCredit, ResetStatus,

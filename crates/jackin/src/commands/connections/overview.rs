@@ -7,7 +7,9 @@ use jackin_usage::export::{
     EXPORT_SCHEMA, ExpectedResetExport, RefreshSummaryExport, SpendPlanExport, SpendPriorityExport,
     UsageExportReport, UsagePlanExport, export_account,
 };
-use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
+use jackin_usage::view::{
+    self, Ctx, Line, Report, Span, SpendFirstAction, Tone, UsageView, ViewFilter, render,
+};
 use jackin_usage::{LastOutcome, SkipReason};
 use serde::Serialize;
 use std::sync::Arc;
@@ -256,6 +258,7 @@ pub(super) fn emit(
         }
     });
     let SpendExport {
+        spend_first,
         spend_priority,
         spend_plan,
         expected_resets,
@@ -264,6 +267,7 @@ pub(super) fn emit(
         schema: EXPORT_SCHEMA,
         generated_at: now.0,
         accounts: rows,
+        spend_first,
         spend_priority,
         spend_plan,
         expected_resets,
@@ -373,6 +377,7 @@ fn empty_plan_json(app: &mut App, filter: &ViewFilter, now: Timestamp) -> Result
 
 #[derive(Default)]
 struct SpendExport {
+    spend_first: Vec<SpendFirstAction>,
     spend_priority: Vec<SpendPriorityExport>,
     spend_plan: Vec<SpendPlanExport>,
     expected_resets: Vec<ExpectedResetExport>,
@@ -395,6 +400,7 @@ fn export_spend(
             group.accounts.retain(|account| !refresh.failed(account.id));
         }
     }
+    let spend_first = view::spend_first(&view);
     let spend_priority = view::spend_priority_rows(&view)
         .into_iter()
         .map(SpendPriorityExport::from)
@@ -409,6 +415,7 @@ fn export_spend(
         .map(ExpectedResetExport::from)
         .collect();
     SpendExport {
+        spend_first,
         spend_priority,
         spend_plan,
         expected_resets,

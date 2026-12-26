@@ -11,8 +11,9 @@ use crate::model::{
     CatalogEntry, CatalogStatus, Consumption, EmailSource, ExpectedMark, ExpectedReset,
     ExtraUsageCap, FailureKind, Freshness, HintForm, HintKind, HintStatus, HintTime, History,
     KeyType, Number, ObservedReset, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading,
-    Recovery, RefreshSummary, ResetCause, ResetGrant, Resource, SkipReason, Snapshot, SpendKind,
-    SpendPriority, SpendRoute, SpendStep, StartState, Status, Totals, UnixSeconds, UsageRange,
+    Recovery, RefreshSummary, ResetCause, ResetGrant, Resource, SkipReason, Snapshot,
+    SpendFirstAction, SpendFirstKind, SpendFirstPace, SpendFirstSource, SpendKind, SpendPriority,
+    SpendRoute, SpendStep, StartState, Status, Totals, UnixSeconds, UsageRange,
 };
 use crate::{ClientError, SUPPORTED_SCHEMA, wire};
 
@@ -50,6 +51,7 @@ pub fn decode_snapshot(stdout: &[u8]) -> Result<Snapshot, ClientError> {
         generated_at: UnixSeconds::new(document.generated_at),
         has_usage: accounts.iter().any(|account| account.usage.is_some()),
         accounts,
+        spend_first: document.spend_first.into_iter().map(spend_first).collect(),
         spend_priority: document
             .spend_priority
             .into_iter()
@@ -331,6 +333,32 @@ fn reading(wire: wire::Reading) -> Decoded<Reading> {
             expires_at: expiries(wire.expires_at),
         }),
     })
+}
+
+fn spend_first(wire: wire::SpendFirst) -> SpendFirstAction {
+    SpendFirstAction {
+        kind: SpendFirstKind::from_wire(&wire.kind),
+        provider_name: wire.provider,
+        source: SpendFirstSource::from_wire(&wire.source),
+        pace: SpendFirstPace::from_wire(&wire.pace),
+        account_ids: wire.account_ids.into_iter().map(AccountId::new).collect(),
+        account_labels: wire
+            .accounts
+            .iter()
+            .map(|label| display_label(label))
+            .collect(),
+        window: wire.window,
+        window_label: wire.window_label,
+        until: wire.until.map(seconds),
+        start_by: wire.start_by.map(seconds),
+        available_at: wire.available_at.map(seconds),
+        target_used_percent: wire.target_used_percent,
+        used_percent: wire.used_percent,
+        required_pct_per_hour: wire.required_pct_per_hour,
+        required_rate_from: wire.required_rate_from.map(seconds),
+        assumed_pct_per_hour: wire.assumed_pct_per_hour,
+        hint_id: wire.hint_id,
+    }
 }
 
 fn spend(wire: wire::Spend) -> Decoded<SpendPriority> {

@@ -12,12 +12,12 @@ use serde_json::{Value, json};
 use super::{
     Account, AccountRef, Activity, Catalog, Days, Document, ExpectedMark, ExpectedReset,
     ExtraUsageCap, Fields, History, Kind, Num, ObservedReset, OneOrMany, Outcome, PeriodSpend,
-    Range, Reading, Reset, SchemaProbe, Spend, Step, Summary, Usage,
+    Range, Reading, Reset, SchemaProbe, Spend, SpendFirst, Step, Summary, Usage,
 };
 use crate::model::{
     Acquisition, CatalogStatus, EmailSource, FailureKind, Freshness, HintForm, HintKind,
-    HintStatus, KeyType, Recovery, ResetCause, SkipReason, SpendKind, SpendRoute, StartState,
-    Status,
+    HintStatus, KeyType, Recovery, ResetCause, SkipReason, SpendFirstKind, SpendFirstPace,
+    SpendFirstSource, SpendKind, SpendRoute, StartState, Status,
 };
 
 fn any_of(alternatives: Vec<Schema>) -> Schema {
@@ -334,6 +334,9 @@ fn schema_names_are_unique_and_cover_every_definition() {
         Freshness::schema_name(),
         Recovery::schema_name(),
         SkipReason::schema_name(),
+        SpendFirstKind::schema_name(),
+        SpendFirstPace::schema_name(),
+        SpendFirstSource::schema_name(),
         SpendKind::schema_name(),
         SpendRoute::schema_name(),
         Status::schema_name(),
@@ -362,6 +365,7 @@ fn schema_names_are_unique_and_cover_every_definition() {
         Reset::schema_name(),
         SchemaProbe::schema_name(),
         Spend::schema_name(),
+        SpendFirst::schema_name(),
         Step::schema_name(),
         Summary::schema_name(),
         Usage::schema_name(),

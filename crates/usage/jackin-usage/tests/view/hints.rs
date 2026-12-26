@@ -40,6 +40,11 @@ fn weekly(used: f64, resets_at: i64) -> Value {
         "resets_at": resets_at, "window_seconds": WEEK})
 }
 
+fn weekly_requests(used: f64, resets_at: i64) -> Value {
+    json!({"kind": "consumption", "unit": "requests", "limit": 100.0, "used": used,
+        "resets_at": resets_at, "window_seconds": WEEK})
+}
+
 #[derive(Clone)]
 struct Reading {
     id: u128,
@@ -77,6 +82,11 @@ impl Reading {
                 json!({"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 10.0,
                     "resets_at": ANNOUNCED + 3 * HOUR, "window_seconds": 18_000}),
             )
+    }
+
+    fn fetched_at(mut self, at: i64) -> Reading {
+        self.fetched_at = at;
+        self
     }
 
     fn reset(mut self, expires_at: i64) -> Reading {
@@ -205,6 +215,14 @@ fn plain_view(readings: &[Reading], now: i64) -> Result<UsageView> {
     view_of(readings, Hints::default(), now)
 }
 
+fn fresh_fleet_view(hints: Hints, now: i64) -> Result<UsageView> {
+    let mut readings = fleet();
+    for reading in &mut readings {
+        reading.fetched_at = now;
+    }
+    view_of(&readings, hints, now)
+}
+
 fn rows_of(view: &UsageView, id: u128) -> Vec<SpendPriorityRow> {
     spend_priority_rows(view)
         .into_iter()
@@ -242,9 +260,9 @@ fn status(view: &UsageView) -> Result<HintStatus> {
 #[test]
 fn the_announced_reset_ranks_the_three_openai_accounts_first() -> Result<()> {
     for now in [ANNOUNCED, LATER] {
-        let before = plain_view(&fleet(), now)?;
+        let before = fresh_fleet_view(Hints::default(), now)?;
         assert_eq!(rows_of(&before, ONE)[0].deadline_at, Timestamp(TUESDAY));
-        let view = view_of(&fleet(), Recorded::by_t().hints()?, now)?;
+        let view = fresh_fleet_view(Recorded::by_t().hints()?, now)?;
         let rows = spend_priority_rows(&view);
         let leaders: Vec<_> = rows
             .iter()
@@ -284,7 +302,7 @@ fn the_announced_reset_ranks_the_three_openai_accounts_first() -> Result<()> {
 #[test]
 fn each_time_form_sets_the_deadline_and_only_uncertain_forms_start_at_once() -> Result<()> {
     let start = |time, now| -> Result<(Timestamp, StartState)> {
-        let view = view_of(&fleet(), Recorded::new(time).hints()?, now)?;
+        let view = fresh_fleet_view(Recorded::new(time).hints()?, now)?;
         let row = row(&view, THREE)?;
         Ok((row.deadline_at, row.start))
     };
@@ -328,12 +346,30 @@ fn a_passed_hint_stops_ordering_and_reads_unconfirmed() -> Result<()> {
     assert_eq!(status(&during)?, HintStatus::Active);
     assert_eq!(row(&during, ONE)?.deadline_at, Timestamp(T));
 
-    let after = view_of(&fleet(), hints, T)?;
+    let after = fresh_fleet_view(hints, T)?;
     assert_eq!(status(&after)?, HintStatus::Unconfirmed);
-    assert_eq!(
-        spend_priority_rows(&after),
-        spend_priority_rows(&plain_view(&fleet(), T)?)
-    );
+    let plain_rows = spend_priority_rows(&fresh_fleet_view(Hints::default(), T)?);
+    let mut after_rows = spend_priority_rows(&after);
+    let covered = [ONE, TWO, THREE].map(Uuid::from_u128);
+    for (actual, baseline) in after_rows.iter_mut().zip(&plain_rows) {
+        if !covered.contains(&actual.account_id) {
+            continue;
+        }
+        assert!(actual.recommendation.contains("up to 70%"), "{actual:?}");
+        assert!(actual.start_by > baseline.start_by, "{actual:?}");
+        let pace = actual.required_pct_per_hour.ok_or("no reserve pace")?;
+        let full_pace = baseline.required_pct_per_hour.ok_or("no full pace")?;
+        assert!(pace > 0.0 && pace < full_pace, "{actual:?}");
+        actual.start_by = baseline.start_by;
+        actual.required_pct_per_hour = baseline.required_pct_per_hour;
+        actual.recommendation.clone_from(&baseline.recommendation);
+        for (step, baseline_step) in actual.steps.iter_mut().zip(&baseline.steps) {
+            assert!(step.recommendation.contains("up to 70%"), "{step:?}");
+            step.recommendation
+                .clone_from(&baseline_step.recommendation);
+        }
+    }
+    assert_eq!(after_rows, plain_rows);
     let text = text_of(&after);
     for shown in [
         "time passed · assumed refill",
@@ -409,7 +445,9 @@ fn a_hint_for_one_account_leaves_the_others_alone() -> Result<()> {
 fn a_capped_account_and_a_meter_without_a_window_keep_their_dates() -> Result<()> {
     let readings = vec![
         Reading::codex(ONE, "one@example.com", 1.0),
-        Reading::codex(TWO, "two@example.com", 100.0).reset(T - 6 * HOUR),
+        Reading::codex(TWO, "two@example.com", 100.0)
+            .fetched_at(ANNOUNCED)
+            .reset(T - 6 * HOUR),
         Reading::new(THREE, UsageProvider::ChatGpt, "three@example.com").with(
             "weekly",
             json!({"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 10.0}),
@@ -477,11 +515,16 @@ fn a_hint_moves_the_week_and_neither_the_session_nor_prepaid_credit() -> Result<
 
 #[test]
 fn an_account_stays_marked_when_an_earlier_window_wins_the_pick() -> Result<()> {
-    let readings = vec![Reading::codex(ONE, "one@example.com", 20.0).with(
-        "monthly",
-        json!({"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 50.0,
-                "resets_at": ANNOUNCED + 10 * HOUR, "window_seconds": 30 * DAY}),
-    )];
+    let readings = vec![
+        Reading::codex(ONE, "one@example.com", 20.0)
+            .fetched_at(ANNOUNCED)
+            .with("weekly", weekly_requests(20.0, TUESDAY))
+            .with(
+                "monthly",
+                json!({"kind": "consumption", "unit": "requests", "limit": 100.0, "used": 50.0,
+                    "resets_at": ANNOUNCED + 10 * HOUR, "window_seconds": 30 * DAY}),
+            ),
+    ];
     let view = view_of(&readings, Recorded::by_t().hints()?, ANNOUNCED)?;
     let row = row(&view, ONE)?;
     assert_eq!(row.deadline_at, Timestamp(ANNOUNCED + 10 * HOUR));
@@ -494,7 +537,11 @@ fn an_account_stays_marked_when_an_earlier_window_wins_the_pick() -> Result<()> 
 #[test]
 fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first() -> Result<()> {
     let plans = |expires: i64, used: f64, hinted: bool| -> Result<(Timestamp, Vec<String>)> {
-        let readings = vec![Reading::codex(ONE, "one@example.com", used).reset(expires)];
+        let readings = vec![
+            Reading::codex(ONE, "one@example.com", used)
+                .fetched_at(ANNOUNCED)
+                .reset(expires),
+        ];
         let view = if hinted {
             view_of(&readings, Recorded::by_t().hints()?, ANNOUNCED)?
         } else {
@@ -516,7 +563,9 @@ fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first
         assert!(!hinted.iter().any(kept), "{expires}: {hinted:?}");
     }
     for (expires, waits) in [(T + 2 * DAY - 1, false), (T + 2 * DAY, true)] {
-        let mut reading = Reading::codex(ONE, "one@example.com", 100.0).reset(expires);
+        let mut reading = Reading::codex(ONE, "one@example.com", 100.0)
+            .fetched_at(ANNOUNCED)
+            .reset(expires);
         for saved in &mut reading.resets {
             saved["remaining"] = json!(2);
         }
@@ -532,7 +581,7 @@ fn saved_resets_are_kept_until_after_the_expected_reset_unless_they_expire_first
         (&[25, 26, 27, 49], 2),
     ] {
         let reading = ends.iter().fold(
-            Reading::codex(ONE, "one@example.com", 100.0),
+            Reading::codex(ONE, "one@example.com", 100.0).fetched_at(ANNOUNCED),
             |reading, end| reading.reset(T + end * HOUR),
         );
         let view = view_of(&[reading], Recorded::by_t().hints()?, ANNOUNCED)?;
@@ -588,7 +637,11 @@ fn a_saved_reset_waits_for_the_end_of_a_hinted_range() -> Result<()> {
     let range = HintRange::new(Timestamp(T), Timestamp(until)).ok_or("range")?;
     let hints = Recorded::new(HintTime::Between(range)).hints()?;
     for (expires, kept) in [(until + DAY - 1, false), (until + DAY, true)] {
-        let readings = vec![Reading::codex(ONE, "one@example.com", 20.0).reset(expires)];
+        let readings = vec![
+            Reading::codex(ONE, "one@example.com", 20.0)
+                .fetched_at(ANNOUNCED)
+                .reset(expires),
+        ];
         let view = view_of(&readings, hints.clone(), ANNOUNCED)?;
         let waits = spend_plan(&view).iter().any(|plan| {
             plan.phases.iter().any(|phase| {
@@ -635,8 +688,9 @@ fn concealed_names_also_hide_the_note_and_the_link() -> Result<()> {
 fn a_model_window_keeps_the_mark_of_the_overall_week() -> Result<()> {
     let readings = vec![
         Reading::new(ONE, UsageProvider::Claude, "one@example.com")
-            .with("weekly", weekly(50.0, TUESDAY))
-            .with("opus", weekly(20.0, T - HOUR)),
+            .fetched_at(ANNOUNCED)
+            .with("weekly", weekly_requests(50.0, TUESDAY))
+            .with("opus", weekly_requests(20.0, T - HOUR)),
     ];
     let mut recorded = Recorded::by_t();
     recorded.provider = Provider::Claude;

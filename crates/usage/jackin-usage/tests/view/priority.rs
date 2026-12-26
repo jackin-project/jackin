@@ -277,21 +277,28 @@ fn spend_priority_orders_resets_and_quota_and_excludes_unusable_readings() {
         found,
         [
             (at(HOUR), SpendKind::ExpiringBalance, "failed"),
-            (at(4 * HOUR), SpendKind::ResetCredit, "mixed"),
             (at(4 * HOUR), SpendKind::ExpiringBalance, "mixed"),
+            (at(4 * HOUR), SpendKind::QuotaWindow, "mixed"),
             (at(4 * HOUR), SpendKind::QuotaWindow, "boundary"),
         ],
     );
     assert_eq!(rows[0].route, SpendRoute::ApiKey);
     assert_eq!(rows[0].recommendation, "Spend before Today 23:37 (stale)");
-    assert_eq!(rows[1].route, SpendRoute::RunningClient);
-    assert_eq!(rows[1].spendable, "Weekly 50% used");
+    assert_eq!(rows[2].route, SpendRoute::RunningClient);
+    assert_eq!(rows[2].spendable, "Weekly 50% used");
     assert_eq!(
-        rows[1].recommendation,
-        "1. Burn weekly until the claim; only ~4h of ~12h fits"
+        rows[2].recommendation,
+        "1. Burn weekly now at full pace; needs ~12h, 4h left"
     );
-    assert_eq!(rows[1].recommendation_tone, Tone::Crit);
-    assert_eq!(rows[2].route, SpendRoute::ApiKey);
+    let held = rows[2]
+        .steps
+        .iter()
+        .find(|step| step.kind == SpendKind::ResetCredit && step.deadline_at == at(4 * HOUR))
+        .expect("early ready bonus remains visible");
+    assert_eq!(held.spendable, "2 ready full resets");
+    assert!(held.recommendation.contains("at assumed pace"), "{held:?}");
+    assert_eq!(rows[2].recommendation_tone, Tone::Crit);
+    assert_eq!(rows[1].route, SpendRoute::ApiKey);
     assert_eq!(rows[3].spendable, "Ending soon 90% used");
 }
 
@@ -1406,7 +1413,7 @@ fn spend_priority_divides_stages_and_identifies_only_the_first_step() {
 
 #[test]
 fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
-    for (reset_at, quota_at, cutoff, quota_date, tone, burn) in [
+    for (reset_at, quota_at, cutoff, quota_date, tone, burn, fits) in [
         (
             at(54 * HOUR + 23 * 60),
             at(63 * HOUR + 23 * 60),
@@ -1414,6 +1421,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
             "Fri 14:00",
             Tone::Warn,
             "1. Burn weekly to the cap (~10h)",
+            true,
         ),
         (
             at(2 * HOUR),
@@ -1421,7 +1429,8 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
             "Wed 00:37",
             "Wed 12:37",
             Tone::Crit,
-            "1. Burn weekly until the claim; only ~2h of ~10h fits",
+            "1. Burn weekly; needs ~10h",
+            false,
         ),
     ] {
         let mut view = view(vec![account(
@@ -1433,9 +1442,21 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
         view.groups[0].name = "Provider with a very long display name";
         let rows = spend_priority_rows(&view);
         let burn = burn.to_owned();
-        let claim = format!("2. Claim by {cutoff}, then burn again (~24h)");
-        assert_eq!(rows[0].deadline_at, reset_at);
-        assert!(rows[0].deadline.ends_with(cutoff), "{rows:?}");
+        let (deadline, deadline_text, claim) = if fits {
+            (
+                reset_at,
+                cutoff,
+                format!("2. Claim by {cutoff}, then burn again (~24h)"),
+            )
+        } else {
+            (
+                quota_at,
+                quota_date,
+                format!("2. Cap misses {cutoff} at assumed pace"),
+            )
+        };
+        assert_eq!(rows[0].deadline_at, deadline);
+        assert!(rows[0].deadline.ends_with(deadline_text), "{rows:?}");
         assert_eq!(rows[0].spendable, "Weekly 59% used");
         assert_eq!(rows[0].recommendation, burn);
         assert_eq!(rows[0].recommendation_tone, tone);
@@ -1502,7 +1523,7 @@ fn spend_priority_burns_quota_before_an_earlier_colliding_reset() {
             vec![],
         ));
         let rows = spend_priority_rows(&view);
-        assert_eq!((rows[0].rank, rows[0].deadline_at), (1, reset_at));
+        assert_eq!((rows[0].rank, rows[0].deadline_at), (1, deadline));
         assert_eq!(
             (rows[1].rank, account_name(&rows[1])),
             (2, "due in the next stage")

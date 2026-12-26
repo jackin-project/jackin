@@ -9,13 +9,14 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
-use crate::state::LastOutcome;
+use crate::state::{FreshnessState, LastOutcome};
 
 use super::balances::{expiry_text, short_amount};
 use super::expected::{self, ExpectedMark};
+use super::first::{Reserve, reserve};
 use super::model::{
     AccountQuota, Currency, Fact, Meter, MeterTree, Note, ProviderGroup, ResetStatus, Role,
-    SHORT_ID, Unit, UsageView, UsedFraction,
+    SHORT_ID, Unit, UsageView, Used, UsedFraction,
 };
 use super::render::{self, Align, Cell, Ctx, Line, RowKind, Segment, Span, Tone};
 use super::resets::reset_credits;
@@ -105,15 +106,26 @@ pub struct SpendPriorityRow {
     pub spare: bool,
     pub steps: Vec<SpendPriorityStep>,
     pub expected: Option<ExpectedMark>,
+    pub assumed_cover: bool,
 }
 
 pub(super) struct Candidate {
     pub(super) row: SpendPriorityRow,
     account_spans: Vec<Span>,
     is_duplicate: bool,
+    hold_only: bool,
     sort_key: Timestamp,
     remaining: Remaining,
     pub(super) steps: Vec<Step>,
+    pub(super) allowance: Option<PlannedAllowance>,
+}
+
+pub(super) struct PlannedAllowance {
+    pub(super) key: String,
+    pub(super) reserve: Option<Reserve>,
+    pub(super) claim_by: Option<Timestamp>,
+    pub(super) target_used_percent: u8,
+    pub(super) cover_basis: CoverBasis,
 }
 
 #[derive(Clone, Copy)]
@@ -183,6 +195,9 @@ pub(super) struct Step {
     deadline_is_clock: bool,
     deadline_tone_override: Option<Tone>,
     pub(super) plan: String,
+    pub(super) on_hold: bool,
+    pub(super) clears_cover: bool,
+    pub(super) cover_basis: CoverBasis,
     plan_tone: Tone,
     pub(super) reset_credits: Vec<(usize, u128)>,
     pace: Option<Pace>,
@@ -205,7 +220,7 @@ impl Step {
     }
 
     fn waits(&self) -> bool {
-        self.kind == SpendKind::QuotaWindow && self.work.is_none()
+        self.kind == SpendKind::QuotaWindow && !self.on_hold && self.work.is_none()
     }
 
     fn job(&self, now: Timestamp) -> Option<Job> {
@@ -230,7 +245,12 @@ impl Step {
     }
 
     pub(super) fn required_rate(&self) -> Option<f64> {
-        self.pace.as_ref().and_then(Pace::required_rate)
+        self.required_rate_with_start().map(|(_, rate)| rate)
+    }
+
+    pub(super) fn required_rate_with_start(&self) -> Option<(Timestamp, f64)> {
+        let pace = self.pace.as_ref()?;
+        Some((pace.start, pace.required_rate()?))
     }
 
     pub(super) fn window(&self, now: Timestamp) -> (Timestamp, Timestamp) {
@@ -242,6 +262,15 @@ impl Step {
 
     fn working(mut self, work: Work) -> Self {
         self.work = Some(work);
+        self
+    }
+
+    fn on_hold(mut self) -> Self {
+        self.on_hold = true;
+        self.pace = None;
+        self.work = None;
+        self.shadow = None;
+        self.reset_credits.clear();
         self
     }
 
@@ -288,12 +317,16 @@ struct Quota<'a> {
     resets_at: Timestamp,
     used: f64,
     left: f64,
+    reserve: Option<Reserve>,
+    claim_by: Option<Timestamp>,
     budget: Budget,
     unlock: Option<Unlock>,
+    cover_basis: CoverBasis,
 }
 
 #[derive(Clone)]
 struct Limit {
+    starts_at: Option<Timestamp>,
     resets_at: Option<Timestamp>,
     room: f64,
 }
@@ -308,7 +341,10 @@ impl Budget {
         let mut active: Vec<&mut Limit> = self
             .limits
             .iter_mut()
-            .filter(|limit| limit.resets_at.is_none_or(|resets_at| resets_at > at))
+            .filter(|limit| {
+                limit.starts_at.is_none_or(|starts_at| starts_at <= at)
+                    && limit.resets_at.is_none_or(|resets_at| resets_at > at)
+            })
             .collect();
         let granted = active
             .iter()
@@ -502,8 +538,9 @@ pub(super) fn spend_priority_candidates(view: &UsageView) -> Vec<Candidate> {
         .flat_map(|(group, account)| account_candidate(view, group, account))
         .collect();
     candidates.sort_by(|left, right| {
-        left.sort_key
-            .cmp(&right.sort_key)
+        left.hold_only
+            .cmp(&right.hold_only)
+            .then_with(|| left.sort_key.cmp(&right.sort_key))
             .then_with(|| left.row.deadline_at.cmp(&right.row.deadline_at))
             .then_with(|| right.remaining.compare(&left.remaining))
             .then_with(|| left.row.kind.cmp(&right.row.kind))
@@ -540,7 +577,7 @@ fn balance_route(
     }
 }
 
-fn account_candidate(
+pub(super) fn account_candidate(
     view: &UsageView,
     group: &ProviderGroup,
     account: &AccountQuota,
@@ -556,12 +593,12 @@ fn account_candidate(
             SpendRoute::Browser => browser_balances.push(balance),
         }
     }
-    let (resets, quotas) = if failed {
-        (Vec::new(), Vec::new())
+    let (resets, mut held, quotas) = if failed {
+        (Vec::new(), Vec::new(), Vec::new())
     } else {
-        let resets = ready_resets(account, view.now);
-        let quotas = quota_windows(account, view.now, &resets);
-        (resets, quotas)
+        let (resets, held) = account_resets(view, group.provider, account);
+        let quotas = quota_windows(group.provider, account, view.now, &resets);
+        (resets, held, quotas)
     };
     let mut candidates = Vec::new();
     if quotas.len() > 1 {
@@ -580,16 +617,20 @@ fn account_candidate(
             } else {
                 (&[][..], &[][..])
             };
-            let steps = pool_steps(
+            let (mut steps, allowance) = pool_steps(
                 view,
+                group.provider,
                 account,
                 &quotas[pool_idx],
                 pool_resets,
                 pool_balances,
                 pool_unmatched,
             );
+            if Some(pool_idx) == extras_target {
+                steps.append(&mut held);
+            }
             let scope = pool_meters(account, &quotas[pool_idx]);
-            if let Some(candidate) = build_candidate(
+            if let Some(mut candidate) = build_candidate(
                 view,
                 group,
                 account,
@@ -597,11 +638,14 @@ fn account_candidate(
                 steps,
                 &scope,
             ) {
+                candidate.row.assumed_cover |= allowance.cover_basis == CoverBasis::SharedEstimate;
+                candidate.allowance = Some(allowance);
                 candidates.push(candidate);
             }
         }
-        if extras_target.is_none() && (!running_balances.is_empty() || !unmatched.is_empty()) {
-            let steps = standalone_steps(view, account, &running_balances, &unmatched);
+        if extras_target.is_none() {
+            let mut steps = standalone_steps(view, account, &running_balances, &unmatched);
+            steps.append(&mut held);
             if let Some(candidate) =
                 build_candidate(view, group, account, SpendRoute::RunningClient, steps, &[])
             {
@@ -609,15 +653,29 @@ fn account_candidate(
             }
         }
     } else {
-        let running_steps = match quotas.first() {
-            Some(quota) => quota_steps(view, account, quota, &running_balances, &resets),
-            None => standalone_steps(view, account, &running_balances, &resets),
+        let (mut running_steps, allowance) = match quotas.first() {
+            Some(quota) => {
+                let (steps, allowance) = quota_steps(
+                    view,
+                    group.provider,
+                    account,
+                    quota,
+                    &running_balances,
+                    &resets,
+                );
+                (steps, Some(allowance))
+            }
+            None => (
+                standalone_steps(view, account, &running_balances, &resets),
+                None,
+            ),
         };
+        running_steps.append(&mut held);
         let scope: Vec<&Meter> = match quotas.first() {
             Some(quota) if quota.meter.role != Role::Overall => pool_meters(account, quota),
             _ => account.meters().collect(),
         };
-        if let Some(candidate) = build_candidate(
+        if let Some(mut candidate) = build_candidate(
             view,
             group,
             account,
@@ -625,6 +683,10 @@ fn account_candidate(
             running_steps,
             &scope,
         ) {
+            candidate.row.assumed_cover |= allowance
+                .as_ref()
+                .is_some_and(|plan| plan.cover_basis == CoverBasis::SharedEstimate);
+            candidate.allowance = allowance;
             candidates.push(candidate);
         }
     }
@@ -879,10 +941,11 @@ fn build_candidate(
         .min()
         .unwrap_or(view.now);
     let spare = !steps.iter().any(Step::is_obligation);
+    let hold_only = steps.iter().all(|step| step.on_hold);
     let (mut steps, timeline) = arrange(view.now, steps);
     let has_window = steps.iter().any(|step| step.kind == SpendKind::QuotaWindow);
     let start_by = match timeline {
-        _ if has_window && may_land_now(view, scope) => view.now,
+        _ if has_window && !hold_only && may_land_now(view, scope) => view.now,
         Some(timeline) if !spare => timeline.start_by,
         _ => steps.iter().map(|step| step.deadline_at).min()?,
     };
@@ -893,7 +956,7 @@ fn build_candidate(
             let projected = scope
                 .iter()
                 .copied()
-                .filter(|meter| meter.expected.is_some())
+                .filter(|meter| meter.active_expected().is_some())
                 .min_by_key(|meter| meter.deadline())?;
             mark_of(projected).filter(|_| has_window)
         });
@@ -962,7 +1025,11 @@ fn build_candidate(
             parallel_count: 0,
             account_id: account.id,
             route,
-            start: timing.state(view.now),
+            start: if hold_only {
+                StartState::By
+            } else {
+                timing.state(view.now)
+            },
             start_by: timing.start_by,
             available_at: timing.available_at,
             kind: earliest.kind,
@@ -971,19 +1038,26 @@ fn build_candidate(
             spendable: first.plain_label.clone(),
             deadline,
             deadline_at: at,
-            run: String::new(),
+            run: if hold_only {
+                "hold".to_owned()
+            } else {
+                String::new()
+            },
             recommendation: first.plan.clone(),
             recommendation_tone: first.plan_tone,
             required_pct_per_hour,
             spare,
             steps: exported_steps,
             expected,
+            assumed_cover: first.cover_basis == CoverBasis::SharedEstimate,
         },
         account_spans,
         is_duplicate: account.is_duplicate(),
+        hold_only,
         sort_key: timing.key(view.now),
         remaining,
         steps,
+        allowance: None,
     })
 }
 
@@ -1037,7 +1111,9 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
     balances
 }
 
-fn spend_accounts(view: &UsageView) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
+pub(super) fn spend_accounts(
+    view: &UsageView,
+) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
     let mut seen = HashSet::new();
     view.groups
         .iter()
@@ -1126,6 +1202,61 @@ fn ready_resets(account: &AccountQuota, now: Timestamp) -> Vec<ReadyReset<'_>> {
         .collect()
 }
 
+pub(super) fn ready_reset_expiry(
+    account: &AccountQuota,
+    meter: &Meter,
+    now: Timestamp,
+) -> Option<Timestamp> {
+    reset_credits(account)
+        .filter(|credit| {
+            credit.status == ResetStatus::Ready
+                && credit.remaining > 0
+                && in_spend_horizon(credit.expires_at, now)
+                && reset_matches_meter(&credit.kind, meter)
+        })
+        .map(|credit| credit.expires_at)
+        .min()
+}
+
+fn claim_deadline(
+    account: &AccountQuota,
+    meter: &Meter,
+    now: Timestamp,
+    ready: &[ReadyReset<'_>],
+) -> Option<Timestamp> {
+    if !is_long_window(meter) || meter.rolled_over || !meter.live(now) {
+        return None;
+    }
+    let provider_end = meter.resets_at?;
+    let expected = meter.expected.as_ref().or_else(|| {
+        account
+            .expected
+            .as_ref()
+            .filter(|expected| expected::covers(meter, expected.at))
+    });
+    let held = expected
+        .filter(|expected| expected.status == expected::HintStatus::Active)
+        .map(|expected| held_ends(ready, meter, expected.time.end()));
+    matching_resets(ready, meter)
+        .map(|reset| reset.expires_at)
+        .find(|&at| {
+            at <= provider_end
+                && held.as_ref().is_none_or(|held| !held.contains(&at))
+                && assumed_cap_start(meter, at) >= now
+                && cap_within_cover(account, meter, at, now, Coverage::Known)
+        })
+}
+
+fn assumed_cap_start(meter: &Meter, due: Timestamp) -> Timestamp {
+    let need = Work::fraction(
+        1.0 - meter.fraction().get(),
+        timing::full_burn_secs(meter.window_secs),
+        due,
+    )
+    .secs;
+    Timestamp(due.0.saturating_sub(need))
+}
+
 fn matching_resets<'a, 'b>(
     resets: &'a [ReadyReset<'b>],
     meter: &'a Meter,
@@ -1195,7 +1326,7 @@ fn is_same_scope_exhausted_blocker(candidate: &Meter, other: &Meter, now: Timest
         && other.fraction().get() >= 1.0 - EPSILON
 }
 
-fn uncapped_blockers<'a>(
+pub(super) fn uncapped_blockers<'a>(
     account: &'a AccountQuota,
     candidate: &'a Meter,
     at: Timestamp,
@@ -1290,11 +1421,10 @@ struct Cover {
     unlock: Option<Unlock>,
 }
 
-fn limiting_meters<'a>(
+fn covering_meters<'a>(
     account: &'a AccountQuota,
     pool: &'a Meter,
     now: Timestamp,
-    resets: &'a [ReadyReset<'_>],
 ) -> impl Iterator<Item = &'a Meter> {
     account
         .meters()
@@ -1304,19 +1434,114 @@ fn limiting_meters<'a>(
                 || (other.role == Role::Scoped
                     && pool.role == Role::Scoped
                     && scoped_group(&other.key) == scoped_group(&pool.key));
-            let exhausted = other.fraction().get() >= 1.0 - EPSILON;
-            let long_cap =
-                pool.role == Role::Scoped && other.role == Role::Overall && is_long_window(other);
             !std::ptr::eq(other, pool)
                 && other.key != pool.key
                 && covers
                 && !other.rolled_over
                 && other.live(now)
-                && (exhausted || long_cap)
-                && !resets.iter().any(|reset| {
-                    reset_matches_meter(reset.kind, other) && reset_matches_meter(reset.kind, pool)
-                })
         })
+}
+
+#[derive(Clone, Copy)]
+enum Coverage {
+    Known,
+    Estimated,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CoverBasis {
+    Known,
+    CooldownEstimate,
+    SharedEstimate,
+}
+
+impl CoverBasis {
+    pub(super) fn is_estimate(self) -> bool {
+        self != Self::Known
+    }
+}
+
+fn fraction_only(pool: &Meter, other: &Meter) -> bool {
+    matches!(
+        (&pool.used, &other.used),
+        (Used::Fraction(_), Used::Fraction(_))
+    )
+}
+
+fn cover_basis(account: &AccountQuota, meter: &Meter, now: Timestamp) -> CoverBasis {
+    covering_meters(account, meter, now)
+        .filter(|other| fraction_only(meter, other))
+        .filter_map(|other| {
+            let long = is_long_window(other);
+            let shared = long && meter.role == Role::Scoped && other.role == Role::Overall;
+            let exhausted = other.fraction().get() >= 1.0 - EPSILON;
+            (shared || exhausted).then_some(if long {
+                CoverBasis::SharedEstimate
+            } else {
+                CoverBasis::CooldownEstimate
+            })
+        })
+        .max()
+        .unwrap_or(CoverBasis::Known)
+}
+
+impl Coverage {
+    fn fraction_from(self, pool: &Meter, other: &Meter, fraction: f64) -> Option<f64> {
+        pool.fraction_from(other, fraction).or_else(|| match self {
+            Self::Estimated if fraction_only(pool, other) => Some(fraction),
+            _ => None,
+        })
+    }
+}
+
+fn cap_within_cover(
+    account: &AccountQuota,
+    meter: &Meter,
+    at: Timestamp,
+    now: Timestamp,
+    coverage: Coverage,
+) -> bool {
+    let remaining = 1.0 - meter.fraction().get();
+    if remaining <= EPSILON {
+        return true;
+    }
+    let full = timing::full_burn_secs(meter.window_secs);
+    covering_meters(account, meter, now)
+        .filter(|other| {
+            other.fraction().get() >= 1.0 - EPSILON
+                || (other.role == Role::Overall && is_long_window(other))
+                || meter.fraction_from(other, 1.0).is_some()
+        })
+        .all(|other| {
+            let rollover = other.resets_at;
+            let (Some(room), Some(refill)) = (
+                coverage.fraction_from(meter, other, 1.0 - other.fraction().get()),
+                coverage.fraction_from(meter, other, 1.0),
+            ) else {
+                return false;
+            };
+            let current_until = rollover.map_or(at, |reset_at| reset_at.min(at));
+            let before = current_until.0.saturating_sub(now.0).max(0) as f64 / full as f64;
+            let after = timing::refill(at, rollover, full);
+            room.min(before) + refill.min(after) >= remaining - EPSILON
+        })
+}
+
+fn limiting_meters<'a>(
+    account: &'a AccountQuota,
+    pool: &'a Meter,
+    now: Timestamp,
+    resets: &'a [ReadyReset<'_>],
+) -> impl Iterator<Item = &'a Meter> {
+    covering_meters(account, pool, now).filter(move |other| {
+        let exhausted = other.fraction().get() >= 1.0 - EPSILON;
+        let long_cap =
+            pool.role == Role::Scoped && other.role == Role::Overall && is_long_window(other);
+        (exhausted || long_cap)
+            && !resets.iter().any(|reset| {
+                reset_matches_meter(reset.kind, other) && reset_matches_meter(reset.kind, pool)
+            })
+    })
 }
 
 fn capped_budget(
@@ -1324,15 +1549,39 @@ fn capped_budget(
     pool: &Meter,
     now: Timestamp,
     resets: &[ReadyReset<'_>],
+    reserve: Option<Reserve>,
 ) -> Budget {
     Budget {
         limits: limiting_meters(account, pool, now, resets)
-            .map(|other| Limit {
-                resets_at: other.deadline(),
-                room: 1.0 - other.fraction().get(),
+            .flat_map(|other| {
+                let room =
+                    Coverage::Estimated.fraction_from(pool, other, 1.0 - other.fraction().get());
+                let resets_at = room.and(other.resets_at);
+                let before = Limit {
+                    starts_at: None,
+                    resets_at,
+                    room: room.unwrap_or(0.0),
+                };
+                let after = resets_at.and_then(|at| {
+                    pool.fraction_from(other, 1.0).map(|room| Limit {
+                        starts_at: Some(at),
+                        resets_at: None,
+                        room,
+                    })
+                });
+                std::iter::once(before).chain(after)
             })
+            .chain(shared_limit(reserve))
             .collect(),
     }
+}
+
+fn shared_limit(reserve: Option<Reserve>) -> Option<Limit> {
+    reserve.and_then(Reserve::shared_room).map(|room| Limit {
+        starts_at: None,
+        resets_at: None,
+        room,
+    })
 }
 
 fn cover(
@@ -1341,6 +1590,7 @@ fn cover(
     resets_at: Timestamp,
     now: Timestamp,
     resets: &[ReadyReset<'_>],
+    reserve: Option<Reserve>,
 ) -> Cover {
     let full = timing::full_burn_secs(pool.window_secs);
     let mut cover = Cover {
@@ -1351,8 +1601,29 @@ fn cover(
     };
     for other in limiting_meters(account, pool, now, resets) {
         let exhausted = other.fraction().get() >= 1.0 - EPSILON;
-        let refill = timing::refill(resets_at, other.deadline(), full);
-        let headroom = 1.0 - other.fraction().get() + refill;
+        let (Some(room), Some(refill_limit)) = (
+            Coverage::Estimated.fraction_from(pool, other, 1.0 - other.fraction().get()),
+            Coverage::Estimated.fraction_from(pool, other, 1.0),
+        ) else {
+            cover.left = 0.0;
+            cover.ceiling = Some(0.0);
+            cover.hard_blocked = true;
+            continue;
+        };
+        let refill = if reserve.and_then(Reserve::target).is_some()
+            && !is_long_window(other)
+            && other.resets_at.is_some_and(|at| now < at && at < resets_at)
+        {
+            refill_limit
+        } else {
+            let timed_refill = timing::refill(resets_at, other.resets_at, full);
+            if fraction_only(pool, other) {
+                timed_refill
+            } else {
+                timed_refill.min(refill_limit)
+            }
+        };
+        let headroom = room + refill;
         cover.left = cover.left.min(headroom);
         cover.ceiling = Some(
             cover
@@ -1361,7 +1632,7 @@ fn cover(
         );
         if exhausted {
             cover.hard_blocked |= refill == 0.0;
-            if let Some(at) = other.deadline().filter(|&at| at > now && at < resets_at)
+            if let Some(at) = other.resets_at.filter(|&at| at > now && at < resets_at)
                 && cover.unlock.as_ref().is_none_or(|unlock| unlock.at < at)
             {
                 cover.unlock = Some(Unlock {
@@ -1375,6 +1646,7 @@ fn cover(
 }
 
 fn quota_windows<'a>(
+    provider: UsageProvider,
     account: &'a AccountQuota,
     now: Timestamp,
     resets: &[ReadyReset<'_>],
@@ -1384,57 +1656,103 @@ fn quota_windows<'a>(
         .iter()
         .filter_map(|tree| {
             tree.meters()
-                .filter_map(|meter| {
-                    let resets_at = meter.deadline()?;
-                    let used = meter.fraction().get();
-                    if !(is_long_window(meter)
-                        && !meter.rolled_over
-                        && in_spend_horizon(resets_at, now))
-                    {
-                        return None;
-                    }
-                    let has_reset = matching_resets(resets, meter).next().is_some();
-                    if used >= 1.0 - EPSILON {
-                        return (has_reset
-                            && !capped_blocked_by_limit(account, meter, resets_at, now, resets))
-                        .then(|| Quota {
-                            meter,
-                            resets_at,
-                            used,
-                            left: 0.0,
-                            budget: capped_budget(account, meter, now, resets),
-                            unlock: None,
-                        });
-                    }
-                    let cover = cover(account, meter, resets_at, now, resets);
-                    let usable = 1.0 - cover.left <= MAX_USED + EPSILON
-                        || (has_reset && !cover.hard_blocked);
-                    usable.then_some(Quota {
-                        meter,
-                        resets_at,
-                        used,
-                        left: cover.left,
-                        budget: Budget {
-                            limits: cover
-                                .ceiling
-                                .map(|room| Limit {
-                                    resets_at: None,
-                                    room,
-                                })
-                                .into_iter()
-                                .collect(),
-                        },
-                        unlock: cover.unlock,
-                    })
-                })
+                .filter_map(|meter| quota_window(provider, account, meter, now, resets))
                 .min_by(|left, right| {
-                    (left.resets_at, left.meter.role)
-                        .cmp(&(right.resets_at, right.meter.role))
+                    let priority = |quota: &Quota<'_>| {
+                        (
+                            quota
+                                .reserve
+                                .is_some_and(|reserve| reserve.target().is_none()),
+                            quota.claim_by.unwrap_or(quota.resets_at),
+                            quota.meter.role,
+                        )
+                    };
+                    priority(left)
+                        .cmp(&priority(right))
                         .then_with(|| right.left.total_cmp(&left.left))
                         .then_with(|| left.meter.name.cmp(&right.meter.name))
                 })
         })
         .collect()
+}
+
+fn quota_window<'a>(
+    provider: UsageProvider,
+    account: &'a AccountQuota,
+    meter: &'a Meter,
+    now: Timestamp,
+    resets: &[ReadyReset<'_>],
+) -> Option<Quota<'a>> {
+    let deadline = |window: &Meter| claim_deadline(account, window, now, resets);
+    let reserve = reserve(provider, account, meter, now, |window| {
+        deadline(window).is_some()
+    });
+    let claim_by = reserve
+        .is_none_or(Reserve::allows_cap)
+        .then(|| deadline(meter))
+        .flatten();
+    let resets_at = if claim_by.is_some() {
+        meter.resets_at
+    } else {
+        meter.deadline()
+    }?;
+    let used = meter.fraction().get();
+    if !(is_long_window(meter) && !meter.rolled_over && in_spend_horizon(resets_at, now)) {
+        return None;
+    }
+    let has_reset = matching_resets(resets, meter).next().is_some();
+    let cover_basis = cover_basis(account, meter, now);
+    if used >= 1.0 - EPSILON {
+        return (reserve.is_some()
+            || (has_reset && !capped_blocked_by_limit(account, meter, resets_at, now, resets)))
+        .then(|| Quota {
+            meter,
+            resets_at,
+            used,
+            left: 0.0,
+            reserve,
+            claim_by,
+            budget: capped_budget(account, meter, now, resets, reserve),
+            unlock: None,
+            cover_basis,
+        });
+    }
+    let cover = cover(account, meter, resets_at, now, resets, reserve);
+    let usable = 1.0 - cover.left <= MAX_USED + EPSILON || (has_reset && !cover.hard_blocked);
+    let left = if let Some(reserve) = reserve {
+        reserve.target().map_or(0.0, |target| {
+            cover.left.min(f64::from(target) / 100.0 - used).max(0.0)
+        })
+    } else {
+        cover.left
+    };
+    let include = match reserve {
+        None => usable,
+        Some(reserve) if reserve.target().is_some() => !cover.hard_blocked && left > EPSILON,
+        Some(_) => true,
+    };
+    include.then_some(Quota {
+        meter,
+        resets_at,
+        used,
+        left,
+        reserve,
+        claim_by,
+        budget: Budget {
+            limits: cover
+                .ceiling
+                .map(|room| Limit {
+                    starts_at: None,
+                    resets_at: None,
+                    room,
+                })
+                .into_iter()
+                .chain(shared_limit(reserve))
+                .collect(),
+        },
+        unlock: cover.unlock,
+        cover_basis,
+    })
 }
 
 fn plan_tone(view: &UsageView, due: Timestamp) -> Tone {
@@ -1545,7 +1863,7 @@ fn reset_use(account: &AccountQuota, reset: &ReadyReset<'_>, now: Timestamp) -> 
 }
 
 fn mark_of(meter: &Meter) -> Option<ExpectedMark> {
-    meter.expected.as_ref().map(|expected| ExpectedMark {
+    meter.active_expected().map(|expected| ExpectedMark {
         hint: expected.hint.clone(),
         kind: expected.kind,
         time: expected.time,
@@ -1555,7 +1873,7 @@ fn mark_of(meter: &Meter) -> Option<ExpectedMark> {
 
 fn may_land_now(view: &UsageView, scope: &[&Meter]) -> bool {
     scope.iter().any(|meter| {
-        meter.expected.as_ref().is_some_and(|expected| {
+        meter.active_expected().is_some_and(|expected| {
             expected.time.form() != HintForm::At
                 && seconds_left(view, expected.time.start())
                     <= timing::full_burn_secs(meter.window_secs)
@@ -1564,19 +1882,18 @@ fn may_land_now(view: &UsageView, scope: &[&Meter]) -> bool {
 }
 
 fn held_mark(
-    view: &UsageView,
     account: &AccountQuota,
+    ready: &[ReadyReset<'_>],
     reset: &ReadyReset<'_>,
 ) -> Option<ExpectedMark> {
     let expected = account.expected.as_ref()?;
-    let ready = ready_resets(account, view.now);
     account
         .meters()
         .chain(&account.hidden_meters)
         .find(|meter| {
             expected::covers(meter, expected.at)
                 && reset_matches_meter(reset.kind, meter)
-                && held_ends(&ready, meter, expected.time.end()).contains(&reset.expires_at)
+                && held_ends(ready, meter, expected.time.end()).contains(&reset.expires_at)
         })
         .map(|meter| ExpectedMark {
             hint: expected.hint.clone(),
@@ -1612,15 +1929,169 @@ fn held_reset_step(view: &UsageView, reset: &ReadyReset<'_>, mark: ExpectedMark)
     let from = mark.time.end();
     Step {
         expected: Some(mark),
-        ..reset_step(reset, (plan, Tone::Dim), Tone::Dim, None).available_from(from)
+        ..reset_step(reset, (plan, Tone::Dim), Tone::Dim, None)
+            .available_from(from)
+            .on_hold()
     }
 }
 
-fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyReset<'_>) -> Step {
-    if let Some(mark) = held_mark(view, account, reset) {
-        return held_reset_step(view, reset, mark);
+fn reserved_reset_step(view: &UsageView, reset: &ReadyReset<'_>, verify: bool) -> Step {
+    let deadline = deadline_date(view, reset.expires_at);
+    let plan = if verify {
+        format!("Wait for a fresh reading before claiming; expires {deadline}")
+    } else {
+        format!("Wait for a confirmed refill before reaching the cap to claim; expires {deadline}")
+    };
+    reset_step(reset, (plan, Tone::Warn), Tone::Warn, None).on_hold()
+}
+
+enum FirstCapBlock<'a> {
+    CappedUntilExpiry(&'a str),
+    AssumedPace,
+    Cover,
+}
+
+fn first_cap_block<'a>(
+    account: &'a AccountQuota,
+    meter: &'a Meter,
+    reset: &ReadyReset<'_>,
+    now: Timestamp,
+    ready: &[ReadyReset<'_>],
+) -> Option<FirstCapBlock<'a>> {
+    let at = reset.expires_at;
+    let before_rollover = meter.resets_at.is_none_or(|end| at <= end);
+    let exhausted = || {
+        covering_meters(account, meter, now).filter(|other| other.fraction().get() >= 1.0 - EPSILON)
+    };
+    let available_at = exhausted()
+        .filter(|other| !reset_matches_meter(reset.kind, other))
+        .try_fold(now, |available, other| {
+            let end = other
+                .resets_at
+                .filter(|&end| end < at)
+                .ok_or(other.name.as_str())?;
+            Ok(available.max(end))
+        });
+    let below_cap = meter.fraction().get() < 1.0 - EPSILON;
+    let block = if let Err(name) = available_at
+        && below_cap
+    {
+        FirstCapBlock::CappedUntilExpiry(name)
+    } else if before_rollover
+        && below_cap
+        && available_at.is_ok_and(|from| assumed_cap_start(meter, at) < from)
+    {
+        FirstCapBlock::AssumedPace
+    } else if !cover_basis(account, meter, now).is_estimate()
+        && !cap_within_cover(account, meter, at, now, Coverage::Known)
+    {
+        FirstCapBlock::Cover
+    } else {
+        return None;
+    };
+    let can_clear = ready.iter().any(|clearing| {
+        reset_matches_meter(clearing.kind, meter)
+            && exhausted().any(|cover| reset_matches_meter(clearing.kind, cover))
+    });
+    (!can_clear).then_some(block)
+}
+
+fn account_resets<'a>(
+    view: &UsageView,
+    provider: UsageProvider,
+    account: &'a AccountQuota,
+) -> (Vec<ReadyReset<'a>>, Vec<Step>) {
+    let resets = ready_resets(account, view.now);
+    if !matches!(account.freshness, FreshnessState::Fresh { .. }) {
+        let held = resets
+            .iter()
+            .map(|reset| reserved_reset_step(view, reset, true))
+            .collect();
+        return (Vec::new(), held);
     }
-    match reset_use(account, reset, view.now) {
+    let reserved: Vec<_> = account
+        .meters()
+        .chain(&account.hidden_meters)
+        .filter(|meter| !meter.rolled_over && meter.live(view.now))
+        .filter_map(|meter| {
+            reserve(provider, account, meter, view.now, |window| {
+                claim_deadline(account, window, view.now, &resets).is_some()
+            })
+            .filter(|state| !state.allows_cap())
+            .map(|state| (meter, state))
+        })
+        .collect();
+    let mut ready = Vec::new();
+    let mut held = Vec::new();
+    for reset in &resets {
+        let mut target_blocks = account
+            .meters()
+            .chain(&account.hidden_meters)
+            .filter(|meter| {
+                is_long_window(meter)
+                    && !meter.rolled_over
+                    && meter.live(view.now)
+                    && reset_matches_meter(reset.kind, meter)
+            })
+            .map(|meter| first_cap_block(account, meter, reset, view.now, &resets));
+        if let Some(Some(block)) = target_blocks.next()
+            && target_blocks.all(|block| block.is_some())
+        {
+            let deadline = deadline_date(view, reset.expires_at);
+            let plan = match block {
+                FirstCapBlock::CappedUntilExpiry(name) => {
+                    format!("Spare reset; {name} stays capped until after it expires, {deadline}")
+                }
+                FirstCapBlock::AssumedPace => format!("Cap misses {deadline} at assumed pace"),
+                FirstCapBlock::Cover => {
+                    format!("Wait for enough shared allowance to reach the cap; expires {deadline}")
+                }
+            };
+            let tone = urgent(seconds_left(view, reset.expires_at));
+            held.push(reset_step(reset, (plan, tone), tone, Some(tone)).on_hold());
+            continue;
+        }
+        let mut matching = reserved
+            .iter()
+            .filter(|(meter, _)| reset_matches_meter(reset.kind, meter))
+            .map(|(_, state)| *state)
+            .peekable();
+        let step = if matching.peek().is_none() {
+            held_mark(account, &resets, reset).map(|mark| held_reset_step(view, reset, mark))
+        } else {
+            let verify = matching.any(|state| state == Reserve::HoldFreshReading);
+            Some(if verify {
+                reserved_reset_step(view, reset, true)
+            } else if let Some(mark) = held_mark(account, &resets, reset) {
+                held_reset_step(view, reset, mark)
+            } else {
+                reserved_reset_step(view, reset, false)
+            })
+        };
+        if let Some(step) = step {
+            held.push(step);
+        } else {
+            ready.push(reset.clone());
+        }
+    }
+    (ready, held)
+}
+
+fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyReset<'_>) -> Step {
+    let awaiting_cap = account.meters().chain(&account.hidden_meters).any(|meter| {
+        meter.expected.is_some()
+            && meter.fraction().get() < 1.0 - EPSILON
+            && reset_matches_meter(reset.kind, meter)
+            && claim_deadline(account, meter, view.now, std::slice::from_ref(reset))
+                == Some(reset.expires_at)
+    });
+    if awaiting_cap {
+        let at = deadline_date(view, reset.expires_at);
+        let plan =
+            format!("Wait until this allowance reaches the cap before claiming; expires {at}");
+        return reset_step(reset, (plan, Tone::Warn), Tone::Warn, None).on_hold();
+    }
+    let mut step = match reset_use(account, reset, view.now) {
         ResetUse::Spare => buffer_reset_step(view, reset),
         ResetUse::Blocked { name, at, full } => {
             if let Some(at) = at.filter(|&at| at < reset.expires_at) {
@@ -1657,7 +2128,20 @@ fn unmatched_reset_step(view: &UsageView, account: &AccountQuota, reset: &ReadyR
             .working(work)
             .free()
         }
-    }
+    };
+    step.cover_basis = account
+        .meters()
+        .chain(&account.hidden_meters)
+        .filter(|meter| {
+            is_long_window(meter)
+                && !meter.rolled_over
+                && meter.live(view.now)
+                && reset_matches_meter(reset.kind, meter)
+        })
+        .map(|meter| cover_basis(account, meter, view.now))
+        .max()
+        .unwrap_or(CoverBasis::Known);
+    step
 }
 
 fn buffer_reset_step(view: &UsageView, reset: &ReadyReset<'_>) -> Step {
@@ -1707,11 +2191,31 @@ fn quota_pace(
 
 fn burn_plan(view: &UsageView, quota: &Quota<'_>, scope: &str) -> (String, Tone) {
     let need = quota.need();
+    if let Some(target) = quota.reserve.and_then(Reserve::target) {
+        let start = quota.unlock.as_ref().map_or(view.now, |unlock| unlock.at);
+        let left = quota.resets_at.0.saturating_sub(start.0);
+        let (warning, tone) = if need > left {
+            (
+                format!(", {} available", timing::span_text(left)),
+                Tone::Warn,
+            )
+        } else {
+            (String::new(), plan_tone(view, quota.resets_at))
+        };
+        return (
+            format!(
+                "Use {scope} up to {target}%; needs ~{} at assumed pace{warning}",
+                timing::span_text(need),
+            ),
+            tone,
+        );
+    }
     let left = seconds_left(view, quota.resets_at);
+    let burn = format!("Burn {scope}");
     if need > left {
         (
             format!(
-                "Burn {scope} now at full pace; needs ~{}, {} left",
+                "{burn} now at full pace; needs ~{}, {} left",
                 timing::span_text(need),
                 timing::span_text(left)
             ),
@@ -1719,7 +2223,7 @@ fn burn_plan(view: &UsageView, quota: &Quota<'_>, scope: &str) -> (String, Tone)
         )
     } else {
         (
-            format!("Burn {scope}; needs ~{}", timing::span_text(need)),
+            format!("{burn}; needs ~{}", timing::span_text(need)),
             plan_tone(view, quota.resets_at),
         )
     }
@@ -1758,11 +2262,12 @@ fn active_colliding_units(
         burn_plan(view, quota, &scope)
     };
     let pace = quota_pace(view, quota, collisions, None);
-    let mut primary_steps = vec![
-        quota_step(view, quota, name, plan, pace)
-            .working(quota.work(effective))
-            .shadowing(quota.refill_job()),
-    ];
+    let burn = quota_step(view, quota, name, plan, pace).working(quota.work(effective));
+    let mut primary_steps = vec![if quota.reserve.is_none() {
+        burn.shadowing(quota.refill_job())
+    } else {
+        burn
+    }];
     let (first_collisions, later_collisions) =
         collisions.split_at(collisions.partition_point(|claim| claim.reset.expires_at == cutoff));
     primary_steps.extend(
@@ -1822,15 +2327,18 @@ fn blocker_cleared_units(
         sort_at: clear_reset.expires_at,
         kind: UnitKind::Branch2Claim,
         order_pos,
-        steps: vec![claim_step(
-            view,
-            clear_reset,
-            format!(
-                "Claim by {} to lift the cap",
-                clock_at(view, clear_reset.expires_at)
-            ),
-            Work::claim(clear_reset.expires_at),
-        )],
+        steps: vec![Step {
+            clears_cover: true,
+            ..claim_step(
+                view,
+                clear_reset,
+                format!(
+                    "Claim by {} to lift the cap",
+                    clock_at(view, clear_reset.expires_at)
+                ),
+                Work::claim(clear_reset.expires_at),
+            )
+        }],
     }];
     let burn = StepUnit {
         sort_at: quota.resets_at,
@@ -2055,11 +2563,12 @@ fn capped_claim_units(
             sort_at: first.reset.expires_at,
             kind: UnitKind::Branch2Claim,
             order_pos,
-            steps: vec![
-                claim_step(view, &first.reset, claim_plan, first.work)
+            steps: vec![Step {
+                clears_cover: wait_until.is_none(),
+                ..claim_step(view, &first.reset, claim_plan, first.work)
                     .available_from(burn_start)
-                    .after_refill(quota.resets_at),
-            ],
+                    .after_refill(quota.resets_at)
+            }],
         });
     }
     let extras = claims
@@ -2137,11 +2646,12 @@ fn paired_pool_steps(
 
 fn quota_steps(
     view: &UsageView,
+    provider: UsageProvider,
     account: &AccountQuota,
     quota: &Quota<'_>,
     balances: &[Balance<'_>],
     resets: &[ReadyReset<'_>],
-) -> Vec<Step> {
+) -> (Vec<Step>, PlannedAllowance) {
     let pool_resets: Vec<_> = matching_resets(resets, quota.meter).cloned().collect();
     let unmatched_resets: Vec<_> = resets
         .iter()
@@ -2149,6 +2659,7 @@ fn quota_steps(
         .collect();
     pool_steps(
         view,
+        provider,
         account,
         quota,
         pool_resets,
@@ -2159,33 +2670,112 @@ fn quota_steps(
 
 fn pool_steps(
     view: &UsageView,
+    provider: UsageProvider,
     account: &AccountQuota,
     quota: &Quota<'_>,
     pool_resets: Vec<ReadyReset<'_>>,
     balances: &[Balance<'_>],
     unmatched_resets: &[&ReadyReset<'_>],
-) -> Vec<Step> {
-    let mut held = Vec::new();
-    let mut usable = Vec::new();
-    for reset in pool_resets {
-        match held_mark(view, account, &reset) {
-            Some(mark) => held.push((reset, mark)),
-            None => usable.push(reset),
-        }
+) -> (Vec<Step>, PlannedAllowance) {
+    let name = quota_name(account, quota.meter);
+    let scope = name.to_ascii_lowercase();
+    let hold = quota
+        .reserve
+        .and_then(|reserve| reserve.hold_message(&scope));
+    let steps: Vec<_> = if let Some(message) = hold {
+        let budget = quota_pace(view, quota, &[], None);
+        std::iter::once(quota_step(view, quota, name, (message, Tone::Warn), budget).on_hold())
+            .chain(balances.iter().map(|balance| balance_step(view, balance)))
+            .chain(
+                unmatched_resets
+                    .iter()
+                    .map(|reset| unmatched_reset_step(view, account, reset)),
+            )
+            .collect()
+    } else {
+        claimable_pool_steps(
+            view,
+            account,
+            quota,
+            &pool_resets,
+            balances,
+            unmatched_resets,
+        )
+    };
+    let claim_by = quota.claim_by.filter(|&at| {
+        steps.iter().any(|step| {
+            step.kind == SpendKind::ResetCredit
+                && step.carries_work()
+                && step.deadline_at == at
+                && pool_resets.iter().any(|reset| {
+                    reset.expires_at == at
+                        && step.reset_credits.iter().any(|&(number, _)| {
+                            reset
+                                .credits
+                                .iter()
+                                .any(|&(allocated, _)| number == allocated)
+                        })
+                })
+        })
+    });
+    if quota.claim_by.is_some() && claim_by.is_none() {
+        let (mut steps, allowance) =
+            if let Some(safe) = quota_window(provider, account, quota.meter, view.now, &[]) {
+                pool_steps(
+                    view,
+                    provider,
+                    account,
+                    &safe,
+                    Vec::new(),
+                    balances,
+                    unmatched_resets,
+                )
+            } else {
+                let resets: Vec<_> = unmatched_resets
+                    .iter()
+                    .map(|reset| (*reset).clone())
+                    .collect();
+                (
+                    standalone_steps(view, account, balances, &resets),
+                    PlannedAllowance {
+                        key: quota.meter.key.clone(),
+                        reserve: None,
+                        claim_by: None,
+                        target_used_percent: 0,
+                        cover_basis: CoverBasis::Known,
+                    },
+                )
+            };
+        steps.extend(
+            pool_resets
+                .iter()
+                .map(|reset| reserved_reset_step(view, reset, false)),
+        );
+        return (steps, allowance);
     }
-    let mut steps = claimable_pool_steps(view, account, quota, usable, balances, unmatched_resets);
-    steps.extend(
-        held.into_iter()
-            .map(|(reset, mark)| held_reset_step(view, &reset, mark)),
-    );
-    steps
+    let allowance = PlannedAllowance {
+        key: quota.meter.key.clone(),
+        reserve: quota.reserve,
+        claim_by: claim_by.filter(|&at| {
+            !quota.cover_basis.is_estimate()
+                || steps
+                    .iter()
+                    .any(|step| step.deadline_at == at && step.clears_cover)
+        }),
+        target_used_percent: (0..=100)
+            .rev()
+            .find(|&target| f64::from(target) / 100.0 <= quota.used + quota.left + EPSILON)
+            .unwrap_or(0),
+        cover_basis: quota.cover_basis,
+    };
+    (steps, allowance)
 }
 
 fn claimable_pool_steps(
     view: &UsageView,
     account: &AccountQuota,
     quota: &Quota<'_>,
-    pool_resets: Vec<ReadyReset<'_>>,
+    pool_resets: &[ReadyReset<'_>],
     balances: &[Balance<'_>],
     unmatched_resets: &[&ReadyReset<'_>],
 ) -> Vec<Step> {
@@ -2200,19 +2790,20 @@ fn claimable_pool_steps(
             account,
             quota,
             name,
-            &pool_resets,
+            pool_resets,
             balances,
             unmatched_resets,
         );
     }
-    if let Some((clear_idx, _)) = blocker_clearing_reset(account, quota, view.now, &pool_resets) {
-        let units = blocker_cleared_units(view, quota, name, &pool_resets, clear_idx, 0);
+    if let Some((clear_idx, _)) = blocker_clearing_reset(account, quota, view.now, pool_resets) {
+        let units = blocker_cleared_units(view, quota, name, pool_resets, clear_idx, 0);
         return paired_pool_steps(view, account, balances, unmatched_resets, units);
     }
     let scope = name.to_ascii_lowercase();
     let unlocks_at = quota.unlock.as_ref().map(|unlock| unlock.at);
     let (pre_unlock_resets, post_unlock_resets): (Vec<_>, Vec<_>) = pool_resets
-        .into_iter()
+        .iter()
+        .cloned()
         .partition(|reset| unlocks_at.is_some_and(|unlocks| reset.expires_at <= unlocks));
     let (near, mut buffers): (Vec<_>, Vec<_>) = post_unlock_resets
         .into_iter()
@@ -2240,26 +2831,37 @@ fn claimable_pool_steps(
             Tone::Dim
         };
         let pace = quota_pace(view, quota, &collisions, Some(unlock.at));
-        steps.push(
-            quota_step(
-                view,
-                quota,
-                name,
-                (
+        let (burn, _) = burn_plan(view, quota, &scope);
+        let step = quota_step(
+            view,
+            quota,
+            name,
+            (
+                if quota.reserve.is_some() {
+                    format!(
+                        "{} capped until {}; {burn}",
+                        unlock.name,
+                        clock_at(view, unlock.at)
+                    )
+                } else {
                     format!(
                         "{} capped until {}; then burn {scope} (~{})",
                         unlock.name,
                         clock_at(view, unlock.at),
                         timing::span_text(quota.need())
-                    ),
-                    tone,
-                ),
-                pace,
-            )
-            .working(quota.work(due))
-            .available_from(unlock.at)
-            .shadowing(quota.refill_job()),
-        );
+                    )
+                },
+                tone,
+            ),
+            pace,
+        )
+        .working(quota.work(due))
+        .available_from(unlock.at);
+        steps.push(if quota.reserve.is_none() {
+            step.shadowing(quota.refill_job())
+        } else {
+            step
+        });
         steps.extend(collisions.iter().map(|claim| {
             claim_again_step(view, claim, Some(unlock.at)).after_refill(quota.resets_at)
         }));
@@ -2329,6 +2931,9 @@ fn quota_step(
         deadline_is_clock: true,
         deadline_tone_override: None,
         plan,
+        on_hold: false,
+        clears_cover: false,
+        cover_basis: CoverBasis::Known,
         plan_tone,
         reset_credits: Vec::new(),
         pace: Some(pace),
@@ -2371,6 +2976,9 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
         deadline_is_clock: false,
         deadline_tone_override: Some(tone),
         plan: format!("Spend before {}", deadline_date(view, balance.expires_at)),
+        on_hold: false,
+        clears_cover: false,
+        cover_basis: CoverBasis::Known,
         plan_tone: tone,
         reset_credits: Vec::new(),
         pace: None,
@@ -2413,6 +3021,9 @@ fn reset_step(
         deadline_is_clock: false,
         deadline_tone_override,
         plan,
+        on_hold: false,
+        clears_cover: false,
+        cover_basis: CoverBasis::Known,
         plan_tone,
         reset_credits,
         pace: None,
@@ -2446,7 +3057,12 @@ fn urgent(remaining: i64) -> Tone {
     }
 }
 
-fn assign_ranks(mut candidates: &mut [Candidate]) {
+fn assign_ranks(candidates: &mut [Candidate]) {
+    let mut runnable: Vec<_> = candidates
+        .iter_mut()
+        .filter(|candidate| !candidate.hold_only && !candidate.row.assumed_cover)
+        .collect();
+    let mut candidates = runnable.as_mut_slice();
     let mut rank = 1;
     while let Some(leader) = candidates.first() {
         let leader_key = leader.sort_key;
@@ -2498,10 +3114,14 @@ fn section_lines(
 
 pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     let candidates = spend_priority_candidates(view);
-    let Some(last) = candidates.last() else {
+    if candidates.is_empty() {
         return expected::expected_lines(view, ctx.columns());
-    };
-    let rank_width = last.row.rank.to_string().len();
+    }
+    let rank_width = candidates
+        .iter()
+        .map(|candidate| candidate.row.rank.to_string().len())
+        .max()
+        .unwrap_or(1);
     let mut lines = vec![Line::of(vec![Span::strong(format!(
         "Spend first ({})",
         candidates.len()
@@ -2583,6 +3203,25 @@ fn tree_connector(index: usize, count: usize) -> Span {
     })
 }
 
+fn candidate_start(view: &UsageView, candidate: &Candidate) -> (String, Tone) {
+    let row = &candidate.row;
+    if candidate.hold_only {
+        ("hold".to_owned(), Tone::Warn)
+    } else if row.assumed_cover {
+        ("estimate".to_owned(), Tone::Warn)
+    } else {
+        start_text(view, row.start, row.start_by, row.available_at)
+    }
+}
+
+fn candidate_rank(candidate: &Candidate) -> String {
+    if candidate.hold_only || candidate.row.assumed_cover {
+        "—".to_owned()
+    } else {
+        candidate.row.rank.to_string()
+    }
+}
+
 fn narrow_lines(
     view: &UsageView,
     candidate: &Candidate,
@@ -2591,7 +3230,7 @@ fn narrow_lines(
 ) -> Vec<Line> {
     let row = &candidate.row;
     let first = &candidate.steps[0];
-    let rank = Span::strong(format!("  {:>rank_width$}  ", row.rank));
+    let rank = Span::strong(format!("  {:>rank_width$}  ", candidate_rank(candidate)));
     let indent_width = rank.width();
     let cells = [
         row.provider.as_str(),
@@ -2624,7 +3263,7 @@ fn narrow_lines(
     header.push(Span::plain(text::truncate(cells[2], widths[2])));
     let deadline = Deadline::new(view, first);
     let indent = " ".repeat(indent_width);
-    let (start, start_tone) = start_text(view, row.start, row.start_by, row.available_at);
+    let (start, start_tone) = candidate_start(view, candidate);
     let mut timing = vec![
         Span::plain(indent.clone()),
         Span::new(start, start_tone),
@@ -2725,9 +3364,9 @@ fn identity_cells(
         ),
         None => candidate.account_spans.clone(),
     };
-    let (start, start_tone) = start_text(view, row.start, row.start_by, row.available_at);
+    let (start, start_tone) = candidate_start(view, candidate);
     [
-        Cell::styled(row.rank.to_string(), Tone::Strong),
+        Cell::styled(candidate_rank(candidate), Tone::Strong),
         Cell::styled(start, start_tone),
         Cell::plain(&row.provider),
         Cell::from_spans(account_spans),

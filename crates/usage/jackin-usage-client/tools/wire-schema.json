@@ -240,6 +240,12 @@
           },
           "type": "array"
         },
+        "spend_first": {
+          "items": {
+            "$ref": "#/definitions/SpendFirst"
+          },
+          "type": "array"
+        },
         "spend_priority": {
           "items": {
             "$ref": "#/definitions/Spend"
@@ -1102,6 +1108,148 @@
         "start_by"
       ],
       "type": "object"
+    },
+    "SpendFirst": {
+      "properties": {
+        "account_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "accounts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "assumed_pct_per_hour": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "available_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hint_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/definitions/SpendFirstKind"
+        },
+        "pace": {
+          "$ref": "#/definitions/SpendFirstPace"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "required_pct_per_hour": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "required_rate_from": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/definitions/SpendFirstSource"
+        },
+        "start_by": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target_used_percent": {
+          "format": "uint8",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "until": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "used_percent": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "window": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "window_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "account_ids",
+        "accounts",
+        "kind",
+        "pace",
+        "provider",
+        "source"
+      ],
+      "type": "object"
+    },
+    "SpendFirstKind": {
+      "enum": [
+        "claim_reset",
+        "use_allowance",
+        "use_announced_allowance",
+        "use_refilled_allowance",
+        "hold_reserve",
+        "paid_fallback",
+        "verify_reading"
+      ],
+      "type": "string"
+    },
+    "SpendFirstPace": {
+      "enum": [
+        "not_measured"
+      ],
+      "type": "string"
+    },
+    "SpendFirstSource": {
+      "enum": [
+        "saved_reset",
+        "provider_window",
+        "observed_provider_refill",
+        "announced_reset",
+        "saved_paid_credit_balance",
+        "stale_reading"
+      ],
+      "type": "string"
     },
     "SpendKind": {
       "enum": [

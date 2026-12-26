@@ -264,11 +264,14 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   deadline_at: "timestamp",
   start_by: "timestamp",
   available_at: "timestamp",
+  required_rate_from: "timestamp",
   at: "timestamp",
   from: "timestamp",
   until: "timestamp",
   created_at: "timestamp",
   provider_resets_at: "timestamp",
+  target_used_percent: "percent",
+  used_percent: "percent",
   used_percent_before: "percent",
   used_percent_after: "percent",
   returned_percent: "percent",
@@ -295,6 +298,7 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   exponent: "exponent",
   usd: "amount",
   required_pct_per_hour: "round2",
+  assumed_pct_per_hour: "round2",
 };
 
 type ExtraKind = "text" | "bool" | DomainName;
@@ -390,6 +394,7 @@ const RESOURCES: ReadonlySet<string> = new Set([
 const EMAIL_PATH = "accounts.account.email";
 const LABEL_PATHS: ReadonlySet<string> = new Set([
   "accounts.account.label",
+  "spend_first.accounts",
   "spend_priority.account",
 ]);
 const DEFAULT_LABEL = "default";

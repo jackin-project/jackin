@@ -130,8 +130,7 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
                 if let Some(label) = labels.get(&account.id) {
                     listed[position].push(label.clone());
                 }
-                if evaluation.status != HintStatus::Active
-                    || !evaluation.hint.kind.moves_deadlines()
+                if !evaluation.hint.kind.moves_deadlines()
                     || evaluation.landed.contains(&account.id)
                 {
                     continue;
@@ -147,9 +146,12 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
                     kind: evaluation.hint.kind,
                     time,
                     at,
+                    status: evaluation.status,
                 };
                 project(account, &deadline, landing_starts(evaluation.hint), now);
-                if expected.as_ref().is_none_or(|other| at < other.at) {
+                if evaluation.status == HintStatus::Active
+                    && expected.as_ref().is_none_or(|other| at < other.at)
+                {
                     expected = Some(deadline);
                 }
             }
@@ -270,12 +272,20 @@ fn project(
         .flat_map(|tree| std::iter::once(&mut tree.root).chain(tree.children.iter_mut()))
         .chain(account.hidden_meters.iter_mut());
     for meter in meters {
-        let sooner = meter
-            .expected
-            .as_ref()
-            .is_none_or(|other| expected.at < other.at);
+        let sooner = meter.expected.as_ref().is_none_or(|other| {
+            (expected.status != HintStatus::Active, expected.at)
+                < (other.status != HintStatus::Active, other.at)
+        });
+        let since_rollover =
+            meter
+                .resets_at
+                .zip(meter.window_secs)
+                .is_some_and(|(end, seconds)| {
+                    end.0.saturating_sub(i64::from(seconds)) >= expected.at.0
+                });
         if sooner
             && covers(meter, expected.at)
+            && !since_rollover
             && !exhausted(meter)
             && !was_reset(resets, &meter.key, landing_from)
         {

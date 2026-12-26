@@ -21,6 +21,8 @@ pub(crate) struct Document {
     #[serde(default)]
     pub(crate) accounts: Vec<Account>,
     #[serde(default)]
+    pub(crate) spend_first: Vec<SpendFirst>,
+    #[serde(default)]
     pub(crate) spend_priority: Vec<Spend>,
     #[serde(default)]
     pub(crate) expected_resets: Vec<ExpectedReset>,
@@ -318,6 +320,31 @@ pub(crate) struct PeriodSpend {
     pub(crate) today: Option<BTreeMap<String, Num>>,
     pub(crate) this_week: Option<BTreeMap<String, Num>>,
     pub(crate) this_month: Option<BTreeMap<String, Num>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct SpendFirst {
+    #[cfg_attr(test, schemars(with = "crate::model::SpendFirstKind"))]
+    pub(crate) kind: String,
+    pub(crate) provider: String,
+    #[cfg_attr(test, schemars(with = "crate::model::SpendFirstSource"))]
+    pub(crate) source: String,
+    #[cfg_attr(test, schemars(with = "crate::model::SpendFirstPace"))]
+    pub(crate) pace: String,
+    pub(crate) account_ids: Vec<Uuid>,
+    pub(crate) accounts: Vec<String>,
+    pub(crate) window: Option<String>,
+    pub(crate) window_label: Option<String>,
+    pub(crate) until: Option<i64>,
+    pub(crate) start_by: Option<i64>,
+    pub(crate) available_at: Option<i64>,
+    pub(crate) target_used_percent: Option<u8>,
+    pub(crate) used_percent: Option<f64>,
+    pub(crate) required_pct_per_hour: Option<f64>,
+    pub(crate) required_rate_from: Option<i64>,
+    pub(crate) assumed_pct_per_hour: Option<f64>,
+    pub(crate) hint_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

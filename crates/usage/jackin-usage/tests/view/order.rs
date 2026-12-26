@@ -100,6 +100,27 @@ fn effective_left_is_negligible_when_the_overall_window_is_nearly_full() {
 }
 
 #[test]
+fn a_covering_capacity_estimate_does_not_count_as_parallel_work() -> Result<()> {
+    let estimated = covered(1, Vec::new(), weekly(0.60, 20 * DAY), gemini(0.50, 3 * DAY));
+    let ready = account(2, "ready", Vec::new(), vec![weekly(0.60, 3 * DAY)]);
+    let rows = spend_priority_rows(&view(vec![estimated, ready]));
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let advisory = rows
+        .iter()
+        .find(|row| row.assumed_cover)
+        .ok_or("estimate")?;
+    let runnable = rows
+        .iter()
+        .find(|row| account_name(row) == "ready")
+        .ok_or("ready row")?;
+    assert_eq!(advisory.start_by, runnable.start_by);
+    assert_eq!(advisory.rank, 0, "{rows:?}");
+    assert_eq!(runnable.rank, 1, "{rows:?}");
+    assert_eq!(runnable.parallel_count, 1, "{rows:?}");
+    Ok(())
+}
+
+#[test]
 fn effective_left_follows_the_overall_window_that_covers_the_pool() {
     let half = covered(1, Vec::new(), weekly(0.50, 3 * DAY), gemini(0.0, 3 * DAY));
     let days_earlier = covered(2, Vec::new(), weekly(0.99, DAY), gemini(0.0, 3 * DAY));
@@ -824,7 +845,7 @@ fn a_reset_for_the_scoped_pool_alone_promises_no_burn_while_the_overall_is_exhau
 fn a_blocked_reset_says_when_claiming_becomes_useful() {
     let far = Meter {
         window_secs: Some(30 * 86_400),
-        ..gemini(0.0, 20 * DAY)
+        ..gemini(0.8, 20 * DAY)
     };
     let rows = spend_priority_rows(&view(vec![covered(
         1,
@@ -846,7 +867,7 @@ fn a_blocked_reset_says_when_claiming_becomes_useful() {
 fn an_unmatched_reset_is_sized_by_the_window_it_restores() {
     let month = Meter {
         window_secs: Some(30 * 86_400),
-        ..gemini(0.0, 20 * DAY)
+        ..gemini(0.6, 20 * DAY)
     };
     let mut acc = covered(
         1,
@@ -898,25 +919,39 @@ fn a_session_reset_never_moves_a_weekly_start_earlier() {
 }
 
 #[test]
-fn a_reset_that_expires_before_the_burn_can_finish_says_how_much_fits() {
-    let rows = spend_priority_rows(&view(vec![account(
+fn a_reset_that_expires_before_the_burn_can_finish_is_held() {
+    let expires = at(30 * 60);
+    let provider_end = at(3 * DAY);
+    let view = view(vec![account(
         1,
         "short",
-        vec![reset("weekly", at(30 * 60), 1)],
+        vec![reset("weekly", expires, 1)],
         vec![weekly(0.0, 3 * DAY)],
-    )]));
+    )]);
+    let rows = spend_priority_rows(&view);
     assert_eq!(rows.len(), 1);
-    let steps: Vec<_> = rows[0]
-        .steps
-        .iter()
-        .map(|step| step.recommendation.as_str())
-        .collect();
-    assert_eq!(
-        steps[0],
-        "1. Burn weekly until the claim; only ~30m of ~24h fits"
+    assert_eq!(rows[0].deadline_at, provider_end);
+    let steps = &rows[0].steps;
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert_eq!(steps[0].recommendation, "1. Burn weekly; needs ~24h");
+    assert_eq!(steps[1].deadline_at, expires);
+    assert!(
+        steps[1].recommendation.contains("at assumed pace"),
+        "{steps:?}"
     );
-    assert!(steps[1].starts_with("2. Claim by"), "{steps:?}");
-    assert!(steps[1].ends_with("then burn again (~24h)"), "{steps:?}");
+
+    let plans = jackin_usage::view::spend_plan(&view);
+    use jackin_usage::view::ScheduleActionKind::{Burn, Hold};
+    let [burn, hold] = plans[0].phases.as_slice() else {
+        panic!("{plans:#?}");
+    };
+    assert_eq!(burn.kind, Burn);
+    assert_eq!(burn.ends_at, Some(provider_end));
+    assert!(burn.target_pct_per_hour.is_some_and(|rate| rate > 0.0));
+    assert_eq!(hold.kind, Hold);
+    assert_eq!(hold.ends_at, Some(expires));
+    assert!(hold.reset_credits.is_empty());
+    assert_eq!(hold.target_pct_per_hour, None);
 }
 
 #[test]

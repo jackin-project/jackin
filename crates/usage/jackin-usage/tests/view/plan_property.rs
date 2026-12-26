@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use jackin_usage::accounts::UsageProvider;
 use jackin_usage::view::{
     AccountSpendPlan, Note, ResetCredit, ResetStatus, Role, ScheduleActionKind, SchedulePhase,
-    spend_plan,
+    spend_plan, spend_priority_rows,
 };
 
 use super::schedule::{
@@ -145,7 +145,7 @@ fn scenario(seed: u64) -> Scenario {
     }
 }
 
-fn plan_for(case: &Scenario) -> Option<AccountSpendPlan> {
+fn planning_view(case: &Scenario) -> jackin_usage::view::UsageView {
     let mut notes = Vec::new();
     let resets: Vec<ResetCredit> = case
         .credits
@@ -190,8 +190,19 @@ fn plan_for(case: &Scenario) -> Option<AccountSpendPlan> {
             )],
         )
     };
-    let view = s_view(vec![s_group(UsageProvider::ChatGpt, vec![account])]);
-    spend_plan(&view).into_iter().next()
+    s_view(vec![s_group(UsageProvider::ChatGpt, vec![account])])
+}
+
+fn plan_for(case: &Scenario) -> Option<AccountSpendPlan> {
+    spend_plan(&planning_view(case)).into_iter().next()
+}
+
+fn cannot_reach_first_cap(case: &Scenario, credit: &Credit) -> bool {
+    let remaining = DAY - (case.used * DAY as f64).round() as i64;
+    !case.exhausted_overall
+        && credit.kind == "weekly"
+        && credit.expires <= case.rollover
+        && credit.expires < remaining
 }
 
 struct Sim<'a> {
@@ -308,6 +319,7 @@ impl Sim<'_> {
 
 struct Ledger {
     listed: BTreeMap<usize, u64>,
+    held: BTreeMap<i64, usize>,
     spent: Vec<i64>,
 }
 
@@ -337,6 +349,20 @@ impl Sim<'_> {
             }
             ScheduleActionKind::RedeemReset => self.redeem(phase, starts, ledger),
             ScheduleActionKind::SpendBalance => self.spend(phase, starts, ledger),
+            ScheduleActionKind::Hold => {
+                let expires = phase.ends_at.map(|at| at.0 - SCHEDULE_NOW.0);
+                if let Some(expires) = expires
+                    && phase.reset_credits.is_empty()
+                    && phase.target_pct_per_hour.is_none()
+                    && self.case.credits.iter().any(|credit| {
+                        credit.expires == expires && cannot_reach_first_cap(self.case, credit)
+                    })
+                {
+                    *ledger.held.entry(expires).or_default() += 1;
+                } else {
+                    self.errors.push(format!("unexpected hold: {phase:?}"));
+                }
+            }
         }
     }
 
@@ -397,10 +423,22 @@ impl Sim<'_> {
         {
             let number = credit.index + 1;
             let seen = ledger.listed.get(&number).copied().unwrap_or(0);
-            if seen != credit.remaining {
+            let expected = if cannot_reach_first_cap(self.case, credit) {
+                let held = ledger.held.get(&credit.expires).copied().unwrap_or(0);
+                if held != 1 {
+                    self.errors.push(format!(
+                        "infeasible reset {number} expires {} with {held} hold phases",
+                        credit.expires
+                    ));
+                }
+                0
+            } else {
+                credit.remaining
+            };
+            if seen != expected {
                 self.errors.push(format!(
-                    "reset {number} expires {} with {} credits and the plan lists {seen}",
-                    credit.expires, credit.remaining
+                    "reset {number} expires {}: expected {expected} executable or spare credits, found {seen}",
+                    credit.expires
                 ));
             }
         }
@@ -422,6 +460,7 @@ fn follow(case: &Scenario, start: i64, phases: &[SchedulePhase], strict: bool) -
     let mut sim = Sim::new(case, start, strict);
     let mut ledger = Ledger {
         listed: BTreeMap::new(),
+        held: BTreeMap::new(),
         spent: Vec::new(),
     };
     for phase in phases {
@@ -650,4 +689,25 @@ fn three_claims_around_burns_and_a_balance_are_met() {
         balances: vec![112 * HOUR],
         ..pinned(true, 0.0, 120 * HOUR)
     });
+}
+
+#[test]
+fn early_unreachable_grants_are_reported_beside_a_feasible_claim() {
+    let case = Scenario {
+        credits: vec![
+            credit("weekly", 3 * HOUR, 2, 0),
+            credit("weekly", 3 * HOUR, 1, 1),
+            credit("weekly", 2 * DAY, 1, 2),
+        ],
+        ..pinned(false, 0.5, 5 * DAY)
+    };
+    assert_follows(&case);
+    let rows = spend_priority_rows(&planning_view(&case));
+    let hold = rows[0]
+        .steps
+        .iter()
+        .find(|step| step.deadline_at == sat(3 * HOUR))
+        .expect("held credits in priority");
+    assert_eq!(hold.spendable, "3 ready weekly resets");
+    assert!(hold.recommendation.contains("assumed pace"), "{hold:?}");
 }

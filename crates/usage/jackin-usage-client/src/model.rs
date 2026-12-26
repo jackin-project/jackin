@@ -102,6 +102,29 @@ string_enum!(SpendKind {
     QuotaWindow => "quota_window",
 });
 
+string_enum!(SpendFirstKind {
+    ClaimReset => "claim_reset",
+    UseAllowance => "use_allowance",
+    UseAnnouncedAllowance => "use_announced_allowance",
+    UseRefilledAllowance => "use_refilled_allowance",
+    HoldReserve => "hold_reserve",
+    PaidFallback => "paid_fallback",
+    VerifyReading => "verify_reading",
+});
+
+string_enum!(SpendFirstSource {
+    SavedReset => "saved_reset",
+    ProviderWindow => "provider_window",
+    ObservedProviderRefill => "observed_provider_refill",
+    AnnouncedReset => "announced_reset",
+    SavedPaidCreditBalance => "saved_paid_credit_balance",
+    StaleReading => "stale_reading",
+});
+
+string_enum!(SpendFirstPace {
+    NotMeasured => "not_measured",
+});
+
 string_enum!(SpendRoute {
     RunningClient => "running_client",
     ApiKey => "api_key",
@@ -376,6 +399,27 @@ pub struct SpendStep {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SpendFirstAction {
+    pub kind: SpendFirstKind,
+    pub provider_name: String,
+    pub source: SpendFirstSource,
+    pub pace: SpendFirstPace,
+    pub account_ids: Vec<AccountId>,
+    pub account_labels: Vec<String>,
+    pub window: Option<String>,
+    pub window_label: Option<String>,
+    pub until: Option<UnixSeconds>,
+    pub start_by: Option<UnixSeconds>,
+    pub available_at: Option<UnixSeconds>,
+    pub target_used_percent: Option<u8>,
+    pub used_percent: Option<f64>,
+    pub required_pct_per_hour: Option<f64>,
+    pub required_rate_from: Option<UnixSeconds>,
+    pub assumed_pct_per_hour: Option<f64>,
+    pub hint_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct SpendPriority {
     pub rank: u32,
     pub parallel_count: u32,
@@ -419,6 +463,7 @@ pub struct RefreshSummary {
 pub struct Snapshot {
     pub generated_at: UnixSeconds,
     pub accounts: Vec<Account>,
+    pub spend_first: Vec<SpendFirstAction>,
     pub spend_priority: Vec<SpendPriority>,
     pub expected_resets: Vec<ExpectedReset>,
     pub providers: Vec<CatalogEntry>,

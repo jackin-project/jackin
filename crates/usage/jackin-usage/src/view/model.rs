@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use jackin_core::{HintId, HintKind, HintTime, Timestamp};
 use uuid::Uuid;
 
-use super::expected::ExpectedReset;
+use super::expected::{ExpectedReset, HintStatus};
 use super::observed::{AbsentWindow, ObservedReset};
 use crate::accounts::{EmailSource, UsageProvider, format_account_display};
 use crate::local::{LocalProfile, LocalTool};
@@ -99,6 +99,7 @@ pub struct ExpectedDeadline {
     pub kind: HintKind,
     pub time: HintTime,
     pub at: Timestamp,
+    pub status: HintStatus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -325,6 +326,22 @@ impl Meter {
         }
     }
 
+    pub(super) fn fraction_from(&self, covering: &Meter, fraction: f64) -> Option<f64> {
+        match (&self.used, &covering.used) {
+            (
+                Used::Amount { unit, limit, .. },
+                Used::Amount {
+                    unit: covering_unit,
+                    limit: covering_limit,
+                    ..
+                },
+            ) if unit == covering_unit => {
+                Some((fraction * covering_limit.get() / limit.get()).min(1.0))
+            }
+            _ => None,
+        }
+    }
+
     pub fn used_bp(&self) -> u16 {
         let scaled = (self.fraction().get() * BASIS_POINTS).round();
         (0..=10_000u16)
@@ -337,10 +354,16 @@ impl Meter {
     }
 
     pub fn deadline(&self) -> Option<Timestamp> {
-        match (self.resets_at, self.expected.as_ref()) {
+        match (self.resets_at, self.active_expected()) {
             (Some(resets_at), Some(expected)) => Some(resets_at.min(expected.at)),
             (resets_at, expected) => resets_at.or_else(|| expected.map(|expected| expected.at)),
         }
+    }
+
+    pub(super) fn active_expected(&self) -> Option<&ExpectedDeadline> {
+        self.expected
+            .as_ref()
+            .filter(|hint| hint.status == HintStatus::Active)
     }
 }
 

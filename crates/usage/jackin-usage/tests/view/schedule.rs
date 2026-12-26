@@ -725,7 +725,28 @@ fn the_target_rate_counts_the_burn_between_two_claims() {
 
     let early_first = two_weekly_credits(12 * HOUR, 2 * DAY);
     let plan = &spend_plan(&early_first)[0];
-    assert!((burn_phase_rate(plan).expect("rate") - 100.0 / 12.0).abs() < 0.01);
+    assert!((burn_phase_rate(plan).expect("rate") - 100.0 / 48.0).abs() < 0.01);
+    let phases = &plan.phases;
+    assert!(
+        phases.iter().any(|phase| {
+            phase.kind == ScheduleActionKind::Hold
+                && phase.ends_at == Some(sat(12 * HOUR))
+                && phase.reset_credits.is_empty()
+        }),
+        "{phases:#?}"
+    );
+    assert!(
+        phases.iter().any(|phase| {
+            phase.kind == ScheduleActionKind::RedeemReset
+                && phase.ends_at == Some(sat(2 * DAY))
+                && phase.reset_credits
+                    == [PhaseCredit {
+                        number: 2,
+                        count: 1,
+                    }]
+        }),
+        "{phases:#?}"
+    );
 }
 
 #[test]
@@ -1524,7 +1545,7 @@ fn blocked_by_a_weekly_that_resets_in(hours: i64) -> UsageView {
             1,
             vec![s_reset("gemini", sat(3 * DAY), 0)],
             s_meter("Weekly", Role::Overall, 1.0, sat(hours * HOUR)),
-            gemini_pool(0.0, sat(20 * DAY), 30),
+            gemini_pool(0.8, sat(20 * DAY), 30),
         )],
     )])
 }
