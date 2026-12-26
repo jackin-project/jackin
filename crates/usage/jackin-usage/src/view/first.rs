@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::model::{AccountQuota, Note, ProviderGroup, UsageView};
+use super::model::{AccountQuota, ProviderGroup, UsageView};
 use super::priority::{
     Candidate, SpendKind, canonical_accounts, clock_at, pace_text, spend_priority_candidates,
     start_text,
@@ -101,12 +101,8 @@ fn look_at(view: &UsageView, columns: usize) -> Vec<Vec<Part>> {
     let mut failed = Vec::new();
     let mut unread = Vec::new();
     let mut old = Vec::new();
-    let mut undated = Vec::new();
     for (group, account) in canonical_accounts(view) {
         let name = name_of(group, account);
-        if has_undated_balance(account) {
-            undated.push(name.clone());
-        }
         if matches!(account.outcome, LastOutcome::Failed { .. }) {
             failed.push(name);
             continue;
@@ -132,7 +128,6 @@ fn look_at(view: &UsageView, columns: usize) -> Vec<Vec<Part>> {
         ("failed reading", failed),
         ("never read", unread),
         ("old reading", old),
-        ("balance without an end date", undated),
     ]
     .into_iter()
     .filter(|(_, names)| !names.is_empty())
@@ -159,11 +154,4 @@ fn name_of(group: &ProviderGroup, account: &AccountQuota) -> String {
         .map(|span| span.text.as_str())
         .collect();
     format!("{} {}", group.name, identity.replace(" · ", " "))
-}
-
-fn has_undated_balance(account: &AccountQuota) -> bool {
-    account.notes.iter().any(|note| {
-        matches!(note, Note::Balance { key, amount, expires_at: None, .. }
-            if key != "payAsYouGo" && amount.is_finite() && *amount > 0.0)
-    })
 }

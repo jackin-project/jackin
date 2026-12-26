@@ -141,7 +141,6 @@ fn look_at_names_each_real_cause_and_nothing_else() {
         ("failed reading", "broken"),
         ("never read", "unread"),
         ("old reading", "old (1d 6h)"),
-        ("balance without an end date", "undated"),
     ] {
         let line = look.lines().find(|line| line.contains(cause));
         assert!(
@@ -149,8 +148,11 @@ fn look_at_names_each_real_cause_and_nothing_else() {
             "{cause}\n{text}"
         );
     }
-    assert_eq!(look.lines().count(), 4, "{text}");
-    assert!(!look.contains("good") && !look.contains("empty"), "{text}");
+    assert_eq!(look.lines().count(), 3, "{text}");
+    assert!(
+        !look.contains("good") && !look.contains("undated") && !look.contains("empty"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -197,4 +199,23 @@ fn each_window_row_shows_the_pace_it_needs_and_a_balance_shows_none() -> Result<
         assert!(!money.contains("%/h"), "{text}");
     }
     Ok(())
+}
+
+#[test]
+fn the_shown_pace_is_exact_on_a_tenth_and_rounds_up_above_it() {
+    for (left, shown) in [
+        (0.2, "0.2%/h"),
+        (0.200_000_05, "0.3%/h"),
+        (0.3, "0.3%/h"),
+        (0.100_000_05, "0.2%/h"),
+    ] {
+        let view = view(vec![account(
+            1,
+            "week",
+            Vec::new(),
+            vec![weekly(1.0 - left, 100 * HOUR)],
+        )]);
+        let text = render::plain(&spend_priority_lines(&view, &Ctx::new(160)));
+        assert!(text.contains(&format!("· {shown}")), "{left}: {text}");
+    }
 }

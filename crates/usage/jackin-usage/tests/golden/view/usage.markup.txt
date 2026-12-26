@@ -4,8 +4,6 @@
 [yellow]Look at  [/][yellow]old reading[/] · Google AI personal@example.com #a0000013 (1d 7h)
          OpenAI work@example.com (13h 57m) · Claude work@example.com (13h 57m)
          [dim]10 more[/]
-[yellow]         [/][yellow]balance without an end date[/] · OpenAI work@example.com
-         OpenAI home@example.com
 
 [bold]Needs attention (2)[/]
 [red]FAILING   [/]  Google AI · [bold]personal@example.com[/][dim] #a0000014[/]

@@ -728,15 +728,11 @@ fn plan_cells(shown: &str) -> Vec<String> {
     plans
 }
 
-fn without_pace(plan: &str) -> String {
-    plan.split_whitespace()
-        .filter(|word| *word != "·" && !word.ends_with("%/h"))
+fn without_dots(text: &str) -> String {
+    text.split_whitespace()
+        .filter(|word| *word != "·")
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn squash(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[test]
@@ -746,15 +742,28 @@ fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_c
     let expected: Vec<String> = rows
         .iter()
         .flat_map(|row| {
+            let window = row
+                .steps
+                .iter()
+                .position(|step| step.kind == SpendKind::QuotaWindow);
             row.steps.iter().enumerate().map(move |(index, step)| {
-                if index == 0 && row.route == SpendRoute::ApiKey {
-                    format!("[API key] {}", step.recommendation)
+                let route = if index == 0 && row.route == SpendRoute::ApiKey {
+                    "[API key] "
                 } else {
-                    step.recommendation.clone()
-                }
+                    ""
+                };
+                let pace = row
+                    .required_pct_per_hour
+                    .filter(|_| window == Some(index))
+                    .map_or(String::new(), |rate| {
+                        format!(" {:.1}%/h", (rate * 10.0).ceil() / 10.0)
+                    });
+                format!("{route}{}{pace}", step.recommendation)
             })
         })
         .collect();
+    let paced = expected.iter().filter(|plan| plan.ends_with("%/h")).count();
+    assert!(paced > 10, "{expected:?}");
     let mut drawn = Vec::new();
     for columns in (100..=200).step_by(5) {
         let lines = spend_priority_lines(&fleet, &Ctx::new(columns));
@@ -768,7 +777,7 @@ fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_c
             drawn.push(columns);
             let plans: Vec<_> = plan_cells(&shown)
                 .iter()
-                .map(|plan| without_pace(plan))
+                .map(|plan| without_dots(plan))
                 .collect();
             assert_eq!(plans, expected, "{columns} columns");
             for line in shown.lines().filter(|line| line.starts_with('│')) {
@@ -778,9 +787,9 @@ fn the_plan_stays_whole_at_every_width_and_the_block_layout_takes_over_when_it_c
                 }
             }
         } else {
-            let flat = squash(&shown);
+            let flat = without_dots(&shown);
             for plan in &expected {
-                assert!(flat.contains(&squash(plan)), "{columns}: {plan}");
+                assert!(flat.contains(plan.as_str()), "{columns}: {plan}");
             }
         }
     }

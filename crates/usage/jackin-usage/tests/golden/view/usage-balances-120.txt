@@ -5,7 +5,6 @@ Now      MiniMax · no email · Weekly 34% used · needs 7.9%/h until Wed 07:04
 Look at  never read · OpenAI API no email acct-a
          old reading · Google AI personal@example.com #a0000013 (1d 7h) · OpenAI work@example.com (13h 57m)
          Claude work@example.com (13h 57m) · 10 more
-         balance without an end date · OpenAI work@example.com · OpenAI home@example.com
 
 Needs attention (3)
 FAILING     Google AI · personal@example.com #a0000014

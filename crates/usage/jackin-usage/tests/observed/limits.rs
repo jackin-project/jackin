@@ -186,9 +186,10 @@ fn a_plan_name_that_is_too_long_fails_the_reading() -> Result<()> {
 fn a_reading_that_is_too_large_as_a_whole_fails() -> Result<()> {
     let mut reading = Reading::weekly(50.0, FAR);
     let story = Story::begin(UsageProvider::ChatGpt, FULL, &reading)?;
+    let last = stored(&story)?;
     reading.0["kept"] = json!("k".repeat(5 << 20));
     assert!(story.then(EMPTY, &reading).is_err());
-    assert_eq!(stored(&story)?.get("kept"), None);
+    assert_eq!(stored(&story)?, last);
     Ok(())
 }
 

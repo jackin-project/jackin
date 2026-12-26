@@ -2567,7 +2567,7 @@ pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
 }
 
 pub(super) fn pace_text(rate: f64) -> String {
-    format!("{:.1}%/h", (rate * 10.0 - 1e-6).ceil() / 10.0)
+    format!("{:.1}%/h", (rate * 10.0 - 1e-9).ceil() / 10.0)
 }
 
 fn plan_parts(candidate: &Candidate, index: usize) -> Vec<Part> {

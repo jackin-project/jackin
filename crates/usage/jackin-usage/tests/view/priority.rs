@@ -1747,15 +1747,20 @@ fn spend_priority_collision_step_one_uses_earlier_of_quota_and_reset() {
         vec![reset("weekly", at(28 * HOUR), 1)],
         vec![meter("Weekly", Role::Overall, 0.59, Some(at(4 * HOUR)))],
     )]);
-    let lines = spend_priority_lines(&view, &Ctx::new(200));
-    let rows = table_body(&lines);
+    let lines = spend_priority_lines(&view, &Ctx::new(160));
+    let rows = joined_body(&lines);
     assert_eq!(
         rows[0][7],
         "1. Burn weekly now at full pace; needs ~10h, 4h left · 10.3%/h"
     );
-    assert_span(&lines[7], &rows[0][7], Tone::Crit);
+    assert_span(
+        &lines[7],
+        "1. Burn weekly now at full pace; needs ~10h, 4h left",
+        Tone::Crit,
+    );
+    assert_span(&lines[8], "10.3%/h", Tone::Crit);
     assert_eq!(rows[1][7], "2. Claim by Thu 02:37, then burn again (~24h)");
-    assert_span(&lines[8], &rows[1][7], Tone::Warn);
+    assert_span(&lines[9], &rows[1][7], Tone::Warn);
 }
 
 #[test]
