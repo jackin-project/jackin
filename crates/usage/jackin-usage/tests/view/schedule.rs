@@ -1524,7 +1524,7 @@ fn blocked_by_a_weekly_that_resets_in(hours: i64) -> UsageView {
             1,
             vec![s_reset("gemini", sat(3 * DAY), 0)],
             s_meter("Weekly", Role::Overall, 1.0, sat(hours * HOUR)),
-            gemini_pool(0.0, sat(20 * DAY), 30),
+            gemini_pool(1.0, sat(20 * DAY), 30),
         )],
     )])
 }

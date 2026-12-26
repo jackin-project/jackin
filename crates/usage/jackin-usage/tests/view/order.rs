@@ -872,7 +872,7 @@ fn a_reset_for_the_scoped_pool_alone_promises_no_burn_while_the_overall_is_exhau
 fn a_blocked_reset_says_when_claiming_becomes_useful() {
     let far = Meter {
         window_secs: Some(30 * 86_400),
-        ..gemini(0.0, 20 * DAY)
+        ..gemini(1.0, 20 * DAY)
     };
     let rows = spend_priority_rows(&view(vec![covered(
         1,
@@ -894,7 +894,7 @@ fn a_blocked_reset_says_when_claiming_becomes_useful() {
 fn an_unmatched_reset_is_sized_by_the_window_it_restores() {
     let month = Meter {
         window_secs: Some(30 * 86_400),
-        ..gemini(0.0, 20 * DAY)
+        ..gemini(1.0, 20 * DAY)
     };
     let mut acc = covered(
         1,

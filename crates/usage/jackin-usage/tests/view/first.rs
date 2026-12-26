@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_usage::accounts::{FailureKind, UsageProvider};
+use jackin_usage::export::SpendPriorityExport;
 use jackin_usage::state::{FreshnessState, LastOutcome};
 use jackin_usage::view::render;
 use jackin_usage::view::{
-    AccountQuota, Ctx, Currency, Meter, Role, Unit, UsageView, spend_priority_lines,
-    spend_summary_lines,
+    AccountQuota, Ctx, Currency, Meter, MeterTree, Role, ScheduleActionKind, Unit, UsageView,
+    spend_plan, spend_plan_lines, spend_priority_lines, spend_priority_rows, spend_summary_lines,
 };
 
 use super::priority::{account, at, balance, balance_with_key, meter, provider_view, reset, view};
@@ -291,4 +292,132 @@ fn a_saved_reset_is_claimed_only_at_the_cap_or_when_it_would_be_lost() {
     let saved = vec![reset("full", at(HOUR), 1)];
     let unknown = summary(&view(vec![account(1, "saver", saved, Vec::new())]), 160);
     assert!(!unknown.contains("Claim"), "{unknown}");
+}
+
+fn saver(used: f64, expires: i64) -> UsageView {
+    let month = Meter {
+        window_secs: Some(30 * 86_400),
+        ..meter("Monthly", Role::Overall, used, Some(at(20 * DAY)))
+    };
+    let saved = vec![reset("full", at(expires), 1)];
+    view(vec![account(1, "saver", saved, vec![month])])
+}
+
+fn advice(view: &UsageView) -> Result<String> {
+    let rows = spend_priority_rows(view);
+    let plans = spend_plan(view);
+    let step = &rows[0].steps[0].recommendation;
+    let phase = &plans[0].phases[0];
+    let exported = serde_json::to_value(SpendPriorityExport::from(rows[0].clone()))?;
+    assert_eq!(exported["recommendation"], step.as_str());
+    assert_eq!(&phase.summary, step);
+    assert_eq!(phase.kind, ScheduleActionKind::RedeemReset);
+    for lines in [
+        spend_priority_lines(view, &Ctx::new(99)),
+        spend_plan_lines(view, &Ctx::new(99)),
+    ] {
+        let text = render::plain(&lines);
+        let words: Vec<_> = text.split_whitespace().collect();
+        assert!(words.join(" ").contains(step.as_str()), "{text}");
+    }
+    Ok(step.clone())
+}
+
+#[test]
+fn every_report_says_to_use_the_window_before_the_saved_reset() -> Result<()> {
+    let unused = saver(0.0, 2 * DAY);
+    assert_eq!(
+        advice(&unused)?,
+        "Burn monthly first; expires before the window is used up, claim last, by Thu 22:37"
+    );
+    assert_eq!(
+        spend_plan(&unused)[0].phases[0].starts_at,
+        at(2 * DAY - HOUR)
+    );
+
+    let enough = saver(0.5, 3 * DAY);
+    assert_eq!(
+        advice(&enough)?,
+        "Burn monthly first, then claim at the cap, by Fri 22:37"
+    );
+    let starts_at = spend_plan(&enough)[0].phases[0].starts_at;
+    assert!(
+        starts_at > at(2 * DAY) && starts_at < at(3 * DAY),
+        "{starts_at:?}"
+    );
+
+    let short = saver(0.5, 3 * HOUR);
+    assert_eq!(
+        advice(&short)?,
+        "Burn monthly first; expires before the window is used up, claim last, by Wed 01:37"
+    );
+    assert_eq!(spend_plan(&short)[0].phases[0].starts_at, at(2 * HOUR));
+
+    assert_eq!(
+        advice(&saver(1.0, 2 * DAY))?,
+        "Claim by Thu 22:37, then burn (~4d 7h)"
+    );
+    let saved = vec![reset("full", at(2 * DAY), 1)];
+    let unknown = view(vec![account(1, "saver", saved, Vec::new())]);
+    assert_eq!(
+        advice(&unknown)?,
+        "Used share unknown; look at it before you claim, by Thu 22:37"
+    );
+    assert!(
+        summary(&unknown, 160)
+            .contains("Look at  saved reset with an unknown used share · Claude no email saver")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_full_reset_waits_when_only_a_model_window_is_used_up() {
+    let mut capped_model = account(
+        1,
+        "model",
+        vec![reset("full", at(3 * DAY), 1)],
+        vec![weekly(0.4, 5 * DAY)],
+    );
+    capped_model.meter_trees[0].children.push(Meter {
+        key: "fable".to_owned(),
+        name: "Fable weekly".to_owned(),
+        role: Role::Scoped,
+        ..weekly(1.0, 4 * DAY)
+    });
+    let view = view(vec![capped_model]);
+    let rows = spend_priority_rows(&view);
+    assert_eq!(rows[0].spendable, "Weekly 40% used", "{rows:?}");
+    assert!(!summary(&view, 160).contains("Claim"));
+}
+
+#[test]
+fn a_reset_behind_another_used_up_window_waits_and_is_not_claimed_unused() -> Result<()> {
+    let blocked = |used| {
+        let mut both = account(
+            1,
+            "both",
+            vec![reset("gemini", at(3 * DAY), 1)],
+            vec![weekly(1.0, DAY)],
+        );
+        both.meter_trees.push(MeterTree {
+            root: Meter {
+                key: "gemini-weekly".to_owned(),
+                name: "Gemini weekly".to_owned(),
+                role: Role::Scoped,
+                window_secs: Some(30 * 86_400),
+                ..weekly(used, 20 * DAY)
+            },
+            children: Vec::new(),
+        });
+        view(vec![both])
+    };
+    assert_eq!(
+        advice(&blocked(0.0))?,
+        "Wait until Weekly resets Wed 22:37, then burn gemini weekly first, claim last, by Fri 22:37"
+    );
+    assert_eq!(
+        advice(&blocked(1.0))?,
+        "Claim after Weekly resets Wed 22:37, by Fri 22:37"
+    );
+    Ok(())
 }

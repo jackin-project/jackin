@@ -1092,20 +1092,20 @@ fn spend_priority_standalone_balance_and_reset_recommendations_follow_matrix() {
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(DAY), 1)],
-            "Claim by Wed 22:37, then burn (~24h)",
-            Tone::Crit,
+            "Used share unknown; look at it before you claim, by Wed 22:37",
+            Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(3 * DAY), 1)],
-            "Claim by Fri 22:37, then burn (~24h)",
+            "Used share unknown; look at it before you claim, by Fri 22:37",
             Tone::Warn,
         ),
         (
             UsageProvider::Claude,
             vec![reset("weekly", at(14 * DAY), 1)],
-            "Claim by 8 Dec 22:37, then burn (~24h)",
-            Tone::Plain,
+            "Used share unknown; look at it before you claim, by 8 Dec 22:37",
+            Tone::Dim,
         ),
     ];
     for (provider, notes, expected, tone) in cases {
@@ -1663,17 +1663,29 @@ fn spend_priority_merges_ready_reset_groups_with_balances_without_quota() {
     );
     let lines = spend_priority_lines(&view, &Ctx::new(160));
     let rows = table_body(&lines);
+    let spendable: Vec<_> = rows
+        .iter()
+        .map(|row| row[4].as_str())
+        .filter(|cell| !cell.is_empty())
+        .collect();
     assert_eq!(
-        rows.iter()
-            .map(|row| (row[4].as_str(), row[7].as_str()))
+        spendable,
+        [
+            "25 USD · Credit",
+            "├─ 1 ready limit reset",
+            "└─ 3 ready weekly resets"
+        ]
+    );
+    let steps = &spend_priority_rows(&view)[0].steps;
+    assert_eq!(
+        steps
+            .iter()
+            .map(|step| step.recommendation.as_str())
             .collect::<Vec<_>>(),
         [
-            ("1 ready limit reset", "1. Claim by 23:37, then burn (~24h)"),
-            ("├─ 25 USD · Credit", "2. Spend before Thu 22:37"),
-            (
-                "└─ 3 ready weekly resets",
-                "3. Claim by Thu 22:37, then burn (~3d 0h)"
-            ),
+            "1. Spend before Thu 22:37",
+            "2. Used share unknown; look at it before you claim, by 23:37",
+            "3. Used share unknown; look at it before you claim, by Thu 22:37",
         ]
     );
 }
@@ -1778,15 +1790,15 @@ fn spend_priority_keeps_unmatched_ready_resets_when_balances_exist() {
         )],
     );
     let rows = spend_priority_rows(&view);
-    assert_eq!(rows[0].kind, SpendKind::ResetCredit);
-    assert_eq!(rows[0].deadline_at, at(HOUR));
+    assert_eq!(rows[0].kind, SpendKind::ExpiringBalance);
+    assert_eq!(rows[0].deadline_at, at(2 * HOUR));
     assert_eq!(
         rows[0]
             .steps
             .iter()
             .map(|step| step.spendable.as_str())
             .collect::<Vec<_>>(),
-        ["1 ready spark reset", "25 USD · Booster", "Weekly 59% used"]
+        ["25 USD · Booster", "Weekly 59% used", "1 ready spark reset"]
     );
 }
 

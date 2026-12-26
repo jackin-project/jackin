@@ -1,16 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use super::model::{AccountQuota, Meter, ProviderGroup, Role, UsageView};
+use super::model::{AccountQuota, ProviderGroup, UsageView};
 use super::priority::{
-    Candidate, DAY, SpendKind, SpendRoute, Step, canonical_accounts, clock_at, is_long_window,
-    pace_text, reset_matches_meter, route_plan_prefix, spend_priority_candidates, start_text,
-    windows_start_now,
+    Candidate, ClaimRule, DAY, SpendKind, SpendRoute, Step, canonical_accounts, clock_at,
+    pace_text, route_plan_prefix, spend_priority_candidates, start_text, windows_start_now,
 };
 use super::render::{Ctx, Line, Span, Tone};
-use super::resets::reset_credits;
 use super::text::{self, Part};
-use super::timing::{self, StartState};
+use super::timing::StartState;
 use crate::state::{FreshnessState, LastOutcome};
 
 const TAG_WIDTH: usize = 9;
@@ -24,7 +22,7 @@ pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         let found: Vec<_> = candidate
             .steps
             .iter()
-            .filter_map(|step| Some((step, claim_reason(view, candidate, step)?)))
+            .filter_map(|step| Some((step, claim_reason(view, step)?)))
             .collect();
         let is_claimed = !found.is_empty();
         claims.extend(
@@ -59,7 +57,11 @@ pub fn spend_summary_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
     [
         ("Now", Tone::Strong, now),
         ("Claim", Tone::Strong, claims),
-        ("Look at", Tone::Warn, look_at(view, ctx.columns())),
+        (
+            "Look at",
+            Tone::Warn,
+            look_at(view, &candidates, ctx.columns()),
+        ),
     ]
     .into_iter()
     .flat_map(|(tag, tone, entries)| tagged(tag, tone, &entries, ctx.columns()))
@@ -106,43 +108,20 @@ enum ClaimReason {
     ExpiresFirst,
 }
 
-fn claim_reason(view: &UsageView, candidate: &Candidate, step: &Step) -> Option<ClaimReason> {
-    if step.kind != SpendKind::ResetCredit {
-        return None;
+fn claim_reason(view: &UsageView, step: &Step) -> Option<ClaimReason> {
+    let (rule, _) = step.claim?;
+    let is_open = step.carries_work() && step.available_at.is_none_or(|at| at <= view.now);
+    let is_last_day = step.deadline_at.0.saturating_sub(view.now.0) <= DAY;
+    match rule {
+        ClaimRule::Capped => is_open.then_some(ClaimReason::Capped),
+        ClaimRule::ExpiresFirst { is_used: true } => {
+            is_last_day.then_some(ClaimReason::ExpiresFirst)
+        }
+        ClaimRule::ExpiresFirst { is_used: false }
+        | ClaimRule::UseFirst
+        | ClaimRule::ShortWindow
+        | ClaimRule::Unknown => None,
     }
-    let (_, account) = view.account(candidate.row.account_id)?;
-    let (number, _) = step.reset_credits.first()?;
-    let credit = reset_credits(account).find(|credit| credit.number() == *number)?;
-    let matching: Vec<&Meter> = account
-        .meters()
-        .chain(&account.hidden_meters)
-        .filter(|meter| {
-            is_long_window(meter)
-                && !meter.rolled_over
-                && meter.live(view.now)
-                && reset_matches_meter(&credit.kind, meter)
-        })
-        .collect();
-    let has_overall = matching.iter().any(|meter| meter.role == Role::Overall);
-    let targets: Vec<&Meter> = matching
-        .into_iter()
-        .filter(|meter| !has_overall || meter.role == Role::Overall)
-        .collect();
-    if targets.is_empty() {
-        return None;
-    }
-    let burn = |meter: &Meter| {
-        let left = 1.0 - meter.fraction().get();
-        left * timing::full_burn_secs(meter.window_secs) as f64
-    };
-    if targets.iter().all(|meter| meter.fraction().get() >= 1.0) {
-        let is_open = step.carries_work() && step.available_at.is_none_or(|at| at <= view.now);
-        return is_open.then_some(ClaimReason::Capped);
-    }
-    let room = step.deadline_at.0.saturating_sub(view.now.0);
-    let is_used = targets.iter().any(|meter| meter.fraction().get() > 0.0);
-    let is_lost = room <= DAY && targets.iter().any(|meter| burn(meter) > room as f64);
-    (is_used && is_lost).then_some(ClaimReason::ExpiresFirst)
 }
 
 fn who(candidate: &Candidate) -> String {
@@ -192,12 +171,23 @@ fn claim_parts(
     parts
 }
 
-fn look_at(view: &UsageView, columns: usize) -> Vec<Vec<Part>> {
+fn look_at(view: &UsageView, candidates: &[Candidate], columns: usize) -> Vec<Vec<Part>> {
     let mut failed = Vec::new();
     let mut unread = Vec::new();
     let mut old = Vec::new();
+    let mut unknown = Vec::new();
+    let has_unknown_reset = |account: &AccountQuota| {
+        candidates
+            .iter()
+            .filter(|candidate| candidate.row.account_id == account.id)
+            .flat_map(|candidate| &candidate.steps)
+            .any(|step| matches!(step.claim, Some((ClaimRule::Unknown, _))))
+    };
     for (group, account) in canonical_accounts(view) {
         let name = name_of(group, account);
+        if has_unknown_reset(account) {
+            unknown.push(name.clone());
+        }
         if matches!(account.outcome, LastOutcome::Failed { .. }) {
             failed.push(name);
             continue;
@@ -223,6 +213,7 @@ fn look_at(view: &UsageView, columns: usize) -> Vec<Vec<Part>> {
         ("failed reading", failed),
         ("never read", unread),
         ("old reading", old),
+        ("saved reset with an unknown used share", unknown),
     ]
     .into_iter()
     .filter(|(_, names)| !names.is_empty())
