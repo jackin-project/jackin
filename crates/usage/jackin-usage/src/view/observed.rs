@@ -192,7 +192,6 @@ pub struct ObservedReset {
 }
 
 impl ObservedReset {
-    /// Two connections of one login saw the same reset only when it can lie between the readings of both.
     fn is_same_event(&self, other: &Self) -> bool {
         self.window == other.window
             && self.before.at < other.after.at
