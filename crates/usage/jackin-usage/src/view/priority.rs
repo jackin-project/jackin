@@ -197,6 +197,13 @@ pub(super) struct Step {
 }
 
 impl Step {
+    pub(super) fn window_name(&self) -> Option<&str> {
+        self.spendable_spans
+            .first()
+            .filter(|_| self.kind == SpendKind::QuotaWindow)
+            .map(|name| name.text.trim_end())
+    }
+
     pub(super) fn carries_work(&self) -> bool {
         self.work.is_some()
     }
@@ -2529,6 +2536,330 @@ fn section_lines(
         }
         lines
     })
+}
+
+const DASHBOARD_HEADERS: [&str; 8] = [
+    "#",
+    "Account",
+    "Spend",
+    "Start",
+    "Until",
+    "Time left",
+    "Needs",
+    "Pace",
+];
+
+pub(super) fn shortfall(view: &UsageView, candidate: &Candidate, step: &Step) -> Option<String> {
+    if candidate.steps.len() != 1 || !simple_burn(step) {
+        return None;
+    }
+    let work = step.work?;
+    let missing = work.secs.saturating_sub(seconds_left(view, work.due));
+    (missing > 0).then(|| format!("short by ~{} at full pace", timing::span_text(missing)))
+}
+
+fn simple_burn(step: &Step) -> bool {
+    step.kind == SpendKind::QuotaWindow
+        && step.shadow.is_none()
+        && step.available_at.is_none()
+        && step.work.is_some_and(|work| work.due == step.deadline_at)
+}
+
+fn hinted(step: &Step) -> bool {
+    step.kind == SpendKind::QuotaWindow
+        && step.expected.as_ref().is_some_and(|mark| {
+            step.deadline_at == mark.time.start() || step.deadline_at == mark.time.end()
+        })
+}
+
+fn dashboard_spend(step: &Step) -> (String, Option<&str>) {
+    if step.kind == SpendKind::ExpiringBalance
+        && let Some((amount, label)) = step.plain_label.split_once(" · ")
+    {
+        let (kind, detail) = label
+            .split_once(" · ")
+            .map_or((label, None), |(kind, rest)| (kind, Some(rest)));
+        return (format!("{amount} {kind}"), detail);
+    }
+    (step.plain_label.clone(), None)
+}
+
+fn deadline_warning(tone: Tone) -> Tone {
+    if tone == Tone::Crit { Tone::Warn } else { tone }
+}
+
+fn dashboard_fields(view: &UsageView, candidate: &Candidate) -> [Span; 8] {
+    let row = &candidate.row;
+    let step = &candidate.steps[0];
+    let (start, start_tone) = start_text(view, row.start, row.start_by, row.available_at);
+    let deadline = Deadline::new(view, step);
+    let mut until = deadline.date;
+    if hinted(step) {
+        until.push_str(" hint");
+    }
+    let needs = step
+        .work
+        .filter(|_| step.kind == SpendKind::QuotaWindow)
+        .map_or_else(
+            || "-".to_owned(),
+            |work| format!("~{}", timing::span_text(work.secs)),
+        );
+    let pace = row
+        .required_pct_per_hour
+        .filter(|_| step.kind == SpendKind::QuotaWindow && step.required_rate().is_some())
+        .map_or_else(|| "-".to_owned(), pace_text);
+    let (spend, _) = dashboard_spend(step);
+    let plan_tone = if candidate.steps.len() == 1
+        && simple_burn(step)
+        && shortfall(view, candidate, step).is_none()
+    {
+        deadline_warning(step.plan_tone)
+    } else {
+        step.plan_tone
+    };
+    let left = deadline
+        .relative
+        .strip_suffix(" 0m")
+        .unwrap_or(&deadline.relative);
+    [
+        Span::strong(row.rank.to_string()),
+        Span::plain(format!("{} · {}", row.provider, row.account)),
+        Span::plain(spend),
+        Span::new(start, start_tone),
+        Span::new(until, deadline.date_tone),
+        Span::new(left, deadline_warning(deadline.relative_tone)),
+        Span::new(needs, plan_tone),
+        Span::new(pace, plan_tone),
+    ]
+}
+
+fn dashboard_details(
+    view: &UsageView,
+    candidate: &Candidate,
+    indent: usize,
+    columns: usize,
+    stacked: bool,
+) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let first = &candidate.steps[0];
+    let prefix = || vec![Span::plain(" ".repeat(indent))];
+    if !stacked && let Some(short) = shortfall(view, candidate, first) {
+        lines.extend(text::wrap(
+            prefix(),
+            indent,
+            &[Part::new(short, Tone::Crit)],
+            columns,
+        ));
+    }
+    if candidate.steps.len() > 1 || !simple_burn(first) {
+        let (_, label) = dashboard_spend(first);
+        let detail = label.map_or_else(String::new, |label| format!("· {label} · "));
+        let plan = format!(
+            "{detail}{}{}",
+            route_plan_prefix(candidate.row.route),
+            first.plan
+        );
+        lines.extend(text::wrap_hanging(
+            prefix(),
+            &" ".repeat(indent),
+            &[Part::new(plan, first.plan_tone)],
+            columns,
+        ));
+    }
+    for (index, step) in candidate.steps.iter().enumerate().skip(1) {
+        let deadline = Deadline::new(view, step);
+        let mut head = prefix();
+        head.push(tree_connector(index, candidate.steps.len()));
+        let hint = if hinted(step) { " (hint)" } else { "" };
+        let mut parts = vec![
+            Part::new(&step.plain_label, Tone::Plain),
+            Part::new(
+                format!("in {}", deadline.relative),
+                deadline_warning(deadline.relative_tone),
+            ),
+            Part::new(format!("{}{hint}", deadline.date), deadline.date_tone),
+        ];
+        parts.extend(plan_parts(candidate, index));
+        lines.extend(text::wrap_hanging(
+            head,
+            &" ".repeat(indent + 3),
+            &parts,
+            columns,
+        ));
+    }
+    lines
+}
+
+fn stacked_row(
+    view: &UsageView,
+    candidate: &Candidate,
+    fields: &[Span; 8],
+    rank_width: usize,
+    columns: usize,
+) -> Vec<Line> {
+    let rank = Span::strong(format!("  {:>rank_width$}  ", fields[0].text));
+    let indent = rank.width();
+    let hanging = " ".repeat(indent);
+    let mut identity = text::split_parts(&fields[1].text, Tone::Plain);
+    identity.push(Part::new(&fields[2].text, Tone::Plain));
+    let mut lines = text::wrap_hanging(vec![rank], &hanging, &identity, columns);
+    let until = fields[4]
+        .text
+        .strip_suffix(" hint")
+        .map_or_else(|| fields[4].text.clone(), |time| format!("{time} (hint)"));
+    let mut timing = vec![
+        Part::new(format!("Start {}", fields[3].text), fields[3].tone),
+        Part::new(format!("until {until}"), fields[4].tone),
+        Part::new(format!("{} left", fields[5].text), fields[5].tone),
+    ];
+    if fields[6].text != "-" {
+        timing.push(Part::new(
+            format!("needs {}", fields[6].text),
+            fields[6].tone,
+        ));
+    }
+    if let Some(short) = shortfall(view, candidate, &candidate.steps[0]) {
+        timing.push(Part::new(short, Tone::Crit));
+    }
+    if fields[7].text != "-" {
+        timing.push(Part::new(&fields[7].text, fields[7].tone));
+    }
+    lines.extend(text::wrap(
+        vec![Span::plain(hanging)],
+        indent,
+        &timing,
+        columns,
+    ));
+    lines.extend(dashboard_details(view, candidate, indent, columns, true));
+    lines
+}
+
+fn dashboard_table_row(fields: &[Span; 8], widths: &[usize; 8]) -> Line {
+    let mut spans = vec![Span::plain("  ")];
+    for (index, field) in fields.iter().enumerate() {
+        let space = widths[index].saturating_sub(field.width());
+        let right = matches!(index, 0 | 5..=7);
+        if right && space > 0 {
+            spans.push(Span::plain(" ".repeat(space)));
+        }
+        spans.push(field.clone());
+        if index < 7 {
+            spans.push(Span::plain(" ".repeat(2 + if right { 0 } else { space })));
+        }
+    }
+    Line::of(spans)
+}
+
+fn dashboard_table(
+    view: &UsageView,
+    candidates: &[Candidate],
+    rows: &[[Span; 8]],
+    columns: usize,
+) -> Option<Vec<Line>> {
+    let headers = DASHBOARD_HEADERS.map(Span::strong);
+    let mut widths = DASHBOARD_HEADERS.map(text::width);
+    for fields in rows {
+        for (width, field) in widths.iter_mut().zip(fields) {
+            *width = (*width).max(field.width());
+        }
+    }
+    let available =
+        columns.checked_sub(2 * widths.len() + widths.iter().sum::<usize>() - widths[1])?;
+    if available < text::width(DASHBOARD_HEADERS[1]) {
+        return None;
+    }
+    widths[1] = available;
+    let mut lines = vec![dashboard_table_row(&headers, &widths)];
+    let indent = widths[0] + 4;
+    for (candidate, fields) in candidates.iter().zip(rows) {
+        let identity = text::split_parts(&fields[1].text, Tone::Plain);
+        let mut names = text::wrap_hanging(Vec::new(), "", &identity, widths[1]).into_iter();
+        let mut main = fields.clone();
+        main[1] = Span::plain(names.next()?.text());
+        lines.push(dashboard_table_row(&main, &widths));
+        for mut name in names {
+            name.0.insert(0, Span::plain(" ".repeat(indent)));
+            lines.push(name);
+        }
+        lines.extend(dashboard_details(view, candidate, indent, columns, false));
+    }
+    Some(lines)
+}
+
+pub(super) fn dashboard_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+    let candidates = spend_priority_candidates(view);
+    let Some(last) = candidates.last() else {
+        return Vec::new();
+    };
+    let columns = ctx.columns();
+    let rank_width = last.row.rank.to_string().len();
+    let mut lines = vec![Line::of(vec![Span::strong(format!(
+        "Spend first ({})",
+        candidates.len()
+    ))])];
+    let rows: Vec<_> = candidates
+        .iter()
+        .map(|candidate| dashboard_fields(view, candidate))
+        .collect();
+    if columns >= 120
+        && let Some(table) = dashboard_table(view, &candidates, &rows, columns)
+    {
+        lines.extend(table);
+    } else {
+        for (candidate, fields) in candidates.iter().zip(&rows) {
+            lines.extend(stacked_row(view, candidate, fields, rank_width, columns));
+        }
+    }
+    let mut order = vec![Part::new("Ordered by latest safe start", Tone::Dim)];
+    if candidates
+        .iter()
+        .any(|candidate| candidate.row.parallel_count > 1)
+    {
+        order.push(Part::new("Equal ranks can run in parallel", Tone::Dim));
+    }
+    if candidates.iter().any(|candidate| {
+        candidate
+            .steps
+            .iter()
+            .any(|step| step.kind == SpendKind::QuotaWindow && step.work.is_some())
+    }) {
+        let weekly = candidates.iter().any(|candidate| {
+            candidate.steps.iter().any(|step| {
+                step.window_name()
+                    .is_some_and(|name| name.to_ascii_lowercase().contains("weekly"))
+            })
+        });
+        let needs = if weekly {
+            "Needs: burn time if a full weekly window takes 24h"
+        } else {
+            "Needs: burn time at full pace"
+        };
+        order.push(Part::new(needs, Tone::Dim));
+    }
+    lines.extend(text::wrap(vec![Span::plain("  ")], 2, &order, columns));
+    let mut sources = Vec::new();
+    if candidates
+        .iter()
+        .any(|candidate| candidate.row.required_pct_per_hour.is_some())
+    {
+        sources.push(Part::new(
+            "Pace: %/h that uses the window up in time",
+            Tone::Dim,
+        ));
+    }
+    if candidates
+        .iter()
+        .any(|candidate| candidate.steps.iter().any(hinted))
+    {
+        sources.push(Part::new(
+            "until … hint: your hint, not the provider",
+            Tone::Dim,
+        ));
+    }
+    if !sources.is_empty() {
+        lines.extend(text::wrap(vec![Span::plain("  ")], 2, &sources, columns));
+    }
+    lines
 }
 
 pub fn spend_priority_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {

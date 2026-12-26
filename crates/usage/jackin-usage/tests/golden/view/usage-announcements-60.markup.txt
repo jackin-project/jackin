@@ -1,0 +1,306 @@
+[bold]Usage[/] · 19 Dec 12:41 (+07) · 5 accounts · 3 providers
+
+[bold]Announcements (your hints)[/]
+  [dim]remove: jackin usage hint rm <id>[/]
+  [bold]Claude · assumed refill around Mon 21 Dec 07:00[/]
+[dim]  [/]in about 1d 18h
+    west@example.test
+    87654321 · Estimate
+[dim]      [/]https://status.example.test/estimate
+  [bold]OpenAI · refill by Sun 20 Dec 07:00[/] · within 18h 19m
+    north@example.test
+    12345678 · First region
+[dim]      [/]https://status.example.test/first
+    north@example.test, south@example.test,
+[dim]    [/]east@example.test
+    a1b2c3d4 · Capacity reset
+[dim]      [/]https://status.example.test/weekly/scheduled-maintenan
+[dim]      [/]ce-and-capacity
+    e5f60718 · Maintenance ends
+[dim]      [/]https://status.example.test/end
+
+[bold]Now      [/]OpenAI[bold] · north@example.test[/] · Weekly
+         [bold]until Sun 07:00[/] · needs 3.7%/h
+[bold]         [/]OpenAI[bold] · south@example.test[/] · Weekly
+         [bold]until Sun 07:00[/] · needs 3.5%/h
+[yellow]Look at  [/][yellow]5 old readings[/]
+
+[yellow]Stale[/]  all 5 readings, fetched 1h 0m ago
+       jackin usage refresh
+
+[bold]Spend first (4)[/]
+[bold]  1  [/]OpenAI · north@example.test · Weekly 34% used
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left[/]
+     [yellow]needs ~16h · 3.7%/h[/]
+[bold]  1  [/]OpenAI · south@example.test · Weekly 36% used
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left[/]
+     [yellow]needs ~15h · 3.5%/h[/]
+[bold]  2  [/]Claude · west@example.test · Weekly >99% used
+     Start by Mon 06:59 · until Mon 07:00 (hint)
+     [yellow]1d 18h left · needs ~1m · 0.1%/h[/]
+     [yellow]1. Burn weekly; needs ~1m[/]
+     [dim]└─ [/]1 ready weekly reset · in 6d 0h · Fri 12:41
+[dim]        [/][dim]2. Keep until after the expected reset; claim at[/]
+[dim]        [/][dim]cap, before Fri 12:41[/]
+[bold]  3  [/]OpenAI API · billing-with-a-long-identity@example.test
+[dim]     [/]500 USD Balance
+     Start by 28 Dec 12:41[yellow] · until 29 Dec · 10d 0h left[/]
+     [yellow][API key] Spend before 29 Dec[/]
+  [dim]Ordered by latest safe start[/]
+  [dim]Equal ranks can run in parallel[/]
+  [dim]Needs: burn time if a full weekly window takes 24h[/]
+  [dim]Pace: %/h that uses the window up in time[/]
+  [dim]until … hint: your hint, not the provider[/]
+
+[bold]Subscriptions (4)[/]
+
+[bold]Claude[/]                                             [dim]1 account[/]
+  [bold]west@example.test[/]                              [dim]stale 1h 0m[/]
+    Weekly           [red]███████[/][dim]░[/] [red]>99%[/] used   3d 3h
+                     [yellow]hint Mon 07:00[/]
+    [dim]└─ [/]Weekly reset  1 ready              6d 0h  Fri 12:41
+
+[bold]OpenAI[/]                                            [dim]3 accounts[/]
+  [bold]north@example.test[/]                             [dim]stale 1h 0m[/]
+    Weekly           [green]███[/][dim]░░░░░[/]  34% used   3d 3h
+                     [yellow]hint Sun 07:00[/]
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
+
+  [bold]south@example.test[/]                             [dim]stale 1h 0m[/]
+    Weekly           [green]███[/][dim]░░░░░[/]  36% used   3d 3h
+                     [yellow]hint Sun 07:00[/]
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
+
+  [bold]east@example.test[/]                              [dim]stale 1h 0m[/]
+    Weekly           [red]████████[/] [red]100%[/] used   3d 3h
+                     [yellow]at limit · hint Sun 07:00[/]
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
+
+[bold]Balances (1)[/]
+
+[bold]OpenAI API[/]                                         [dim]1 account[/]
+  [bold]billing-with-a-long-identity@example.test[/]      [dim]stale 1h 0m[/]
+    Balance  [bold]500 USD[/]  [yellow]10d 0h[/][dim] · [/][yellow]29 Dec[/]
+
+[bold]Usage[/] · 19 Dec 12:41 (+07) · 3 accounts · 1 provider
+
+[bold]Now      [/][dim]nothing has to start yet[/]
+[bold]         [/]next: OpenAI · east@example.test · Weekly
+         [bold]start by Tue 00:09[/]
+[yellow]Look at  [/][yellow]3 old readings[/]
+
+[yellow]Stale[/]  all 3 readings, fetched 1h 0m ago
+       jackin usage refresh
+
+[bold]Spend first (3)[/]
+[bold]  1  [/]OpenAI · east@example.test · Weekly 34% used
+     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left
+     needs ~16h · 0.9%/h
+[bold]  1  [/]OpenAI · north@example.test · Weekly 34% used
+     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left
+     needs ~16h · 0.9%/h
+[bold]  1  [/]OpenAI · south@example.test · Weekly 34% used
+     Start by Tue 00:09 · until Tue 16:00 · 3d 3h left
+     needs ~16h · 0.9%/h
+  [dim]Ordered by latest safe start[/]
+  [dim]Equal ranks can run in parallel[/]
+  [dim]Needs: burn time if a full weekly window takes 24h[/]
+  [dim]Pace: %/h that uses the window up in time[/]
+
+[bold]Subscriptions (3)[/]
+
+[bold]OpenAI[/]                                            [dim]3 accounts[/]
+  [bold]north@example.test[/]                             [dim]stale 1h 0m[/]
+    Weekly           [green]███[/][dim]░░░░░[/]  34% used   3d 3h
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
+
+  [bold]south@example.test[/]                             [dim]stale 1h 0m[/]
+    Weekly           [green]███[/][dim]░░░░░[/]  34% used   3d 3h
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
+
+  [bold]east@example.test[/]                              [dim]stale 1h 0m[/]
+    Weekly           [green]███[/][dim]░░░░░[/]  34% used   3d 3h
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
+
+[bold]Usage[/] · Sat 19 Dec 2026 12:41 (+07) · 1 account · 1 provider
+
+[bold]Now      [/][dim]nothing has to start yet[/]
+[bold]         [/]next: OpenAI · north@example.test · Weekly
+         [bold]start by Tue 11:12[/]
+[yellow]Look at  [/][yellow]old reading[/] · OpenAI north@example.test (1h 0m)
+
+[yellow]Stale[/]  the reading, fetched 1h 0m ago · jackin usage refresh
+
+[bold]Spend first (1)[/]
+[bold]  1  [/]OpenAI · north@example.test · Weekly 80% used
+     Start by Tue 11:12 · until Tue 16:00 · 3d 3h left
+     needs ~5h · 0.3%/h
+  [dim]Ordered by latest safe start[/]
+  [dim]Needs: burn time if a full weekly window takes 24h[/]
+  [dim]Pace: %/h that uses the window up in time[/]
+
+[bold]Subscriptions (1)[/]
+
+[bold]OpenAI[/]                                             [dim]1 account[/]
+  [bold]north@example.test[/]                             [dim]stale 1h 0m[/]
+    Weekly           [yellow]██████[/][dim]░░[/] [yellow] 80%[/] used   3d 3h
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
+
+[bold]Usage[/] · 19 Dec 12:41 (+07) · 0 accounts · 0 providers
+
+[bold]Now      [/]No accounts in this scope · jackin usage providers
+
+[bold]Usage[/] · 20 Dec 07:00 (+07) · 3 accounts · 2 providers
+
+[bold]Announcements (your hints)[/]
+  [dim]remove: jackin usage hint rm <id>[/]
+  [bold]OpenAI[/][yellow] · refill by Sun 20 Dec 07:00[/]
+[dim]  [/][yellow]time passed, not reported yet[/]
+    north@example.test, south@example.test
+    a1b2c3d4 · Capacity reset
+[dim]      [/]https://status.example.test/weekly/scheduled-maintenan
+[dim]      [/]ce-and-capacity
+      [yellow]jackin usage refresh · jackin usage hint rm a1b2c3d4[/]
+    e5f60718 · Maintenance ends
+[dim]      [/]https://status.example.test/end
+      [yellow]jackin usage refresh · jackin usage hint rm e5f60718[/]
+
+[bold]Now      [/][dim]nothing has to start yet[/]
+[bold]         [/]next: Claude · west@example.test · Weekly
+         [bold]start by Mon 23:12[/]
+[yellow]Look at  [/][yellow]3 old readings[/]
+
+[yellow]Stale[/]  all 3 readings, fetched 19h 19m ago
+       jackin usage refresh
+
+[bold]Spend first (3)[/]
+[bold]  1  [/]Claude · west@example.test · Weekly 30% used
+     Start by Mon 23:12 · until Tue 16:00[yellow] · 2d 9h left[/]
+     [yellow]needs ~17h · 1.3%/h[/]
+[bold]  1  [/]OpenAI · north@example.test · Weekly 34% used
+     Start by Tue 00:09 · until Tue 16:00[yellow] · 2d 9h left[/]
+     [yellow]needs ~16h · 1.2%/h[/]
+[bold]  2  [/]OpenAI · south@example.test · Weekly 80% used
+     Start by Tue 11:12 · until Tue 16:00[yellow] · 2d 9h left[/]
+     [yellow]needs ~5h · 0.4%/h[/]
+  [dim]Ordered by latest safe start[/]
+  [dim]Equal ranks can run in parallel[/]
+  [dim]Needs: burn time if a full weekly window takes 24h[/]
+  [dim]Pace: %/h that uses the window up in time[/]
+
+[bold]Subscriptions (3)[/]
+
+[bold]Claude[/]                                             [dim]1 account[/]
+  [bold]west@example.test[/]                            [yellow]stale 19h 19m[/]
+    Weekly           [green]██[/][dim]░░░░░░[/]  30% used  [yellow] 2d 9h[/]
+
+[bold]OpenAI[/]                                            [dim]2 accounts[/]
+  [bold]north@example.test[/]                           [yellow]reset 19h 19m[/]
+    Weekly           [green]███[/][dim]░░░░░[/]  34% used  [yellow] 2d 9h[/]
+    [dim]└─ [/]Session       [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 15h 19m ago[/]
+
+  [bold]south@example.test[/]                           [yellow]reset 19h 19m[/]
+    Weekly           [yellow]██████[/][dim]░░[/] [yellow] 80%[/] used  [yellow] 2d 9h[/]
+    [dim]└─ [/]Session       [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 15h 19m ago[/]
+
+[bold]Usage[/] · 19 Dec 17:33 (+07) · 3 accounts · 2 providers
+
+[bold]Announcements (your hints)[/]
+  [dim]remove: jackin usage hint rm <id>[/]
+  [bold]OpenAI · refill by Sun 20 Dec 07:00[/] · within 13h 27m
+    south@example.test
+    a1b2c3d4 · Capacity reset
+[dim]      [/]https://status.example.test/weekly/scheduled-maintenan
+[dim]      [/]ce-and-capacity
+    e5f60718 · Maintenance ends
+[dim]      [/]https://status.example.test/end
+
+[bold]Now      [/]OpenAI[bold] · south@example.test[/] · Weekly
+         [bold]until Sun 07:00[/] · needs 1.5%/h
+[yellow]Look at  [/][yellow]3 old readings[/]
+
+[yellow]Stale[/]  all 3 readings, fetched 5h 52m ago
+       jackin usage refresh
+
+[bold]Spend first (3)[/]
+[bold]  1  [/]OpenAI · south@example.test · Weekly 80% used
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 13h 27m left[/]
+     [yellow]needs ~5h · 1.5%/h[/]
+[bold]  2  [/]Claude · west@example.test · Weekly 30% used
+     Start by Mon 23:12 · until Tue 16:00[yellow] · 2d 22h left[/]
+     [yellow]needs ~17h · 1.0%/h[/]
+[bold]  2  [/]OpenAI · north@example.test · Weekly 34% used
+     Start by Tue 00:09 · until Tue 16:00[yellow] · 2d 22h left[/]
+     [yellow]needs ~16h · 1.0%/h[/]
+  [dim]Ordered by latest safe start[/]
+  [dim]Equal ranks can run in parallel[/]
+  [dim]Needs: burn time if a full weekly window takes 24h[/]
+  [dim]Pace: %/h that uses the window up in time[/]
+  [dim]until … hint: your hint, not the provider[/]
+
+[bold]Subscriptions (3)[/]
+
+[bold]Claude[/]                                             [dim]1 account[/]
+  [bold]west@example.test[/]                             [yellow]stale 5h 52m[/]
+    Weekly           [green]██[/][dim]░░░░░░[/]  30% used  [yellow]2d 22h[/]
+
+[bold]OpenAI[/]                                            [dim]2 accounts[/]
+  [bold]north@example.test[/]                            [yellow]reset 5h 52m[/]
+    Weekly           [green]███[/][dim]░░░░░[/]  34% used  [yellow]2d 22h[/]
+    [dim]└─ [/]Session       [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1h 52m ago[/]
+
+  [bold]south@example.test[/]                            [yellow]reset 5h 52m[/]
+    Weekly           [yellow]██████[/][dim]░░[/] [yellow] 80%[/] used  [yellow]2d 22h[/]
+                     [yellow]hint Sun 07:00[/]
+    [dim]└─ [/]Session       [dim]╌╌╌╌╌╌╌╌[/] [dim]   -[/]       [dim]reset 1h 52m ago[/]
+
+[bold]Usage[/] · 19 Dec 12:41 (+07) · 3 accounts · 2 providers
+
+[bold]Announcements (your hints)[/]
+  [dim]remove: jackin usage hint rm <id>[/]
+  [bold]OpenAI · refill by Sun 20 Dec 07:00[/] · within 18h 19m
+    Account 1, Account 2
+    a1b2c3d4
+    e5f60718
+
+[bold]Now      [/]OpenAI[bold] · Account 1[/] · Weekly[bold] · until Sun 07:00[/]
+         needs 3.7%/h
+[bold]         [/]OpenAI[bold] · Account 2[/] · Weekly[bold] · until Sun 07:00[/]
+         needs 1.1%/h
+[yellow]Look at  [/][yellow]3 old readings[/]
+
+[yellow]Stale[/]  all 3 readings, fetched 1h 0m ago
+       jackin usage refresh
+
+[bold]Spend first (3)[/]
+[bold]  1  [/]OpenAI · Account 1 · Weekly 34% used
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left[/]
+     [yellow]needs ~16h · 3.7%/h[/]
+[bold]  1  [/]OpenAI · Account 2 · Weekly 80% used
+     [bold]Start now[/] · until Sun 07:00 (hint)[yellow] · 18h 19m left[/]
+     [yellow]needs ~5h · 1.1%/h[/]
+[bold]  2  [/]Claude · Account 3 · Weekly 30% used
+     Start by Mon 23:12 · until Tue 16:00 · 3d 3h left
+     needs ~17h · 1.0%/h
+  [dim]Ordered by latest safe start[/]
+  [dim]Equal ranks can run in parallel[/]
+  [dim]Needs: burn time if a full weekly window takes 24h[/]
+  [dim]Pace: %/h that uses the window up in time[/]
+  [dim]until … hint: your hint, not the provider[/]
+
+[bold]Subscriptions (3)[/]
+
+[bold]Claude[/]                                             [dim]1 account[/]
+  [bold]Account 3[/]                                      [dim]stale 1h 0m[/]
+    Weekly           [green]██[/][dim]░░░░░░[/]  30% used   3d 3h
+
+[bold]OpenAI[/]                                            [dim]2 accounts[/]
+  [bold]Account 1[/]                                      [dim]stale 1h 0m[/]
+    Weekly           [green]███[/][dim]░░░░░[/]  34% used   3d 3h
+                     [yellow]hint Sun 07:00[/]
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]
+
+  [bold]Account 2[/]                                      [dim]stale 1h 0m[/]
+    Weekly           [yellow]██████[/][dim]░░[/] [yellow] 80%[/] used   3d 3h
+                     [yellow]hint Sun 07:00[/]
+    [dim]└─ [/]Session       [green]█[/][dim]░░░░░░░[/]  10% used  [red] 3h 0m[/]

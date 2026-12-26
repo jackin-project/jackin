@@ -7,6 +7,7 @@ use jackin_core::{
     Config, ConfigEdit, Hint, HintId, HintKind, HintNote, HintRange, HintTime, HintUrl, Hints,
     Provider, Timestamp,
 };
+use jackin_testkit::assert_golden;
 use jackin_usage::AcquisitionMode;
 use jackin_usage::accounts::{
     AccountPreferences, ConnectedAccount, Email, EmailSource, SnapshotBundle, UsageProvider,
@@ -16,7 +17,9 @@ use jackin_usage::view::{
     Ctx, HintStatus, SpendKind, SpendPriorityRow, StartState, UsageView, ViewFilter,
     build_from_bundle, render, spend_plan, spend_priority_lines, spend_priority_rows,
 };
+use jackin_usage::view::{Report, report};
 use serde_json::{Map, Value, json};
+use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 use super::{OFFSET, Result};
@@ -173,6 +176,15 @@ impl Recorded {
     }
 
     fn add_to(&self, config: &mut Config, id: &str) -> Result<()> {
+        self.notice(
+            config,
+            id,
+            "Reset landing tomorrow by 4pm PST",
+            "https://x.com/thsottiaux/status/2134162240869916889",
+        )
+    }
+
+    fn notice(&self, config: &mut Config, id: &str, note: &str, url: &str) -> Result<()> {
         let accounts: BTreeSet<Uuid> = self
             .accounts
             .iter()
@@ -186,10 +198,8 @@ impl Recorded {
                 time: self.time,
                 zone: None,
                 kind: self.kind,
-                note: Some(HintNote::parse("Reset landing tomorrow by 4pm PST")?),
-                url: Some(HintUrl::parse(
-                    "https://x.com/thsottiaux/status/2134162240869916889",
-                )?),
+                note: Some(HintNote::parse(note)?),
+                url: Some(HintUrl::parse(url)?),
                 created_at: Timestamp(ANNOUNCED),
             }),
         })?;
@@ -734,5 +744,284 @@ fn a_model_window_keeps_the_mark_of_the_overall_week() -> Result<()> {
     assert_eq!(row.deadline_at, Timestamp(T - HOUR));
     let mark = row.expected.ok_or("unmarked")?;
     assert_eq!(mark.provider_resets_at, Some(Timestamp(TUESDAY)));
+    Ok(())
+}
+
+const NORTH: &str = "north@example.test";
+const SOUTH: &str = "south@example.test";
+const LINK: &str = "https://status.example.test/weekly/scheduled-maintenance-and-capacity";
+
+fn announcements_view(conceal: bool, landed: &[u128], now: i64) -> Result<UsageView> {
+    let readings = [
+        Reading::codex(ONE, NORTH, 34.0),
+        Reading::codex(TWO, SOUTH, 80.0),
+        Reading::new(CLAUDE, UsageProvider::Claude, "west@example.test")
+            .with("weekly", weekly(30.0, TUESDAY)),
+    ];
+    let mut bundle = bundle(&readings, conceal)?;
+    for ((account, _, snapshot), _) in &mut bundle.entries {
+        if landed.contains(&account.id.as_u128()) {
+            snapshot.as_mut().ok_or("snapshot")?["provider_resets"] =
+                json!({"weekly": ANNOUNCED + 1});
+        }
+    }
+    let mut config = Config::empty();
+    let mut hint = Recorded::by_t();
+    hint.kind = HintKind::Refill;
+    hint.accounts = vec![ONE, TWO];
+    hint.notice(&mut config, "a1b2c3d4", "Capacity reset", LINK)?;
+    hint.notice(
+        &mut config,
+        "e5f60718",
+        "Maintenance ends",
+        "https://status.example.test/end",
+    )?;
+    Ok(build_from_bundle(
+        &bundle,
+        &ViewFilter {
+            hints: config.hints().clone(),
+            ..ViewFilter::default()
+        },
+        Timestamp(now),
+        OFFSET,
+    ))
+}
+
+fn dashboard(view: &UsageView, width: u16, kind: Report) -> String {
+    let text = render::plain(&report(view, &Ctx::new(width), kind));
+    assert!(
+        text.lines().all(|line| line.width() <= usize::from(width)),
+        "{text}"
+    );
+    text
+}
+
+fn announcements(text: &str) -> Result<&str> {
+    Ok(text
+        .split_once("Announcements (your hints)")
+        .ok_or("missing announcements")?
+        .1
+        .split("\n\n")
+        .next()
+        .ok_or("empty announcements")?)
+}
+
+#[test]
+fn grouped_provider_announcements_render_once_and_fit_80_and_120() -> Result<()> {
+    let view = announcements_view(false, &[], ANNOUNCED)?;
+    for width in [80, 120] {
+        let text = dashboard(&view, width, Report::Usage);
+        let block = announcements(&text)?;
+        assert_eq!(
+            block,
+            announcements(&dashboard(&view, width, Report::Snapshot))?
+        );
+        assert_eq!(block.matches("OpenAI").count(), 1);
+        assert_eq!(block.matches("within 18h 19m").count(), 1);
+        assert!(
+            block.contains(NORTH) && block.contains(SOUTH) && !block.contains("west@example.test")
+        );
+        let flat = block
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(" · ", " ");
+        assert!(
+            flat.contains(&format!("a1b2c3d4 Capacity reset {LINK}")),
+            "{block}"
+        );
+        assert!(flat.contains("e5f60718 Maintenance ends https://status.example.test/end"));
+        assert!(!text.contains("expected reset a1b2c3d4"));
+        let subs = text.split_once("Subscriptions").ok_or("subscriptions")?.1;
+        assert_eq!(subs.matches("hint ").count(), 2, "{subs}");
+        assert!(subs.contains("Tue 16:00"), "{subs}");
+        assert!(subs.contains("hint Sun 07:00"), "{subs}");
+        assert!(block.contains("jackin usage hint rm <id>"));
+    }
+    Ok(())
+}
+
+#[test]
+fn announcements_keep_distinct_deadlines_and_reset_kinds_separate() -> Result<()> {
+    let mut config = Config::empty();
+    let mut hint = Recorded::by_t();
+    hint.accounts = vec![ONE];
+    hint.kind = HintKind::Refill;
+    hint.notice(&mut config, "a1b2c3d4", "First", LINK)?;
+    hint.time = HintTime::By(Timestamp(T + HOUR));
+    hint.notice(&mut config, "e5f60718", "Second", LINK)?;
+    hint.kind = HintKind::Credit;
+    hint.accounts = vec![TWO];
+    hint.notice(&mut config, "12345678", "Credit", LINK)?;
+    let view = view_of(&fleet(), config.hints().clone(), ANNOUNCED)?;
+    let text = dashboard(&view, 120, Report::Usage);
+    let block = announcements(&text)?;
+    assert_eq!(block.matches("refill by ").count(), 2);
+    assert!(block.contains("saved reset, order unchanged"));
+    assert_eq!(row(&view, TWO)?.deadline_at, Timestamp(TUESDAY));
+    assert_eq!(
+        text.split_once("Subscriptions")
+            .ok_or("subscriptions")?
+            .1
+            .matches("hint ")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn grouped_announcements_preserve_unconfirmed_and_landed_lifecycle() -> Result<()> {
+    let expired = dashboard(&announcements_view(false, &[], T)?, 80, Report::Usage);
+    let block = announcements(&expired)?;
+    for phrase in [
+        "time passed",
+        "not reported yet",
+        "jackin usage refresh",
+        "jackin usage hint rm a1b2c3d4",
+    ] {
+        assert!(block.contains(phrase), "{block}");
+    }
+    let partial = dashboard(
+        &announcements_view(false, &[ONE], LATER)?,
+        80,
+        Report::Usage,
+    );
+    assert!(!announcements(&partial)?.contains(NORTH));
+    assert!(announcements(&partial)?.contains(SOUTH));
+    assert_eq!(
+        partial
+            .split_once("Subscriptions")
+            .ok_or("subscriptions")?
+            .1
+            .matches("hint ")
+            .count(),
+        1
+    );
+    let landed = dashboard(
+        &announcements_view(false, &[ONE, TWO], LATER)?,
+        80,
+        Report::Usage,
+    );
+    assert!(!landed.contains("Announcements") && !landed.contains("hint "));
+    Ok(())
+}
+
+#[test]
+fn grouped_announcements_respect_concealed_names() -> Result<()> {
+    let text = dashboard(
+        &announcements_view(true, &[], ANNOUNCED)?,
+        80,
+        Report::Usage,
+    );
+    for secret in [
+        "@example.test",
+        "Capacity reset",
+        "Maintenance ends",
+        "status.example.test",
+    ] {
+        assert!(!text.contains(secret));
+    }
+    let block = announcements(&text)?;
+    for label in ["OpenAI", "a1b2c3d4", "e5f60718"] {
+        assert!(block.contains(label));
+    }
+    Ok(())
+}
+
+#[test]
+fn usage_report_matches_the_golden_for_announcements_and_spending() -> Result<()> {
+    let mut readings = fleet();
+    readings[0] = Reading::codex(ONE, NORTH, 34.0);
+    readings[1] = Reading::codex(TWO, SOUTH, 36.0);
+    readings[2] = Reading::codex(THREE, "east@example.test", 100.0);
+    readings[3] = Reading::new(CLAUDE, UsageProvider::Claude, "west@example.test")
+        .with("weekly", weekly(99.99, TUESDAY))
+        .reset(ANNOUNCED + 6 * DAY);
+    readings[4].email = "billing-with-a-long-identity@example.test";
+    let mut config = Config::empty();
+    let mut hint = Recorded::by_t();
+    hint.kind = HintKind::Refill;
+    hint.notice(&mut config, "a1b2c3d4", "Capacity reset", LINK)?;
+    hint.notice(
+        &mut config,
+        "e5f60718",
+        "Maintenance ends",
+        "https://status.example.test/end",
+    )?;
+    hint.accounts = vec![ONE];
+    hint.notice(
+        &mut config,
+        "12345678",
+        "First region",
+        "https://status.example.test/first",
+    )?;
+    hint.kind = HintKind::Unknown;
+    hint.provider = Provider::Claude;
+    hint.accounts = vec![CLAUDE];
+    hint.time = HintTime::Around(Timestamp(T + DAY));
+    hint.notice(
+        &mut config,
+        "87654321",
+        "Estimate",
+        "https://status.example.test/estimate",
+    )?;
+    let view = view_of(&readings, config.hints().clone(), ANNOUNCED)?;
+    let quiet = plain_view(&[Reading::codex(ONE, NORTH, 80.0)], ANNOUNCED)?;
+    let empty = plain_view(&[], ANNOUNCED)?;
+    let passed = announcements_view(false, &[], T)?;
+    let partial = announcements_view(false, &[ONE], LATER)?;
+    let concealed = announcements_view(true, &[], ANNOUNCED)?;
+    let tied = plain_view(
+        &[
+            Reading::codex(ONE, NORTH, 34.0),
+            Reading::codex(TWO, SOUTH, 34.0),
+            Reading::codex(THREE, "east@example.test", 34.0),
+        ],
+        ANNOUNCED,
+    )?;
+    let tied_rows = spend_priority_rows(&tied);
+    assert_eq!(
+        tied_rows.iter().map(|row| row.rank).collect::<Vec<_>>(),
+        [1, 1, 1]
+    );
+    let ranks = spend_priority_rows(&view);
+    let plan = spend_plan(&view);
+    for width in [60, 80, 120, 160] {
+        let mut lines = Vec::new();
+        for fixture in [&view, &tied, &quiet, &empty, &passed, &partial, &concealed] {
+            let shown = report(fixture, &Ctx::new(width), Report::Usage);
+            assert!(
+                shown.iter().all(|line| line.width() <= usize::from(width)),
+                "{}",
+                render::plain(&shown)
+            );
+            if !lines.is_empty() {
+                lines.push(render::Line::blank());
+            }
+            lines.extend(shown);
+        }
+        let plain = render::plain(&lines);
+        let first = plain.split("Usage ·").nth(1).ok_or("first report")?;
+        assert_eq!(first.matches("at limit").count(), 1, "{first}");
+        assert!(first.contains("hint Sun 07:00"), "{first}");
+        assert!(first.contains("assumed refill around"), "{first}");
+        assert!(first.contains("in about "), "{first}");
+        assert!(plain.contains("Equal ranks can run in parallel"), "{plain}");
+        assert!(plain.contains("nothing has to start yet"));
+        assert!(plain.contains("No accounts in this scope"));
+        assert_golden(
+            &format!("tests/golden/view/usage-announcements-{width}.txt"),
+            &plain,
+            &[],
+        )?;
+        assert_golden(
+            &format!("tests/golden/view/usage-announcements-{width}.markup.txt"),
+            &render::markup(&lines),
+            &[],
+        )?;
+    }
+    assert_eq!(spend_priority_rows(&view), ranks);
+    assert_eq!(spend_plan(&view), plan);
     Ok(())
 }

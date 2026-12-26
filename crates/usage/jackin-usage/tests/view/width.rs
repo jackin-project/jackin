@@ -597,12 +597,10 @@ fn needs_attention_dedups_near_limit_formats_past_deadline_and_never_truncates_c
             .split("\nStale")
             .next()
             .ok_or("missing Needs attention section")?;
-        if width == 130 {
-            assert!(
-                attention.contains('┌'),
-                "expected 130-col attention table:\n{attention}"
-            );
-        }
+        assert!(
+            !attention.contains('┌'),
+            "expected unboxed attention rows:\n{attention}"
+        );
         assert!(
             !attention.contains("in 1d 0h")
                 && attention.contains("now")
@@ -713,21 +711,22 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
     let table = text(&view, 120, Report::Usage);
     assert_fits(&table, 120);
     let table_attention = table
+        .split("Needs attention")
+        .nth(1)
+        .ok_or("missing attention")?
+        .split("\nStale")
+        .next()
+        .ok_or("missing attention rows")?
+        .split("\nSpend first")
+        .next()
+        .ok_or("missing attention rows")?
         .split("\nSubscriptions")
         .next()
-        .and_then(|text| text.split("Needs attention").nth(1))
-        .ok_or("missing table attention")?;
+        .ok_or("missing attention rows")?;
+    assert!(!table_attention.contains('┌'), "{table_attention}");
     assert!(
-        table_attention.contains('┌'),
-        "expected 120-col attention table:\n{table_attention}"
-    );
-    assert!(
-        !table_attention.contains("… · Alpha"),
-        "expected email to take priority over nickname:\n{table_attention}"
-    );
-    assert!(
-        table_attention.contains("alpha-long-address-one-two"),
-        "expected untruncated leading email prefix:\n{table_attention}"
+        table_attention.contains("alpha-long-address-one-two@example.com · Alpha"),
+        "{table_attention}"
     );
     let beta_table_rows: Vec<&str> = table_attention
         .lines()
@@ -735,11 +734,10 @@ fn attention_truncation_keeps_email_ahead_of_nickname_and_preserves_duplicate_sh
         .collect();
     assert!(!beta_table_rows.is_empty(), "{table_attention}");
     for row in beta_table_rows {
-        let account_cell = row.split('│').nth(3).unwrap_or("").trim();
         assert!(
-            account_cell.ends_with(&format!("#{beta_a_short}"))
-                || account_cell.ends_with(&format!("#{beta_b_short}")),
-            "expected duplicate short id preserved in Account cell `{account_cell}`:\n{row}"
+            row.ends_with(&format!("#{beta_a_short}"))
+                || row.ends_with(&format!("#{beta_b_short}")),
+            "expected duplicate short id preserved on attention row:\n{row}"
         );
     }
 

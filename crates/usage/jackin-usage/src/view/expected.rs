@@ -7,7 +7,7 @@ use jackin_core::{Hint, HintForm, HintId, HintKind, HintTime, Hints, Provider, T
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::model::{AccountQuota, ExpectedDeadline, Meter, ProviderGroup, Role, UsageView};
+use super::model::{AccountQuota, ExpectedDeadline, Meter, ProviderGroup, Role, UsageView, Used};
 use super::observed::decisive_window;
 use super::priority::is_long_window;
 use super::render::{Line, Span, Tone};
@@ -40,6 +40,7 @@ pub struct ExpectedReset {
     pub id: HintId,
     pub provider: Provider,
     pub accounts: Vec<String>,
+    pub pending_accounts: Vec<String>,
     pub kind: HintKind,
     pub time: HintTime,
     pub zone: Option<String>,
@@ -111,7 +112,8 @@ pub(super) fn evaluate<'h>(
 
 pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concealed: bool) {
     let now = view.now;
-    let mut listed: Vec<Vec<String>> = vec![Vec::new(); evaluations.len()];
+    let mut listed = vec![Vec::new(); evaluations.len()];
+    let mut pending = vec![Vec::new(); evaluations.len()];
     for group in &mut view.groups {
         let labels: BTreeMap<Uuid, String> = group
             .accounts
@@ -134,6 +136,9 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
                 }
                 if let Some(label) = labels.get(&account.id) {
                     listed[position].push(label.clone());
+                    if !evaluation.landed.contains(&account.id) {
+                        pending[position].push(label.clone());
+                    }
                 }
                 if evaluation.status != HintStatus::Active
                     || !evaluation.hint.kind.moves_deadlines()
@@ -165,13 +170,15 @@ pub(super) fn apply(view: &mut UsageView, evaluations: &[Evaluation<'_>], concea
     view.expected_resets = evaluations
         .iter()
         .zip(listed)
-        .filter(|(_, accounts)| !accounts.is_empty())
-        .map(|(evaluation, accounts)| {
+        .zip(pending)
+        .filter(|((_, accounts), _)| !accounts.is_empty())
+        .map(|((evaluation, accounts), pending_accounts)| {
             describe(
                 evaluation.id,
                 evaluation.hint,
                 evaluation.status,
                 accounts,
+                pending_accounts,
                 concealed,
             )
         })
@@ -183,12 +190,14 @@ fn describe(
     hint: &Hint,
     status: HintStatus,
     accounts: Vec<String>,
+    pending_accounts: Vec<String>,
     concealed: bool,
 ) -> ExpectedReset {
     ExpectedReset {
         id: id.clone(),
         provider: hint.provider,
         accounts,
+        pending_accounts,
         kind: hint.kind,
         time: hint.time,
         zone: hint.zone.as_ref().map(|zone| zone.as_str().to_owned()),
@@ -217,7 +226,7 @@ pub fn recorded_hints(view: &UsageView, hints: &Hints, concealed: bool) -> Vec<E
                 .cloned()
                 .unwrap_or_else(|| {
                     let status = passed_status(hint, view.now);
-                    describe(id, hint, status, Vec::new(), concealed)
+                    describe(id, hint, status, Vec::new(), Vec::new(), concealed)
                 })
         })
         .collect()
@@ -359,17 +368,27 @@ fn has_landed(account: &AccountQuota, created_at: Timestamp) -> bool {
 }
 
 pub(super) fn when_text(time: HintTime, now: Timestamp, utc_offset_secs: i32) -> String {
+    let when = event_time(time, now, utc_offset_secs);
+    format!("{when} ({})", text::offset_label(utc_offset_secs))
+}
+
+fn event_time(time: HintTime, now: Timestamp, utc_offset_secs: i32) -> String {
     let date = |at| text::full_date(at, now, utc_offset_secs, false);
-    let zone = text::offset_label(utc_offset_secs);
     match time {
-        HintTime::Between(range) => format!(
-            "between {} and {} ({zone})",
-            date(range.from()),
-            date(range.until())
-        ),
-        HintTime::At(at) | HintTime::By(at) | HintTime::Around(at) => {
-            format!("{} {} ({zone})", time.form().as_str(), date(at))
+        HintTime::Between(range) => {
+            format!("between {} and {}", date(range.from()), date(range.until()))
         }
+        HintTime::At(at) | HintTime::By(at) | HintTime::Around(at) => {
+            format!("{} {}", time.form().as_str(), date(at))
+        }
+    }
+}
+
+fn kind_text(kind: HintKind) -> &'static str {
+    match kind {
+        HintKind::Refill => "refill",
+        HintKind::Unknown => "assumed refill",
+        HintKind::Credit => "saved reset, order unchanged",
     }
 }
 
@@ -386,11 +405,7 @@ pub fn expected_summary(
     } else {
         format!("in {}", text::rel(time.start().0 - now.0))
     };
-    let expected = match kind {
-        HintKind::Refill => "refill",
-        HintKind::Unknown => "assumed refill",
-        HintKind::Credit => "saved reset, order unchanged",
-    };
+    let expected = kind_text(kind);
     let qualifier = match time {
         HintTime::At(_) => "",
         HintTime::By(_) => ", may land earlier",
@@ -418,6 +433,176 @@ pub(super) fn provider_text(view: &UsageView, mark: &ExpectedMark) -> String {
             )
         },
     )
+}
+
+pub(super) fn meter_mark(
+    view: &UsageView,
+    account: &AccountQuota,
+    meter: &Meter,
+) -> Option<String> {
+    if meter.rolled_over {
+        return None;
+    }
+    let at_limit = match &meter.used {
+        Used::Fraction(value) => value.get() >= 1.0,
+        Used::Amount { used, limit, .. } => *used >= limit.get(),
+    };
+    let hint = meter.expected.as_ref().or_else(|| {
+        account
+            .expected
+            .as_ref()
+            .filter(|deadline| at_limit && meter.live(view.now) && covers(meter, deadline.at))
+    });
+    let Some(hint) = hint else {
+        return at_limit.then(|| "at limit".to_owned());
+    };
+    let clock = text::clock(hint.at, view.now, view.utc_offset_secs);
+    let mut mark = if at_limit {
+        format!("at limit · hint {clock}")
+    } else {
+        format!("hint {clock}")
+    };
+    let resets = &view.expected_resets;
+    if let Some(chosen) = resets.iter().find(|reset| reset.id == hint.hint)
+        && resets.iter().any(|other| {
+            other.provider == chosen.provider
+                && other.status == HintStatus::Active
+                && other.kind.moves_deadlines()
+                && other.time != hint.time
+        })
+    {
+        mark.push_str(&format!(" {}", hint.hint));
+    }
+    Some(mark)
+}
+
+pub(super) fn announcement_lines(view: &UsageView, columns: usize) -> Vec<Line> {
+    if view
+        .expected_resets
+        .iter()
+        .all(|reset| reset.pending_accounts.is_empty())
+    {
+        return Vec::new();
+    }
+    let heading = "Announcements (your hints)";
+    let command = "remove: jackin usage hint rm <id>";
+    let mut lines = vec![Line::of(vec![Span::strong(heading)])];
+    if text::width(heading) + 3 + text::width(command) <= columns {
+        lines[0].0.push(Span::dim(format!(" · {command}")));
+    } else {
+        lines.extend(text::wrap_hanging(
+            vec![Span::plain("  ")],
+            "  ",
+            &[Part::new(command, Tone::Dim)],
+            columns,
+        ));
+    }
+    for provider in &view.groups {
+        let mut groups: Vec<Vec<&ExpectedReset>> = Vec::new();
+        for reset in view.expected_resets.iter().filter(|reset| {
+            usage_provider(reset.provider) == Some(provider.provider)
+                && !reset.pending_accounts.is_empty()
+        }) {
+            if let Some(group) = groups.iter_mut().find(|group| {
+                let event = group[0];
+                event.time == reset.time && event.kind == reset.kind && event.status == reset.status
+            }) {
+                group.push(reset);
+            } else {
+                groups.push(vec![reset]);
+            }
+        }
+        for (index, group) in groups.iter().enumerate() {
+            let name = (index == 0).then_some(provider.name);
+            lines.extend(announcement_group(view, group, name, columns));
+        }
+    }
+    lines
+}
+
+fn time_left(reset: &ExpectedReset, now: Timestamp) -> String {
+    if reset.status == HintStatus::Unconfirmed {
+        return "time passed, not reported yet".to_owned();
+    }
+    let left = text::rel(reset.time.start().0.saturating_sub(now.0));
+    match reset.time {
+        HintTime::At(_) => format!("in {left}"),
+        HintTime::By(_) => format!("within {left}"),
+        HintTime::Around(_) => format!("in about {left}"),
+        HintTime::Between(range) if now >= range.from() => {
+            let until = text::rel(range.until().0.saturating_sub(now.0));
+            format!("any time within {until}")
+        }
+        HintTime::Between(_) => format!("starts in {left}"),
+    }
+}
+
+fn announcement_group(
+    view: &UsageView,
+    group: &[&ExpectedReset],
+    name: Option<&str>,
+    columns: usize,
+) -> Vec<Line> {
+    let Some(first) = group.first() else {
+        return Vec::new();
+    };
+    let passed = first.status == HintStatus::Unconfirmed;
+    let tone = if passed { Tone::Warn } else { Tone::Plain };
+    let when = event_time(first.time, view.now, view.utc_offset_secs);
+    let event = format!("{} {when}", kind_text(first.kind));
+    let mut parts = Vec::new();
+    if let Some(provider) = name {
+        parts.push(Part::new(provider, Tone::Strong));
+    }
+    parts.push(Part::new(
+        event,
+        if passed { Tone::Warn } else { Tone::Strong },
+    ));
+    parts.push(Part::new(time_left(first, view.now), tone));
+    let indent = if name.is_some() { "  " } else { "    " };
+    let mut lines = text::wrap_hanging(vec![Span::plain(indent)], indent, &parts, columns);
+    let mut previous = None;
+    for reset in group {
+        if previous != Some(&reset.pending_accounts) {
+            lines.extend(text::wrap_hanging(
+                vec![Span::plain("    ")],
+                "    ",
+                &[Part::new(reset.pending_accounts.join(", "), Tone::Plain)],
+                columns,
+            ));
+            previous = Some(&reset.pending_accounts);
+        }
+        let mut detail = vec![Part::new(reset.id.to_string(), Tone::Plain)];
+        if let Some(note) = &reset.note {
+            detail.push(Part::new(note, Tone::Plain));
+        }
+        if let Some(url) = &reset.url {
+            detail.push(Part::new(url, Tone::Plain));
+        }
+        lines.extend(text::wrap_hanging(
+            vec![Span::plain("    ")],
+            "      ",
+            &detail,
+            columns,
+        ));
+        if passed {
+            let remove = format!("jackin usage hint rm {}", reset.id);
+            let mut removal = Part::new(&remove, Tone::Warn);
+            if text::width(&remove) <= columns {
+                removal = removal.atom(&remove);
+            }
+            lines.extend(text::wrap_hanging(
+                vec![Span::plain("      ")],
+                "      ",
+                &[
+                    Part::new("jackin usage refresh", Tone::Warn).atom("jackin usage refresh"),
+                    removal,
+                ],
+                columns,
+            ));
+        }
+    }
+    lines
 }
 
 pub fn expected_lines(view: &UsageView, columns: usize) -> Vec<Line> {

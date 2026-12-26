@@ -260,6 +260,13 @@ fn a_saved_reset_that_leads_a_row_leaves_the_summary_without_a_line() {
     for (saved, window) in [(unused, month), (capped, weekly(1.0, 6 * DAY))] {
         let view = view(vec![account(1, "saver", saved, vec![window])]);
         assert_eq!(summary(&view, 160), "");
+        let dashboard = render::plain(&jackin_usage::view::report(
+            &view,
+            &Ctx::new(160),
+            jackin_usage::view::Report::Usage,
+        ));
+        assert!(dashboard.contains("Spend first"), "{dashboard}");
+        assert!(!dashboard.contains("No spending scheduled"), "{dashboard}");
     }
 }
 

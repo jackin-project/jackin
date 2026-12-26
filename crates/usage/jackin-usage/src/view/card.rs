@@ -10,7 +10,7 @@ use super::model::{
 use super::render::{self, Ctx, Depth, Line, Span, Tone};
 use super::resets;
 use super::text::{self, Part};
-use super::{detail, observed};
+use super::{detail, expected, observed};
 use crate::accounts::UsageProvider;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
@@ -400,7 +400,18 @@ fn meter_block(
     ctx: Ctx,
     depth: Depth,
 ) -> Vec<Line> {
-    let mut lines = gauge(meter, indent, name_width, connector, view, ctx);
+    let mark = (depth == Depth::Summary)
+        .then(|| expected::meter_mark(view, account, meter))
+        .flatten();
+    let mut lines = gauge(
+        meter,
+        indent,
+        name_width,
+        connector,
+        view,
+        ctx,
+        mark.as_deref(),
+    );
     if let Used::Amount { used, limit, unit } = &meter.used {
         lines.extend(text::wrap(
             vec![Span::plain(" ".repeat(SUB_INDENT))],
@@ -422,6 +433,7 @@ fn gauge(
     connector: Option<&str>,
     view: &UsageView,
     ctx: Ctx,
+    mark: Option<&str>,
 ) -> Vec<Line> {
     let name_width = name_width.min(ctx.columns().saturating_sub(indent + 21).max(1));
     let mut head = vec![Span::plain(" ".repeat(indent))];
@@ -466,8 +478,23 @@ fn gauge(
     for (clock, was) in variants {
         let mut spans = head.clone();
         spans.extend(reset_spans(meter, view, *clock, *was));
-        let line = Line::of(spans);
+        let mut line = Line::of(spans);
         if line.width() <= ctx.columns() {
+            if let Some(mark) = mark {
+                if line.width() + 2 + text::width(mark) <= ctx.columns() {
+                    line.0.push(Span::new(format!("  {mark}"), Tone::Warn));
+                } else {
+                    let indent = " ".repeat(SUB_INDENT);
+                    let mut lines = vec![line];
+                    lines.extend(text::wrap_hanging(
+                        vec![Span::plain(&indent)],
+                        &indent,
+                        &[Part::new(mark, Tone::Warn)],
+                        ctx.columns(),
+                    ));
+                    return lines;
+                }
+            }
             return vec![line];
         }
     }
@@ -481,10 +508,14 @@ fn gauge(
     } else {
         Tone::Plain
     };
+    let mut parts = text::split_parts(&phrase, tone);
+    if let Some(mark) = mark {
+        parts.push(Part::new(mark, Tone::Warn));
+    }
     lines.extend(text::wrap(
         vec![Span::plain(" ".repeat(SUB_INDENT))],
         SUB_INDENT,
-        &text::split_parts(&phrase, tone),
+        &parts,
         ctx.columns(),
     ));
     lines
