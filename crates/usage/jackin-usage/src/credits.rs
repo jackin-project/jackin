@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::accounts::UsageProvider;
+
+const UNVERIFIED: &str = "amount_at_risk_verified";
+const PARTS: &str = "credit_parts";
+const EXPIRED: &str = "expired_parts";
+const KNOWN_DATES: &str = "known_dates";
+const SETTLED_AT: &str = "dates_settled_at";
+const LINK: &str = "subscription_api_credit";
+const ROUNDING: f64 = 1e-6;
+
+type Parts = BTreeMap<i64, f64>;
+type Dates = BTreeSet<i64>;
+
+pub(crate) fn is_prepaid_key(key: &str) -> bool {
+    key == "prepaidCredits" || key.starts_with("prepaidCredits/")
+}
+
+pub(crate) fn is_wallet(provider: UsageProvider, key: &str) -> bool {
+    matches!(key, "platformCredits" | "cloudCredits")
+        || (provider == UsageProvider::Claude && is_prepaid_key(key))
+}
+
+pub(crate) fn prepaid_fetched_at(resource: &Value, snapshot: &Value) -> Option<i64> {
+    resource["fetched_at"]
+        .as_i64()
+        .or_else(|| resource["captured_at"].as_i64())
+        .or_else(|| snapshot["prepaidReadAt"].as_i64())
+}
+
+pub(crate) fn identity<'a>(key: &'a str, resource: &'a Value) -> (Option<&'a str>, &'a str) {
+    let wallet = resource["credit_wallet"].as_str();
+    let kind = if wallet.is_some() && is_prepaid_key(key) {
+        "prepaidCredits"
+    } else {
+        key
+    };
+    (wallet, kind)
+}
+
+fn is_verified(balance: &Value) -> bool {
+    balance[UNVERIFIED] != false
+}
+
+fn total(balance: &Value) -> f64 {
+    balance["available"].as_f64().unwrap_or_default()
+}
+
+fn dates(balance: &Value) -> Dates {
+    balance[KNOWN_DATES]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain([&balance["expires_at"]])
+        .filter_map(Value::as_i64)
+        .collect()
+}
+
+fn amounts(balance: &Value) -> Parts {
+    let mut parts = Parts::new();
+    for part in balance[PARTS].as_array().into_iter().flatten() {
+        if let Some(at) = part["expires_at"].as_i64()
+            && let Some(amount) = part["available"].as_f64().filter(|amount| *amount > 0.0)
+        {
+            *parts.entry(at).or_default() += amount;
+        }
+    }
+    parts
+}
+
+fn listed(parts: &Parts) -> Value {
+    parts
+        .iter()
+        .map(|(at, amount)| json!({"available": amount, "expires_at": at}))
+        .collect()
+}
+
+fn remove(balance: &mut Value, fields: &[&str]) {
+    if let Some(entries) = balance.as_object_mut() {
+        for field in fields {
+            entries.remove(*field);
+        }
+    }
+}
+
+fn set_date(balance: &mut Value, at: Option<i64>) {
+    if at.is_some() || balance.get("expires_at").is_some() {
+        balance["expires_at"] = json!(at);
+    }
+}
+
+fn set_unverified(balance: &mut Value, dates: &Dates) {
+    remove(balance, &[UNVERIFIED, KNOWN_DATES]);
+    set_date(balance, dates.first().copied());
+    if !dates.is_empty() {
+        balance[UNVERIFIED] = json!(false);
+    }
+    if dates.len() > 1 {
+        balance[KNOWN_DATES] = json!(dates);
+    }
+}
+
+pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
+    let has_list = balance[PARTS].is_array();
+    let mut parts = amounts(balance);
+    let mut unknown: Dates = balance[PARTS]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| match part["available"].as_f64() {
+            Some(amount) => !grants_read && amount > 0.0,
+            None => true,
+        })
+        .filter_map(|part| part["expires_at"].as_i64())
+        .filter(|date| *date > at)
+        .collect();
+    if !grants_read {
+        parts.clear();
+    }
+    let total = total(balance);
+    let stated = balance["expires_at"].as_i64();
+    if grants_read && has_list {
+        balance[PARTS] = json!([]);
+    } else {
+        remove(balance, &[PARTS]);
+    }
+    if total <= 0.0 {
+        parts.retain(|date, _| *date <= at);
+        unknown.clear();
+    } else if grants_read && !has_list {
+        return;
+    }
+    let open: Parts = parts
+        .iter()
+        .filter(|(date, _)| **date > at)
+        .map(|(date, amount)| (*date, *amount))
+        .collect();
+    let sum: f64 = open.values().sum();
+    if total > 0.0 && sum < total - ROUNDING {
+        let nothing_open = open.is_empty() && unknown.is_empty();
+        unknown
+            .extend(stated.filter(|date| !open.contains_key(date) && (*date > at || nothing_open)));
+    }
+    if unknown.is_empty() && sum <= total + ROUNDING {
+        set_date(balance, open.keys().next().copied());
+    } else {
+        parts.retain(|date, _| *date <= at);
+        unknown.extend(open.into_keys());
+        set_unverified(balance, &unknown);
+    }
+    if !parts.is_empty() {
+        balance[PARTS] = listed(&parts);
+    }
+}
+
+pub(crate) fn join(
+    previous: &Value,
+    previous_at: Option<i64>,
+    balance: &mut Value,
+    at: i64,
+    grants_read: bool,
+) {
+    if grants_read || total(balance) <= 0.0 || previous["unit"] != balance["unit"] {
+        return;
+    }
+    let read_grants =
+        previous[PARTS].is_array() || (is_verified(previous) && previous["expires_at"].is_i64());
+    let settled_at = if read_grants {
+        previous_at
+    } else {
+        previous[SETTLED_AT].as_i64()
+    };
+    let mut known = dates(previous);
+    if is_verified(previous) {
+        known.extend(amounts(previous).into_keys());
+        known.retain(|date| *date > at);
+    }
+    let mut own = dates(balance);
+    let mut parts = amounts(balance);
+    own.extend(parts.split_off(&at.saturating_add(1)).into_keys());
+    if let Some(next) = own.range(at.saturating_add(1)..).next().copied() {
+        known.retain(|date| *date > next);
+        known.extend(own.range(next..));
+    } else {
+        known.extend(
+            own.iter()
+                .filter(|date| settled_at.is_none_or(|settled| **date > settled)),
+        );
+    }
+    remove(balance, &[PARTS]);
+    if !parts.is_empty() {
+        balance[PARTS] = listed(&parts);
+    }
+    set_unverified(balance, &known);
+    if let Some(settled) = settled_at {
+        balance[SETTLED_AT] = json!(settled);
+    }
+    if balance[LINK].is_null() && previous[LINK].is_object() {
+        balance[LINK] = match previous[LINK]["expires_at"].as_i64() {
+            Some(end) if end > at => json!({"expires_at": end}),
+            _ => json!({}),
+        };
+    }
+}
+
+fn split(row: &mut Value, now: i64) {
+    let mut expired = amounts(row);
+    let open = expired.split_off(&now.saturating_add(1));
+    if is_verified(row) {
+        if row[PARTS].is_array() {
+            let whole = expired
+                .first_key_value()
+                .filter(|(_, amount)| {
+                    expired.len() == 1 && open.is_empty() && **amount >= total(row) - ROUNDING
+                })
+                .map(|(date, amount)| (*date, *amount))
+                .filter(|_| total(row) > 0.0);
+            if let Some((date, _)) = whole {
+                expired.clear();
+                row["expires_at"] = json!(date);
+            } else {
+                set_date(row, open.keys().next().copied());
+            }
+        }
+    } else {
+        let known = dates(row);
+        set_date(row, known.first().copied());
+        if known.first().is_some_and(|date| *date <= now)
+            && let Some(next) = known.range(now.saturating_add(1)..).next()
+        {
+            row["next_expires_at"] = json!(next);
+        }
+    }
+    remove(row, &[PARTS, KNOWN_DATES, SETTLED_AT]);
+    if !open.is_empty() {
+        row[PARTS] = listed(&open);
+    }
+    if !expired.is_empty() {
+        row[EXPIRED] = listed(&expired);
+    }
+}
+
+fn wallet_organization<'a>(snapshot: &'a Value, key: &'a str) -> Option<&'a str> {
+    let org = if key == "prepaidCredits" {
+        snapshot["prepaidPrimary"].as_str()
+    } else {
+        key.strip_prefix("prepaidCredits/")
+    }?;
+    Uuid::parse_str(org).ok().map(|_| org)
+}
+
+pub(crate) fn wallets_at(snapshot: &Value, provider: UsageProvider, now: i64) -> Cow<'_, Value> {
+    let mut projected = Cow::Borrowed(snapshot);
+    for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
+        if !is_wallet(provider, key) || !resource.is_object() {
+            continue;
+        }
+        let mut row = resource.clone();
+        if is_prepaid_key(key) {
+            if let Some(wallet) = wallet_organization(snapshot, key) {
+                row["credit_wallet"] = json!(wallet);
+            }
+            if let Some(at) = prepaid_fetched_at(resource, snapshot)
+                && row["fetched_at"].is_null()
+            {
+                row["fetched_at"] = json!(at);
+            }
+        }
+        split(&mut row, now);
+        projected.to_mut()["resources"][key] = row;
+    }
+    projected
+}
+
+pub(crate) fn losses(resource: &Value) -> Vec<Cow<'_, Value>> {
+    let mut rows = vec![Cow::Borrowed(resource)];
+    for (at, amount) in resource[EXPIRED]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| Some((part["expires_at"].as_i64()?, part["available"].as_f64()?)))
+    {
+        let mut loss = resource.clone();
+        remove(&mut loss, &[PARTS, EXPIRED, UNVERIFIED, "next_expires_at"]);
+        loss["available"] = json!(amount);
+        loss["expires_at"] = json!(at);
+        rows.push(Cow::Owned(loss));
+    }
+    rows
+}

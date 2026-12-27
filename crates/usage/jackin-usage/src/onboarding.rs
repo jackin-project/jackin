@@ -31,6 +31,7 @@ use crate::accounts::{
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
 use crate::browser_bridge::BridgeFailureCode;
 use crate::connected::KeyConnection;
+use crate::credits;
 use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
 use crate::grants::{self, GrantError, SignedIn, Tokens};
 use crate::state::{AcquisitionMode, SkipReason};
@@ -272,20 +273,24 @@ fn merged_capture(existing: Option<Value>, capture: &Value) -> Value {
 
 fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Option<Uuid>) -> Value {
     let mut capture = capture.clone();
-    if let Some(previous) = &existing {
+    let grants_read = capture["grants_verified"] == true;
+    if let Some(snapshot) = &existing {
         let alias = primary.map(|org| format!("prepaidCredits/{org}"));
         for (key, balance) in capture["resources"].as_object_mut().into_iter().flatten() {
-            let previous = previous["resources"].get(key).or_else(|| {
+            let previous = snapshot["resources"].get(key).or_else(|| {
                 if key == "prepaidCredits" {
-                    previous["resources"].get(alias.as_ref()?)
+                    snapshot["resources"].get(alias.as_ref()?)
                 } else if alias.as_ref() == Some(key) {
-                    previous["resources"].get("prepaidCredits")
+                    snapshot["resources"].get("prepaidCredits")
                 } else {
                     None
                 }
             });
-            if let Some(previous) = previous {
-                crate::snapshot::retain_deadline(previous, balance);
+            if let Some(previous) = previous
+                && let Some(at) = balance["captured_at"].as_i64()
+            {
+                let previous_at = credits::prepaid_fetched_at(previous, snapshot);
+                credits::join(previous, previous_at, balance, at, grants_read);
             }
         }
     }

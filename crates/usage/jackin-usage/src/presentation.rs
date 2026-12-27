@@ -519,14 +519,7 @@ pub fn covered_keys(account: &AccountQuota) -> Vec<&str> {
     for note in &account.notes {
         match note {
             Note::RemainingQuota { .. } | Note::SubscriptionCredit { .. } => {}
-            Note::Balance { key, .. } => {
-                keys.push(key);
-                let source = view::balances::wallet_key(key);
-                if source != key && !keys.contains(&source) {
-                    keys.push(source);
-                }
-            }
-            Note::Resets(_) | Note::Daily { .. } | Note::Offer { .. } => {
+            Note::Balance { .. } | Note::Resets(_) | Note::Daily { .. } | Note::Offer { .. } => {
                 keys.push(note_key(note));
             }
             Note::Tokens { .. } => keys.extend(["today", "yesterday", "last30", "prior30"]),

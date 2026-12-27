@@ -4,9 +4,8 @@
 mod details;
 pub use details::details_account;
 
-use crate::accounts::{
-    ConnectedAccount, EmailSource, FailureKind, UsageProvider, credit_history, credit_identity,
-};
+use crate::accounts::{ConnectedAccount, EmailSource, FailureKind, UsageProvider, credit_history};
+use crate::credits;
 use crate::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason, is_rolled_over,
 };
@@ -527,6 +526,7 @@ fn add_balance_advice(
         amount_at_risk_verified,
         parts,
         expires_at,
+        next_expires_at,
         observed,
         ..
     }) = crate::view::build::balance(key, resource)
@@ -534,10 +534,13 @@ fn add_balance_advice(
         if !amount_at_risk_verified {
             reading["amount_at_risk_verified"] = json!(false);
         }
+        if let Some(at) = next_expires_at {
+            reading["next_expires_at"] = json!(at.0);
+        }
         if let Some(at) = expires_at {
             let amount = parts.first().map_or(amount, |(_, value)| *value);
             let seconds = at.0.saturating_sub(now);
-            if amount > 0.0 && seconds <= 0 && amount_at_risk_verified && parts.len() <= 1 {
+            if amount > 0.0 && seconds <= 0 && amount_at_risk_verified {
                 reading["lost"] = json!(true);
             } else if amount > 0.0 {
                 reading["needs_attention"] =
@@ -577,7 +580,7 @@ fn public_usage(
     let credit = (account.provider == UsageProvider::Claude)
         .then(|| crate::quota::claude::subscription_credit(snapshot))
         .flatten();
-    let projected = crate::quota::claude::expiring_credit_resources(snapshot, account.provider);
+    let projected = credits::wallets_at(snapshot, account.provider, now);
     let mut resources = Map::new();
     let mut credit_balances = Vec::new();
     let mut losses = std::collections::BTreeMap::new();
@@ -591,15 +594,7 @@ fn public_usage(
             }
             resources.insert(key.clone(), reading);
         }
-        let wallet = snapshot["resources"][key]["credit_parts"].is_array()
-            || resource["subscription_api_credit"].is_object()
-            || resource["amount_at_risk_verified"] == false
-            || matches!(
-                key.as_str(),
-                "platformCredits" | "cloudCredits" | "prepaidCredits"
-            )
-            || key.starts_with("prepaidCredits/");
-        if !wallet {
+        if !credits::is_wallet(account.provider, key) {
             continue;
         }
         let Some(mut reading) = public_credit(key, resource, account, fetched_at, now) else {
@@ -607,13 +602,13 @@ fn public_usage(
         };
         if let Some(parts) = resource["credit_parts"].as_array() {
             reading["parts"] = json!(parts);
-            for loss in crate::quota::claude::loss_resources(resource) {
-                if let Some(entry) = public_credit(key, &loss, account, fetched_at, now)
-                    && entry["lost"] == true
-                    && let Some(at) = entry["expires_at"].as_i64()
-                {
-                    losses.insert((credit_identity(key, resource), at), entry);
-                }
+        }
+        for loss in credits::losses(resource) {
+            if let Some(entry) = public_credit(key, &loss, account, fetched_at, now)
+                && entry["lost"] == true
+                && let Some(at) = entry["expires_at"].as_i64()
+            {
+                losses.insert((credits::identity(key, resource), at), entry);
             }
         }
         credit_balances.push(reading);
@@ -629,7 +624,7 @@ fn public_usage(
             && let Some(at) = reading["expires_at"].as_i64()
         {
             losses
-                .entry((credit_identity(key, resource), at))
+                .entry((credits::identity(key, resource), at))
                 .or_insert(reading);
         }
     }
@@ -684,16 +679,14 @@ fn public_credit(
 ) -> Option<Value> {
     let mut reading = public_resource(resource, fetched_at, now)?;
     add_balance_advice(&mut reading, key, resource, account, fetched_at, now);
-    let (_, kind) = credit_identity(key, resource);
-    reading["label"] = json!(if kind == "subscriptionApiCredits"
-        || resource["subscription_api_credit"]["remaining_minor"].as_f64()
-            == resource["available"].as_f64()
-            && resource["available"].is_number()
-    {
-        "Subscription API credits"
-    } else {
-        "Credit balance"
-    });
+    let remaining = resource["subscription_api_credit"]["remaining_minor"].as_f64();
+    reading["label"] = json!(
+        if remaining.is_some() && remaining == resource["available"].as_f64() {
+            "Subscription API credits"
+        } else {
+            "Credit balance"
+        }
+    );
     Some(reading)
 }
 

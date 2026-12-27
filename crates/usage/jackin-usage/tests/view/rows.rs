@@ -298,7 +298,7 @@ fn claude_subscription_credit_reports_linked_remaining_and_cycle_or_billing_guid
             UsageProvider::Claude,
             json!({"plan":plan,"resources":{
                 "prepaidCredits":{"kind":"balance","unit":"usd","exponent":2,
-                    "available":5000,"expires_at":end,"fetched_at":FETCHED,
+                    "available":5000,"expires_at":end,"amount_at_risk_verified":false,"fetched_at":FETCHED,
                     "subscription_api_credit":{"remaining_minor":2500,"expires_at":end}}
             }}),
         )])?;

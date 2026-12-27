@@ -79,6 +79,7 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     view.groups[0].accounts[0].notes.push(Note::Balance {
         amount_at_risk_verified: true,
+        next_expires_at: None,
         parts: Vec::new(),
         observed: None,
         key: "prepaid-org".to_owned(),
@@ -112,6 +113,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     let first = &mut view.groups[0].accounts[0];
     first.notes.push(Note::Balance {
         amount_at_risk_verified: true,
+        next_expires_at: None,
         parts: Vec::new(),
         observed: None,
         key: "none".to_owned(),
@@ -123,6 +125,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     });
     first.notes.push(Note::Balance {
         amount_at_risk_verified: true,
+        next_expires_at: None,
         parts: Vec::new(),
         observed: None,
         key: "late".to_owned(),
@@ -134,6 +137,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     });
     first.notes.push(Note::Balance {
         amount_at_risk_verified: true,
+        next_expires_at: None,
         parts: Vec::new(),
         observed: None,
         key: "soon".to_owned(),
@@ -174,6 +178,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         hidden_meters: Vec::new(),
         notes: vec![Note::Balance {
             amount_at_risk_verified: true,
+            next_expires_at: None,
             parts: Vec::new(),
             observed: None,
             key: "platformCredits".to_owned(),
@@ -224,6 +229,7 @@ fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
         .iter()
         .map(|&(amount, expires, _, _)| Note::Balance {
             amount_at_risk_verified: true,
+            next_expires_at: None,
             parts: Vec::new(),
             observed: None,
             key: format!("balance-{amount}"),
@@ -443,6 +449,7 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
     };
     row.notes = vec![Note::Balance {
         amount_at_risk_verified: true,
+        next_expires_at: None,
         parts: Vec::new(),
         observed: None,
         key: "credits".to_owned(),
@@ -496,6 +503,7 @@ fn balances_deduplicate_duplicate_connections() -> Result<()> {
     };
     b.notes.push(Note::Balance {
         amount_at_risk_verified: true,
+        next_expires_at: None,
         parts: Vec::new(),
         observed: None,
         key: "extraWallet".to_owned(),
@@ -513,16 +521,16 @@ fn balances_deduplicate_duplicate_connections() -> Result<()> {
 }
 
 #[test]
-fn duplicate_credit_wallets_use_the_latest_tranches_and_cover_the_source_metric() {
+fn duplicate_credit_wallets_use_the_latest_reading() {
     use super::priority::{at, balance_with_key, provider_view};
     use jackin_usage::presentation::covered_keys;
     use jackin_usage::view::spend_priority_rows;
 
     let first = at(86_400);
     let second = at(2 * 86_400);
-    let tranche = |expiry: Timestamp, amount| {
+    let wallet = |expiry: Timestamp, amount| {
         balance_with_key(
-            &format!("platformCredits/expiry/{}", expiry.0),
+            "platformCredits",
             "API credit balance",
             amount,
             Unit::Money(Currency::USD),
@@ -535,8 +543,7 @@ fn duplicate_credit_wallets_use_the_latest_tranches_and_cover_the_source_metric(
         fetched_at: NOW.0 - 120,
     };
     older.notes = vec![
-        tranche(first, 10.0),
-        tranche(second, 40.0),
+        wallet(first, 50.0),
         balance_with_key(
             "extraWallet",
             "Extra wallet",
@@ -550,14 +557,11 @@ fn duplicate_credit_wallets_use_the_latest_tranches_and_cover_the_source_metric(
     latest.freshness = FreshnessState::Fresh {
         fetched_at: NOW.0 - 60,
     };
-    latest.notes = vec![tranche(second, 40.0)];
+    latest.notes = vec![wallet(second, 40.0)];
     older.duplicates = vec![latest.id];
     latest.duplicates = vec![older.id];
 
-    let covered = covered_keys(&latest);
-    assert!(covered.contains(&"platformCredits"));
-    assert!(covered.contains(&format!("platformCredits/expiry/{}", second.0).as_str()));
-    assert!(!covered.contains(&"extraWallet"));
+    assert_eq!(covered_keys(&latest), ["platformCredits"]);
 
     let view = provider_view(UsageProvider::OpenAiPlatform, vec![older, latest]);
     let rows = balance_rows(&view);

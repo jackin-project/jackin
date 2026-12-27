@@ -12,9 +12,9 @@ use super::model::{
 use super::render::{Ctx, Depth, Line, Report, Span, Tone};
 use super::text::{self, DeadlineKind, Part};
 use super::{ViewFilter, accounts, balances, build::balance, expected, first, observed, priority};
-use crate::accounts::{FailureKind, SnapshotBundle, credit_history, credit_identity};
+use crate::accounts::{FailureKind, SnapshotBundle, credit_history};
+use crate::credits;
 use crate::fx;
-use crate::quota::claude::expiring_credit_resources;
 use crate::state::{AcquisitionMode, FreshnessState, LastOutcome};
 
 const TAG_WIDTH: usize = 10;
@@ -67,7 +67,7 @@ pub fn expired_balances(
         let Some(snapshot) = payload else {
             continue;
         };
-        let projected = expiring_credit_resources(snapshot, account.provider);
+        let projected = credits::wallets_at(snapshot, account.provider, view.now.0);
         let current = projected["resources"]
             .as_object()
             .into_iter()
@@ -89,17 +89,13 @@ pub fn expired_balances(
             prior
                 .chain(current)
                 .flat_map(|(key, resource, historical)| {
-                    crate::quota::claude::loss_resources(resource)
+                    credits::losses(resource)
+                        .into_iter()
                         .map(move |loss| (key, loss, historical))
                 })
         {
             let resource = resource.as_ref();
-            let source = resource["credit_source"].as_str().unwrap_or(key);
-            let metric = resource["credit_metric"].as_str().unwrap_or(key);
-            if account.preferences.hidden.contains(key)
-                || account.preferences.hidden.contains(source)
-                || account.preferences.hidden.contains(metric)
-            {
+            if account.preferences.hidden.contains(key) {
                 continue;
             }
             if !historical
@@ -123,7 +119,7 @@ pub fn expired_balances(
             if amount < 0.0 || !amount.is_finite() || at > view.now {
                 continue;
             }
-            let (wallet, kind) = credit_identity(key, resource);
+            let (wallet, kind) = credits::identity(key, resource);
             let wallet = wallet.map_or_else(&fallback, str::to_owned);
             let identity = format!(
                 "{}:{}:{wallet}:{}:{kind}",
@@ -1015,6 +1011,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                     amount,
                     unit,
                     expires_at: Some(at),
+                    next_expires_at,
                     observed,
                     amount_at_risk_verified,
                     parts,
@@ -1024,12 +1021,13 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                     parts.first().map_or(*amount, |(_, value)| *value),
                     *unit,
                     *at,
+                    *next_expires_at,
                     *observed,
                     *amount_at_risk_verified,
                 )),
                 _ => None,
             })?;
-            let (label, amount, unit, at, observed, verified) = note;
+            let (label, amount, unit, at, next, observed, verified) = note;
             let risk = if verified {
                 ""
             } else {
@@ -1050,12 +1048,15 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
             } else {
                 "in <1d".to_owned()
             };
+            let later = next.map_or_else(String::new, |at| {
+                format!(" · next {}", text::date(at, view.now, view.utc_offset_secs))
+            });
             Some(AttentionText {
                 tag: "EXPIRING",
                 tone: Tone::Warn,
                 subject: subject(group, account, &shorts),
                 detail: format!(
-                    "{label} {}{stale}{risk} · {} {} ({relative})",
+                    "{label} {}{stale}{risk} · {} {} ({relative}){later}",
                     text::amount(amount, unit),
                     if at <= view.now {
                         "deadline"

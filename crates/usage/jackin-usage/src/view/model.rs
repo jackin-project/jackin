@@ -171,6 +171,7 @@ pub enum Note {
         parts: Vec<(Timestamp, f64)>,
         approx: Option<(f64, Currency)>,
         expires_at: Option<Timestamp>,
+        next_expires_at: Option<Timestamp>,
     },
     Resets(Vec<ResetCredit>),
     Tokens {

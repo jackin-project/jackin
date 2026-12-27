@@ -45,12 +45,11 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
             unit,
             expires_at,
             amount_at_risk_verified,
-            parts: grants,
             observed,
             ..
         } = note
         {
-            let expired = expires_at.filter(|at| *at <= view.now && grants.is_empty());
+            let expired = expires_at.filter(|at| *at <= view.now);
             if depth == Depth::Summary && expired.is_some() && *amount_at_risk_verified {
                 continue;
             }

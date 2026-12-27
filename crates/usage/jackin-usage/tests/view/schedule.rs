@@ -78,6 +78,7 @@ pub(super) fn s_balance(
 ) -> Note {
     Note::Balance {
         amount_at_risk_verified: true,
+        next_expires_at: None,
         parts: Vec::new(),
         observed: None,
         key: key.to_owned(),

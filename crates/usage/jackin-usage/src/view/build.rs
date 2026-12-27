@@ -575,15 +575,7 @@ fn visible_resources<'a>(
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(key, resource)| {
-            !hidden.contains(key.as_str())
-                && resource["credit_source"]
-                    .as_str()
-                    .is_none_or(|source| !hidden.contains(source))
-                && resource["credit_metric"]
-                    .as_str()
-                    .is_none_or(|metric| !hidden.contains(metric))
-        })
+        .filter(|(key, _)| !hidden.contains(key.as_str()))
 }
 
 fn meter(
@@ -721,7 +713,7 @@ fn notes(
         .then(|| crate::quota::claude::subscription_credit(body))
         .flatten()
         .filter(|credit| credit.source.is_none_or(|key| !hidden.contains(key)));
-    let projected = crate::quota::claude::expiring_credit_resources(body, provider);
+    let projected = crate::credits::wallets_at(body, provider, now.0);
     let mut notes = balances(&projected, hidden);
     if let Some(credit) = credit.filter(|_| !hidden.contains("subscriptionApiCredits")) {
         notes.push(Note::SubscriptionCredit {
@@ -790,6 +782,7 @@ fn cap(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
         unit,
         approx: None,
         expires_at: None,
+        next_expires_at: None,
     })
 }
 
@@ -966,6 +959,7 @@ pub(crate) fn balance(key: &str, resource: &Value) -> Option<Note> {
             .as_i64()
             .or_else(|| resource["expiresAt"].as_i64())
             .map(Timestamp),
+        next_expires_at: resource["next_expires_at"].as_i64().map(Timestamp),
     })
 }
 

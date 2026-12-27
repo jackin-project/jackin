@@ -18,6 +18,7 @@ const USD: Unit = Unit::Money(Currency::USD);
 fn balance() -> Note {
     Note::Balance {
         amount_at_risk_verified: true,
+        next_expires_at: None,
         parts: Vec::new(),
         observed: None,
         key: "prepaid".to_owned(),

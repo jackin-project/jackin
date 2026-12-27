@@ -59,11 +59,6 @@ fn org_id(account: &AccountQuota) -> Option<String> {
 
 type AccountRank = (bool, bool, Option<i64>, Reverse<usize>);
 
-pub(crate) fn wallet_key(key: &str) -> &str {
-    let base = key.split_once("/expiry/").map_or(key, |(base, _)| base);
-    base.strip_prefix("subscriptionApiCredits/").unwrap_or(base)
-}
-
 fn account_rank(account: &AccountQuota, index: usize) -> AccountRank {
     (
         !matches!(account.outcome, LastOutcome::Failed { .. }),
@@ -120,6 +115,7 @@ fn build_balance_row(
         expires_at,
         amount_at_risk_verified,
         parts,
+        ..
     } = note
     else {
         return None;
@@ -337,7 +333,7 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
 
 pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(String, BalanceRow)> {
     let mut rows = Vec::new();
-    let mut deduplicated = BTreeMap::<_, (AccountRank, Vec<_>)>::new();
+    let mut deduplicated = BTreeMap::<_, (AccountRank, BalanceRow)>::new();
     for group in &view.groups {
         for (index, account) in group.accounts.iter().enumerate() {
             let is_sub = account.is_subscription_account(group.provider);
@@ -367,28 +363,20 @@ pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(Stri
                     rows.push((key, row));
                     continue;
                 };
-                let dedup_key = (
-                    group.provider.as_str(),
-                    cluster_id,
-                    wallet_key(&key).to_owned(),
-                );
-                let (best, selected) = deduplicated
-                    .entry(dedup_key)
-                    .or_insert_with(|| (rank, Vec::new()));
-                if rank > *best {
-                    selected.clear();
-                    *best = rank;
-                }
-                if rank == *best {
-                    selected.push((key, row));
+                let dedup_key = (group.provider.as_str(), cluster_id, key);
+                if deduplicated
+                    .get(&dedup_key)
+                    .is_none_or(|(best, _)| rank > *best)
+                {
+                    deduplicated.insert(dedup_key, (rank, row));
                 }
             }
         }
     }
     rows.extend(
         deduplicated
-            .into_values()
-            .flat_map(|(_, selected)| selected),
+            .into_iter()
+            .map(|((_, _, key), (_, row))| (key, row)),
     );
     rows.sort_by(|(_, left), (_, right)| {
         match (left.expires_at, right.expires_at) {
@@ -437,11 +425,7 @@ pub(super) fn expiry_text(expires_at: Option<Timestamp>, view: &UsageView) -> St
 fn active_rows(view: &UsageView) -> Vec<BalanceRow> {
     balance_rows(view)
         .into_iter()
-        .filter(|row| {
-            !row.parts.is_empty()
-                || !row.amount_at_risk_verified
-                || row.expires_at.is_none_or(|at| at > view.now)
-        })
+        .filter(|row| !row.amount_at_risk_verified || row.expires_at.is_none_or(|at| at > view.now))
         .collect()
 }
 

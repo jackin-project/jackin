@@ -209,15 +209,9 @@ fn openai_grant_remaining(value: &Value) -> Option<f64> {
     })
 }
 
-fn openai_credit_parts(
-    grants: &[Value],
-    currency: &str,
-    available_minor: f64,
-    now: i64,
-) -> (Option<i64>, Vec<Value>) {
-    let mut parts = BTreeMap::<i64, f64>::new();
-    let mut earliest = None;
-    let mut incomplete = false;
+fn openai_credit_parts(grants: &[Value], currency: &str, now: i64) -> Vec<Value> {
+    let mut known = BTreeMap::<i64, f64>::new();
+    let mut parts = Vec::new();
     for grant in grants {
         let Some(at) = grant["expires_at"].as_i64().filter(|at| *at > now) else {
             continue;
@@ -236,29 +230,21 @@ fn openai_credit_parts(
         {
             continue;
         }
-        earliest = Some(earliest.map_or(at, |old: i64| old.min(at)));
         if let Some(remaining) = remaining {
-            *parts.entry(at).or_default() += remaining;
+            *known.entry(at).or_default() += remaining;
         } else {
-            incomplete = true;
+            parts.push(json!({"expires_at": at, "available": null}));
         }
-    }
-    if incomplete || scale_to_minor(parts.values().sum(), currency) > available_minor {
-        return (earliest, Vec::new());
     }
     let mut total = 0.0;
     let mut allocated = 0.0;
-    let parts = parts
-        .into_iter()
-        .filter_map(|(at, remaining)| {
-            total += remaining;
-            let rounded = scale_to_minor(total, currency);
-            let amount = rounded - allocated;
-            allocated = rounded;
-            (amount > 0.0).then(|| json!({"expires_at": at, "available": amount}))
-        })
-        .collect();
-    (earliest, parts)
+    for (at, remaining) in known {
+        total += remaining;
+        let rounded = scale_to_minor(total, currency);
+        parts.push(json!({"expires_at": at, "available": rounded - allocated}));
+        allocated = rounded;
+    }
+    parts
 }
 
 fn openai_org_conflict<'a>(value: &'a Value, expected: &str) -> Option<&'a str> {
@@ -398,12 +384,11 @@ pub fn extract_openai_platform(
         return parse_error("OpenAI credit grants balance is out of range");
     }
     let grants = value["grants"].as_array();
-    let (expires_at, credit_parts) = openai_credit_parts(
-        grants.map_or(&[], Vec::as_slice),
-        &currency,
-        available_minor,
-        now,
-    );
+    let credit_parts = openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency, now);
+    let expires_at = credit_parts
+        .iter()
+        .filter_map(|part| part["expires_at"].as_i64())
+        .min();
     let mut payload = json!({
         "source": "browser-snapshot",
         "identity": expected_org,
@@ -679,6 +664,17 @@ pub fn extract_google_cloud_billing(
         )
         .filter(|expiry| *expiry > now)
         .min();
+    let parts: Vec<_> = snapshot
+        .credits
+        .iter()
+        .filter_map(|credit| {
+            let at = credit.expires_at.filter(|at| *at > now)?;
+            let (amount, _) = credit
+                .remaining_amount
+                .minor(credit.currency_code.as_deref())?;
+            Some(json!({"available": amount, "expires_at": at}))
+        })
+        .collect();
     let trial_active = snapshot.trial_active.unwrap_or(false);
     let label = snapshot
         .label
@@ -699,6 +695,9 @@ pub fn extract_google_cloud_billing(
         "grants_verified": expiry.is_some(),
         "offer_probe": if snapshot.trial_active.is_some() { "confirmed" } else { "inconclusive" },
     });
+    if !parts.is_empty() {
+        payload["balance"]["credit_parts"] = json!(parts);
+    }
     if trial_active {
         payload["offer"] = json!({"kind": "free-trial-upgrade", "state": "eligible"});
     }

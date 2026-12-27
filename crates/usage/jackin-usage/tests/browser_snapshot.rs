@@ -166,7 +166,6 @@ fn browser_snapshot_merge_preserves_inconclusive_offers_and_unverified_expiry() 
     );
     let unchanged = &unchanged["resources"]["platformCredits"];
     assert!(unchanged.get("credit_parts").is_none());
-    assert!(unchanged.get("credit_parts_observed_at").is_none());
     assert_eq!(unchanged["expires_at"], NOW + 30 * DAY);
     assert_eq!(unchanged["amount_at_risk_verified"], false);
 
@@ -538,11 +537,14 @@ async fn incomplete_grant_readings_keep_each_deadline_until_replaced() -> Result
     service
         .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
         .await?;
-    let mismatch = check_wallet(&db, first + 3, 19900)?;
-    let row = &mismatch["usage"]["credit_balances"][0];
-    assert_eq!(row["expires_at"], later);
-    assert_eq!(row["amount_at_risk_verified"], false);
-    assert!(row.get("parts").is_none() && row.get("per_day").is_none());
+    let mixed = check_wallet(&db, first + 3, 19900)?;
+    let row = &mixed["usage"]["credit_balances"][0];
+    assert_eq!(row["expires_at"], later + DAY);
+    assert!(row.get("amount_at_risk_verified").is_none());
+    assert_eq!(
+        row["parts"],
+        json!([{"available":10000.0,"expires_at":later + DAY}])
+    );
 
     check_manual_import(&temp.path().join("manual/accounts.db"), first, later).await
 }

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::accounts::{FailureKind, UsageProvider};
+use crate::credits;
 
 #[derive(Debug, Error)]
 #[error("{}", plain(.message))]
@@ -57,7 +58,7 @@ struct CaptureBalance {
 
 #[derive(Deserialize, Serialize)]
 struct CaptureCreditPart {
-    available: f64,
+    available: Option<f64>,
     expires_at: i64,
 }
 
@@ -92,6 +93,7 @@ fn insert_balance(
     claude_org: Option<uuid::Uuid>,
     primary_org: Option<uuid::Uuid>,
     captured_at: i64,
+    grants_verified: bool,
     balance: &CaptureBalance,
 ) -> Result<(), SnapshotImportError> {
     if !balance.available_minor.is_finite() || balance.available_minor < 0.0 {
@@ -105,6 +107,12 @@ fn insert_balance(
         ));
     };
     let currency = balance.currency.trim().to_ascii_uppercase();
+    let settle = |resource: &mut Value| {
+        if let Some(parts) = &balance.credit_parts {
+            resource["credit_parts"] = json!(parts);
+        }
+        credits::settle(resource, captured_at, grants_verified);
+    };
     let label = balance.label.as_deref().filter(|l| !l.trim().is_empty());
     if let Some(org) = claude_org {
         let is_primary = primary_org == Some(org);
@@ -123,8 +131,8 @@ fn insert_balance(
         });
         if let Some(at) = balance.expires_at {
             resource["expires_at"] = json!(at);
-            resource["amount_at_risk_verified"] = json!(false);
         }
+        settle(&mut resource);
         if is_primary {
             resources.insert("prepaidCredits".to_owned(), resource);
         } else {
@@ -147,27 +155,7 @@ fn insert_balance(
             Some(at) => json!(at),
             None => Value::Null,
         };
-        if provider == UsageProvider::OpenAiPlatform
-            && let Some(parts) = &balance.credit_parts
-        {
-            let valid = parts.iter().all(|part| {
-                part.expires_at > captured_at && part.available.is_finite() && part.available > 0.0
-            }) && parts.iter().map(|part| part.available).sum::<f64>()
-                <= balance.available_minor;
-            let parts = if valid { parts.as_slice() } else { &[] };
-            if let Some(at) = parts.iter().map(|part| part.expires_at).min() {
-                resource["expires_at"] = json!(at);
-            } else if balance.expires_at.is_some() {
-                resource["amount_at_risk_verified"] = json!(false);
-            }
-            resource["credit_parts"] = json!(parts);
-        }
-        if provider == UsageProvider::OpenAiPlatform
-            && resource["expires_at"].is_number()
-            && !complete_grants(&resource)
-        {
-            resource["amount_at_risk_verified"] = json!(false);
-        }
+        settle(&mut resource);
         resources.insert(key.to_owned(), resource);
     }
     Ok(())
@@ -235,6 +223,7 @@ pub fn build_snapshot(
             claude_org,
             primary_org,
             parsed.captured_at,
+            parsed.grants_verified.unwrap_or(false),
             balance,
         )?;
     }
@@ -295,7 +284,7 @@ pub fn build_snapshot(
 pub fn merge_browser_snapshot(
     existing: Option<&Value>,
     incoming: &Value,
-    _now: i64,
+    now: i64,
     grants_verified: bool,
     offer_inconclusive: bool,
 ) -> Value {
@@ -326,62 +315,10 @@ pub fn merge_browser_snapshot(
     for key in ["platformCredits", "cloudCredits"] {
         if let Some(balance) = incoming_resources.get_mut(key)
             && let Some(previous) = existing["resources"].get(key)
-            && (!grants_verified || !complete_grants(balance))
         {
-            retain_deadline(previous, balance);
+            let previous_at = existing["captured_at"].as_i64();
+            credits::join(previous, previous_at, balance, now, grants_verified);
         }
     }
     merged
-}
-
-pub(crate) fn complete_grants(balance: &Value) -> bool {
-    let Some(parts) = balance["credit_parts"].as_array() else {
-        return false;
-    };
-    let observed = balance["fetched_at"].as_i64();
-    !parts.is_empty()
-        && parts.iter().all(|part| {
-            part["expires_at"].is_i64()
-                && part["available"]
-                    .as_f64()
-                    .is_some_and(|amount| amount > 0.0)
-        })
-        && Some(
-            parts
-                .iter()
-                .filter(|part| {
-                    observed.is_none_or(|stamp| {
-                        part["expires_at"].as_i64().is_some_and(|at| at > stamp)
-                    })
-                })
-                .filter_map(|part| part["available"].as_f64())
-                .sum::<f64>(),
-        ) == balance["available"].as_f64()
-}
-
-pub(crate) fn retain_deadline(previous: &Value, balance: &mut Value) {
-    if previous["unit"] != balance["unit"] {
-        return;
-    }
-    let known = previous["expires_at"]
-        .as_i64()
-        .into_iter()
-        .chain(previous["subscription_api_credit"]["expires_at"].as_i64())
-        .chain(
-            previous["credit_parts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|part| part["expires_at"].as_i64()),
-        )
-        .chain(balance["expires_at"].as_i64())
-        .min();
-    if let Some(at) = known {
-        balance["expires_at"] = json!(at);
-        balance["amount_at_risk_verified"] = json!(false);
-        if let Some(fields) = balance.as_object_mut() {
-            fields.remove("credit_parts");
-            fields.remove("credit_parts_observed_at");
-        }
-    }
 }

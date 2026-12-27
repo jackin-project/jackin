@@ -295,9 +295,12 @@ fn collect_inline_notes(
                 approx,
                 expires_at,
                 observed,
+                amount_at_risk_verified,
                 ..
             } => {
-                if !is_subscription_extra_balance(key) || expires_at.is_some_and(|at| at <= now) {
+                if !is_subscription_extra_balance(key)
+                    || (*amount_at_risk_verified && expires_at.is_some_and(|at| at <= now))
+                {
                     continue;
                 }
                 if let Some(age) = super::balances::stale_age(*observed, account, now) {

@@ -2,10 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Robin Ebers
 // SPDX-License-Identifier: Apache-2.0 AND MIT
 
-use std::borrow::Cow;
-use std::collections::BTreeMap;
-
-use crate::accounts::UsageProvider;
+use crate::credits::{self, is_prepaid_key, prepaid_fetched_at};
 use jackin_usage_provider_claude::grant_usable;
 use jackin_usage_provider_core::{ProviderError, json_epoch, json_integer, json_number};
 use serde_json::{Value, json};
@@ -347,9 +344,11 @@ async fn fetch_prepaid(
                 if let Some(obj) = out.as_object_mut() {
                     obj.remove("prepaidNegativeAt");
                 }
-                if let Some(mut resource) = prepaid(&body, label, ctx.now) {
+                if let Some((mut resource, grants_read)) = prepaid(&body, label, ctx.now) {
                     resource["fetched_at"] = json!(ctx.now);
-                    retain_prepaid_deadline(ctx.prior, key, &org_key, &mut resource);
+                    let previous = &out["resources"][key];
+                    let previous_at = prepaid_fetched_at(previous, ctx.prior);
+                    credits::join(previous, previous_at, &mut resource, ctx.now, grants_read);
                     out["resources"][key] = resource;
                 } else if let Some(resources) = out["resources"].as_object_mut() {
                     resources.remove(key);
@@ -522,22 +521,7 @@ fn currency_exponent(currency: &str) -> Option<u32> {
     })
 }
 
-fn retain_prepaid_deadline(prior: &Value, key: &str, org: &str, resource: &mut Value) {
-    if crate::snapshot::complete_grants(resource) {
-        return;
-    }
-    if credit_wallet(prior, key).is_none_or(|wallet| wallet == org) {
-        crate::snapshot::retain_deadline(&prior["resources"][key], resource);
-    }
-    if resource["expires_at"].is_number() {
-        resource["amount_at_risk_verified"] = json!(false);
-    }
-    if let Some(fields) = resource.as_object_mut() {
-        fields.remove("credit_parts");
-    }
-}
-
-fn prepaid(body: &Value, label: &str, now: i64) -> Option<Value> {
+fn prepaid(body: &Value, label: &str, now: i64) -> Option<(Value, bool)> {
     let container = if body["prepaid"].is_object() {
         &body["prepaid"]
     } else {
@@ -611,10 +595,18 @@ fn prepaid(body: &Value, label: &str, now: i64) -> Option<Value> {
     } else {
         &tranches
     };
-    let mut earliest = ["next_expires_at", "expires_at", "expiry_at", "expiresAt"]
-        .iter()
-        .find_map(|key| json_epoch(&container[*key]));
-    let mut parts = BTreeMap::<(i64, bool), f64>::new();
+    let has_list = [
+        "tranches",
+        "promo_tranches",
+        "credits",
+        "grants",
+        "items",
+        "balances",
+    ]
+    .iter()
+    .any(|key| container[*key].is_array());
+    let mut grants_read = has_list;
+    let mut parts = Vec::new();
     for row in rows {
         let same_currency = row["currency"]
             .as_str()
@@ -628,42 +620,29 @@ fn prepaid(body: &Value, label: &str, now: i64) -> Option<Value> {
         } else {
             json_number(&row["remaining_amount_minor_units"])
         };
-        let Some(at) = ["expires_at", "expiry_at", "expiresAt", "ends_at"]
+        let date = ["expires_at", "expiry_at", "expiresAt", "ends_at"]
             .iter()
-            .find_map(|key| json_epoch(&row[*key]))
-        else {
-            continue;
-        };
-        if amount.is_none_or(|amount| amount > 0.0) && at > now {
-            earliest = Some(
-                earliest
-                    .filter(|old| *old > now)
-                    .map_or(at, |old| old.min(at)),
-            );
-        }
-        if let Some(amount) = amount.filter(|amount| *amount > 0.0) {
-            let subscription = row["program_id"] == "subscription_api_credit";
-            *parts.entry((at, subscription)).or_default() += amount;
+            .find_map(|key| json_epoch(&row[*key]));
+        grants_read &= amount.is_some() || date.is_some();
+        if let Some(date) = date {
+            parts.push(json!({"expires_at": date, "available": amount}));
         }
     }
     let mut resource = json!({"kind":"balance","label":label,"unit":currency,"exponent":exponent,"available":total});
-    if let Some(earliest) = earliest {
-        resource["expires_at"] = json!(earliest);
+    if let Some(date) = ["next_expires_at", "expires_at", "expiry_at", "expiresAt"]
+        .iter()
+        .find_map(|key| json_epoch(&container[*key]))
+    {
+        resource["expires_at"] = json!(date);
     }
-    if !rows.is_empty() {
-        resource["credit_parts"] = json!(
-            parts
-                .into_iter()
-                .map(|((at, subscription), amount)| {
-                    json!({"available": amount, "expires_at": at, "subscription": subscription})
-                })
-                .collect::<Vec<_>>()
-        );
+    if has_list {
+        resource["credit_parts"] = json!(parts);
     }
+    credits::settle(&mut resource, now, grants_read);
     if let Some(credit) = subscription_tranche(&tranches, &currency, now) {
         resource["subscription_api_credit"] = credit;
     }
-    Some(resource)
+    Some((resource, grants_read))
 }
 
 fn subscription_tranche(tranches: &[&Value], currency: &str, now: i64) -> Option<Value> {
@@ -694,27 +673,7 @@ fn subscription_tranche(tranches: &[&Value], currency: &str, now: i64) -> Option
     if let Some(at) = json_epoch(&grant["expires_at"]) {
         credit["expires_at"] = json!(at);
     }
-    let other = tranches
-        .iter()
-        .filter(|row| row["program_id"] != "subscription_api_credit")
-        .filter(|row| json_number(&row["remaining_amount_minor_units"]).is_some_and(|n| n > 0.0))
-        .filter_map(|row| json_epoch(&row["expires_at"]))
-        .min();
-    if let Some(at) = other {
-        credit["other_expires_at"] = json!(at);
-    }
     Some(credit)
-}
-
-fn is_prepaid_key(key: &str) -> bool {
-    key == "prepaidCredits" || key.starts_with("prepaidCredits/")
-}
-
-fn prepaid_fetched_at(resource: &Value, snapshot: &Value) -> Option<i64> {
-    resource["fetched_at"]
-        .as_i64()
-        .or_else(|| resource["captured_at"].as_i64())
-        .or_else(|| snapshot["prepaidReadAt"].as_i64())
 }
 
 pub(crate) const BILLING_GUIDANCE: &str = "not known, look at claude.ai Settings > Billing";
@@ -770,134 +729,6 @@ pub(crate) fn subscription_credit(snapshot: &Value) -> Option<SubscriptionCredit
         guidance,
         source,
     })
-}
-
-pub(crate) fn credit_wallet<'a>(snapshot: &'a Value, key: &'a str) -> Option<&'a str> {
-    let org = if key == "prepaidCredits" {
-        snapshot["prepaidPrimary"].as_str()
-    } else {
-        key.strip_prefix("prepaidCredits/")
-    }?;
-    uuid::Uuid::parse_str(org).ok().map(|_| org)
-}
-
-pub(crate) fn expiring_credit_resources(
-    snapshot: &Value,
-    provider: UsageProvider,
-) -> Cow<'_, Value> {
-    let mut projected = Cow::Borrowed(snapshot);
-    for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
-        let prepaid = provider == UsageProvider::Claude && is_prepaid_key(key);
-        if !prepaid && !matches!(key.as_str(), "platformCredits" | "cloudCredits") {
-            continue;
-        }
-        let mut row = resource.clone();
-        if prepaid {
-            if let Some(wallet) = credit_wallet(snapshot, key) {
-                row["credit_wallet"] = json!(wallet);
-            }
-            if row["fetched_at"].is_null()
-                && let Some(at) = prepaid_fetched_at(resource, snapshot)
-            {
-                row["fetched_at"] = json!(at);
-            }
-        }
-        let observed = row["captured_at"]
-            .as_i64()
-            .or_else(|| row["fetched_at"].as_i64())
-            .or_else(|| snapshot["captured_at"].as_i64());
-        let mut dated = BTreeMap::<i64, f64>::new();
-        let mut complete = resource["amount_at_risk_verified"] != false
-            && (prepaid || snapshot["grants_verified"] != false);
-        let mut expired = Vec::new();
-        if let Some(parts) = resource["credit_parts"].as_array() {
-            for part in parts {
-                let Some(at) = part["expires_at"].as_i64() else {
-                    complete = false;
-                    continue;
-                };
-                let Some(amount) = json_number(&part["available"]).filter(|amount| *amount > 0.0)
-                else {
-                    complete = false;
-                    continue;
-                };
-                *dated.entry(at).or_default() += amount;
-            }
-        } else if prepaid && resource["subscription_api_credit"].is_object() {
-            let grant = &resource["subscription_api_credit"];
-            if let (Some(at), Some(amount)) = (
-                grant["expires_at"].as_i64(),
-                grant["remaining_minor"].as_f64(),
-            ) && amount > 0.0
-                && resource["unit"] == "usd"
-                && resource["exponent"] == 2
-            {
-                dated.insert(at, amount);
-            }
-        } else if resource["amount_at_risk_verified"] != false {
-            if row != *resource {
-                projected.to_mut()["resources"][key] = row;
-            }
-            continue;
-        }
-        let earliest = resource["expires_at"]
-            .as_i64()
-            .into_iter()
-            .chain(resource["subscription_api_credit"]["expires_at"].as_i64())
-            .chain(dated.keys().copied())
-            .min();
-        let mut parts = Vec::new();
-        let mut sum = 0.0;
-        for (at, amount) in dated {
-            let part = json!({"expires_at":at,"available":amount});
-            if observed.is_some_and(|stamp| at <= stamp) {
-                expired.push(part);
-            } else {
-                sum += amount;
-                parts.push(part);
-            }
-        }
-        let verified =
-            complete && !parts.is_empty() && json_number(&resource["available"]) == Some(sum);
-        if let Some(fields) = row.as_object_mut() {
-            fields.remove("credit_parts");
-            fields.remove("credit_parts_observed_at");
-        }
-        if verified {
-            row["expires_at"] = parts[0]["expires_at"].clone();
-            row["credit_parts"] = json!(parts);
-            if !expired.is_empty() {
-                row["expired_parts"] = json!(expired);
-            }
-        } else if let Some(at) = earliest {
-            row["expires_at"] = json!(at);
-            row["amount_at_risk_verified"] = json!(false);
-        }
-        projected.to_mut()["resources"][key] = row;
-    }
-    projected
-}
-
-pub(crate) fn loss_resources(resource: &Value) -> impl Iterator<Item = Cow<'_, Value>> {
-    let parts = resource["credit_parts"].as_array();
-    let mut base = resource.clone();
-    if let Some(fields) = base.as_object_mut() {
-        fields.remove("credit_parts");
-        fields.remove("expired_parts");
-    }
-    let whole = parts.is_none().then_some(Cow::Borrowed(resource));
-    whole.into_iter().chain(
-        parts
-            .into_iter()
-            .flatten()
-            .chain(resource["expired_parts"].as_array().into_iter().flatten())
-            .map(move |part| {
-                let mut loss = base.clone();
-                loss["available"] = part["available"].clone();
-                loss["expires_at"] = part["expires_at"].clone();
-                Cow::Owned(loss)
-            }),
-    )
 }
 
 fn plan(org: &Value) -> Option<String> {
