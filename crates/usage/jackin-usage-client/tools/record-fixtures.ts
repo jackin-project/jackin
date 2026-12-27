@@ -277,6 +277,7 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   utilization: "percent",
   remaining_fraction: "fraction",
   remaining_ms: "count",
+  age_seconds: "count",
   boost_permille: "count",
   window_seconds: "count",
   remaining: "small",
@@ -294,6 +295,9 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   expected_days: "days",
   exponent: "exponent",
   usd: "amount",
+  monthly_usd: "small",
+  remaining_usd: "amount",
+  per_day: "amount",
   required_pct_per_hour: "round2",
 };
 
@@ -382,6 +386,7 @@ const RESOURCES: ReadonlySet<string> = new Set([
   "prepaidCredits",
   "rateLimitResets",
   "session",
+  "subscriptionApiCredits",
   "tokenPlan",
   "webSearches",
   "weekly",
