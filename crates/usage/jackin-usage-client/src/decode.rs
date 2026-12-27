@@ -326,6 +326,7 @@ macro_rules! measure {
             usd: wire.usd,
             status: wire.status.as_deref().map(Status::from_wire),
             rolled_over: wire.rolled_over,
+            amount_at_risk_verified: wire.amount_at_risk_verified,
             needs_attention: wire.needs_attention,
             per_day: wire.per_day,
             age_seconds: wire.age_seconds,

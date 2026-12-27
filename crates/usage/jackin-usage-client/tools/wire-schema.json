@@ -423,6 +423,12 @@
             }
           ]
         },
+        "amount_at_risk_verified": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "available": {
           "anyOf": [
             {

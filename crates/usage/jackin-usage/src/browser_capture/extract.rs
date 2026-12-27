@@ -214,27 +214,51 @@ fn openai_credit_parts(
     currency: &str,
     available_minor: f64,
     now: i64,
-) -> BTreeMap<i64, f64> {
-    let mut parts = BTreeMap::new();
+) -> (Option<i64>, Vec<Value>) {
+    let mut parts = BTreeMap::<i64, f64>::new();
+    let mut earliest = None;
+    let mut incomplete = false;
     for grant in grants {
-        if let Some(at) = grant["expires_at"].as_i64().filter(|at| *at > now)
-            && grant.get("currency").is_none_or(|value| {
-                value
-                    .as_str()
-                    .is_some_and(|unit| unit.eq_ignore_ascii_case(currency))
-            })
-            && let Some(remaining) = openai_grant_remaining(grant)
+        let Some(at) = grant["expires_at"].as_i64().filter(|at| *at > now) else {
+            continue;
+        };
+        if grant.get("currency").is_some_and(|value| {
+            !value
+                .as_str()
+                .is_some_and(|unit| unit.eq_ignore_ascii_case(currency))
+        }) {
+            continue;
+        }
+        let remaining = openai_grant_remaining(grant);
+        if remaining
+            .or_else(|| grant["grant_amount"].as_f64())
+            .is_none_or(|amount| amount <= 0.0)
         {
-            let minor = scale_to_minor(remaining, currency);
-            if minor > 0.0 {
-                *parts.entry(at).or_default() += minor;
-            }
+            continue;
+        }
+        earliest = Some(earliest.map_or(at, |old: i64| old.min(at)));
+        if let Some(remaining) = remaining {
+            *parts.entry(at).or_default() += remaining;
+        } else {
+            incomplete = true;
         }
     }
-    if parts.values().sum::<f64>() > available_minor {
-        parts.clear();
+    if incomplete || scale_to_minor(parts.values().sum(), currency) > available_minor {
+        return (earliest, Vec::new());
     }
-    parts
+    let mut total = 0.0;
+    let mut allocated = 0.0;
+    let parts = parts
+        .into_iter()
+        .filter_map(|(at, remaining)| {
+            total += remaining;
+            let rounded = scale_to_minor(total, currency);
+            let amount = rounded - allocated;
+            allocated = rounded;
+            (amount > 0.0).then(|| json!({"expires_at": at, "available": amount}))
+        })
+        .collect();
+    (earliest, parts)
 }
 
 fn openai_org_conflict<'a>(value: &'a Value, expected: &str) -> Option<&'a str> {
@@ -374,17 +398,12 @@ pub fn extract_openai_platform(
         return parse_error("OpenAI credit grants balance is out of range");
     }
     let grants = value["grants"].as_array();
-    let parts = openai_credit_parts(
+    let (expires_at, credit_parts) = openai_credit_parts(
         grants.map_or(&[], Vec::as_slice),
         &currency,
         available_minor,
         now,
     );
-    let expires_at = parts.keys().next().copied();
-    let credit_parts: Vec<Value> = parts
-        .into_iter()
-        .map(|(at, amount)| json!({"expires_at": at, "available": amount}))
-        .collect();
     let mut payload = json!({
         "source": "browser-snapshot",
         "identity": expected_org,
@@ -394,12 +413,14 @@ pub fn extract_openai_platform(
             "currency": currency,
             "expires_at": expires_at,
             "label": "API credit balance",
-            "credit_parts": credit_parts,
         },
         "trial_active": false,
         "grants_verified": grants.is_some() || total_available == 0.0,
         "offer_probe": "inconclusive",
     });
+    if grants.is_some() {
+        payload["balance"]["credit_parts"] = json!(credit_parts);
+    }
     if let OfferProbe::Confirmed(offer) = openai_data_sharing(responses, expected_org) {
         payload["offer_probe"] = json!("confirmed");
         if let Some(offer) = offer {

@@ -167,6 +167,7 @@ pub enum Note {
         label: String,
         amount: f64,
         unit: Unit,
+        amount_at_risk_verified: bool,
         approx: Option<(f64, Currency)>,
         expires_at: Option<Timestamp>,
     },

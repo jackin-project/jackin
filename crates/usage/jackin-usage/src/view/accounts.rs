@@ -295,40 +295,42 @@ fn collect_inline_notes(
                 approx,
                 expires_at,
                 observed,
+                ..
             } => {
-                if is_subscription_extra_balance(key) && expires_at.is_none_or(|at| at > now) {
-                    if let Some(age) = super::balances::stale_age(*observed, account, now) {
-                        let mut parts = vec![Part::new(
-                            format!(
-                                "{label} {} · stale {}",
-                                text::amount(*amount, *unit),
-                                text::rel(age)
-                            ),
-                            Tone::Warn,
-                        )];
-                        if let Some(at) = expires_at {
-                            parts.push(Part::new(
-                                format!(" · expires {}", text::date(*at, now, utc_offset_secs)),
-                                Tone::Dim,
-                            ));
-                        }
-                        if let Some((value, currency)) = approx {
-                            parts.push(Part::new(
-                                format!(" · ≈ {}", text::money(*value, *currency)),
-                                Tone::Dim,
-                            ));
-                        }
-                        inline_notes.push(Content::Wide(parts));
-                        continue;
-                    }
-                    inline_notes.push(Content::InlineBalance {
-                        label,
-                        amount: *amount,
-                        unit: *unit,
-                        approx: *approx,
-                        expires_at: *expires_at,
-                    });
+                if !is_subscription_extra_balance(key) || expires_at.is_some_and(|at| at <= now) {
+                    continue;
                 }
+                if let Some(age) = super::balances::stale_age(*observed, account, now) {
+                    let mut parts = vec![Part::new(
+                        format!(
+                            "{label} {} · stale {}",
+                            text::amount(*amount, *unit),
+                            text::rel(age)
+                        ),
+                        Tone::Warn,
+                    )];
+                    if let Some(at) = expires_at {
+                        parts.push(Part::new(
+                            format!(" · expires {}", text::date(*at, now, utc_offset_secs)),
+                            Tone::Dim,
+                        ));
+                    }
+                    if let Some((value, currency)) = approx {
+                        parts.push(Part::new(
+                            format!(" · ≈ {}", text::money(*value, *currency)),
+                            Tone::Dim,
+                        ));
+                    }
+                    inline_notes.push(Content::Wide(parts));
+                    continue;
+                }
+                inline_notes.push(Content::InlineBalance {
+                    label,
+                    amount: *amount,
+                    unit: *unit,
+                    approx: *approx,
+                    expires_at: *expires_at,
+                });
             }
             _ => inline_notes.push(Content::Note(note)),
         }

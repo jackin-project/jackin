@@ -255,6 +255,7 @@ macro_rules! measures {
             pub usd: Option<f64>,
             pub status: Option<Status>,
             pub rolled_over: bool,
+            pub amount_at_risk_verified: Option<bool>,
             pub needs_attention: Option<bool>,
             pub per_day: Option<f64>,
             pub age_seconds: Option<i64>,

@@ -62,6 +62,7 @@ pub fn expired_balances(
     filter: &ViewFilter,
 ) -> Vec<ExpiredCredit> {
     let mut losses: BTreeMap<String, ExpiredCredit> = BTreeMap::new();
+    let selected = balances::selected_rows(view, true);
     for (_, ((account, fetched_at, payload), _)) in bundle.selected(filter) {
         let Some(snapshot) = payload else {
             continue;
@@ -93,7 +94,15 @@ pub fn expired_balances(
             {
                 continue;
             }
+            if !historical
+                && !selected
+                    .iter()
+                    .any(|(name, row)| name == key && row.account_id == account.id)
+            {
+                continue;
+            }
             let Some(Note::Balance {
+                amount_at_risk_verified: true,
                 amount,
                 unit,
                 expires_at: Some(at),
@@ -999,11 +1008,24 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                     unit,
                     expires_at: Some(at),
                     observed,
+                    amount_at_risk_verified,
                     ..
-                } if known == key => Some((label.clone(), *amount, *unit, *at, *observed)),
+                } if known == key => Some((
+                    label.clone(),
+                    *amount,
+                    *unit,
+                    *at,
+                    *observed,
+                    *amount_at_risk_verified,
+                )),
                 _ => None,
             })?;
-            let (label, amount, unit, at, observed) = note;
+            let (label, amount, unit, at, observed, verified) = note;
+            let risk = if verified {
+                ""
+            } else {
+                " · amount at risk not verified"
+            };
             let age = balances::stale_age(observed, account, view.now);
             let stale = age.map_or_else(String::new, |age| format!(" · stale {}", text::rel(age)));
             let shorts: Vec<String> = account
@@ -1022,7 +1044,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 tone: Tone::Warn,
                 subject: subject(group, account, &shorts),
                 detail: format!(
-                    "{label} {}{stale} · expires {} ({relative})",
+                    "{label} {}{stale}{risk} · expires {} ({relative})",
                     text::amount(amount, unit),
                     text::date(at, view.now, view.utc_offset_secs)
                 ),

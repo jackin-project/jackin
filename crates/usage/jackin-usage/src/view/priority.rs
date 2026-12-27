@@ -263,6 +263,7 @@ struct Balance<'a> {
     amount: String,
     unit: Unit,
     raw_amount: f64,
+    amount_at_risk_verified: bool,
     approx: Option<(f64, Currency)>,
     expires_at: Timestamp,
     remaining: Remaining,
@@ -1029,6 +1030,7 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
                 unit,
                 approx,
                 expires_at: Some(at),
+                amount_at_risk_verified,
             } if key != "payAsYouGo"
                 && amount.is_finite()
                 && *amount > 0.0
@@ -1041,6 +1043,7 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
                     amount: short_amount(*amount, *unit),
                     unit: *unit,
                     raw_amount: *amount,
+                    amount_at_risk_verified: *amount_at_risk_verified,
                     approx: *approx,
                     expires_at: *at,
                     remaining: balance_remaining(*amount, *unit, *approx),
@@ -2396,9 +2399,12 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
         spendable_spans.push(Span::dim(&suffix));
         plain_label.push_str(&suffix);
     }
-    let daily_rate =
+    let daily_rate = if balance.amount_at_risk_verified {
         super::balances::daily_rate(balance.raw_amount, seconds_left(view, balance.expires_at))
-            .map(|rate| format!("{}/day", text::amount(rate, balance.unit)));
+            .map(|rate| format!("{}/day", text::amount(rate, balance.unit)))
+    } else {
+        Some("amount at risk not verified".to_owned())
+    };
     Step {
         kind: SpendKind::ExpiringBalance,
         remaining: balance.remaining,
@@ -2407,12 +2413,16 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
         deadline_at: balance.expires_at,
         deadline_is_clock: false,
         deadline_tone_override: Some(tone),
-        plan: format!("Spend before {}", deadline_date(view, balance.expires_at)),
+        plan: if balance.amount_at_risk_verified {
+            format!("Spend before {}", deadline_date(view, balance.expires_at))
+        } else {
+            format!("Check before {}", deadline_date(view, balance.expires_at))
+        },
         plan_tone: tone,
         daily_rate,
         reset_credits: Vec::new(),
         pace: None,
-        work: Some(Work {
+        work: balance.amount_at_risk_verified.then_some(Work {
             secs: DAY,
             due: balance.expires_at,
             span: 0,

@@ -60,6 +60,7 @@ pub(super) fn balance_with_key(
     expires_at: Option<Timestamp>,
 ) -> Note {
     Note::Balance {
+        amount_at_risk_verified: true,
         observed: None,
         key: key.to_owned(),
         label: label.to_owned(),
@@ -780,6 +781,7 @@ fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() ->
 
     let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
     view.groups[0].accounts[0].notes.push(Note::Balance {
+        amount_at_risk_verified: true,
         observed: None,
         key: "prepaid".to_owned(),
         label: "Prepaid".to_owned(),

@@ -154,7 +154,11 @@ fn insert_balance(
             }) && parts.iter().map(|part| part.available).sum::<f64>()
                 <= balance.available_minor;
             let parts = if valid { parts.as_slice() } else { &[] };
-            resource["expires_at"] = json!(parts.iter().map(|part| part.expires_at).min());
+            if let Some(at) = parts.iter().map(|part| part.expires_at).min() {
+                resource["expires_at"] = json!(at);
+            } else if balance.expires_at.is_some() {
+                resource["amount_at_risk_verified"] = json!(false);
+            }
             resource["credit_parts"] = json!(parts);
         }
         resources.insert(key.to_owned(), resource);
@@ -334,6 +338,11 @@ pub fn merge_browser_snapshot(
                 )
             {
                 incoming_balance["expires_at"] = json!(existing_expiry);
+                if incoming_available != existing_available
+                    || existing_balance["amount_at_risk_verified"] == false
+                {
+                    incoming_balance["amount_at_risk_verified"] = json!(false);
+                }
             }
             if incoming_available.is_some()
                 && incoming_available == existing_available
@@ -345,6 +354,7 @@ pub fn merge_browser_snapshot(
                         existing_balance["credit_parts_observed_at"]
                             .as_i64()
                             .or_else(|| existing_balance["captured_at"].as_i64())
+                            .or_else(|| existing["captured_at"].as_i64())
                             .map_or(Value::Null, |at| json!(at));
                 } else if let Some(fields) = incoming_balance.as_object_mut() {
                     fields.remove("credit_parts");

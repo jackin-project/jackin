@@ -519,7 +519,14 @@ pub fn covered_keys(account: &AccountQuota) -> Vec<&str> {
     for note in &account.notes {
         match note {
             Note::RemainingQuota { .. } | Note::SubscriptionCredit { .. } => {}
-            Note::Balance { .. } | Note::Resets(_) | Note::Daily { .. } | Note::Offer { .. } => {
+            Note::Balance { key, .. } => {
+                keys.push(key);
+                let source = view::balances::wallet_key(key);
+                if source != key && !keys.contains(&source) {
+                    keys.push(source);
+                }
+            }
+            Note::Resets(_) | Note::Daily { .. } | Note::Offer { .. } => {
                 keys.push(note_key(note));
             }
             Note::Tokens { .. } => keys.extend(["today", "yesterday", "last30", "prior30"]),
@@ -574,7 +581,7 @@ fn enrich_attention_reading(
     };
     match item {
         Attention::ExpiringBalance { key, .. } => {
-            if let Some((label, amount, unit, at)) =
+            if let Some((label, amount, unit, at, verified)) =
                 quota.notes.iter().find_map(|note| match note {
                     Note::Balance {
                         key: known,
@@ -582,12 +589,18 @@ fn enrich_attention_reading(
                         amount,
                         unit,
                         expires_at: Some(at),
+                        amount_at_risk_verified,
                         ..
-                    } if known == key => Some((label.clone(), *amount, *unit, *at)),
+                    } if known == key => {
+                        Some((label.clone(), *amount, *unit, *at, *amount_at_risk_verified))
+                    }
                     _ => None,
                 })
             {
-                let amount_text = text::amount(amount, unit);
+                let mut amount_text = text::amount(amount, unit);
+                if !verified {
+                    amount_text.push_str(" · amount at risk not verified");
+                }
                 let date_text = text::date(at, view.now, view.utc_offset_secs);
                 let relative = expiry_in(at);
                 reading.value = format!("{amount_text} · expires {date_text} ({relative})");

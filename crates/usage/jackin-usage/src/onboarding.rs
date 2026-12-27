@@ -309,7 +309,14 @@ fn store_capture(
             }
             return Err(ConnectionError::Invalid);
         }
-        return db.put_snapshot(write.id, write.version, write.captured_at, snapshot);
+        let merged = crate::snapshot::merge_browser_snapshot(
+            existing.as_ref(),
+            snapshot,
+            write.captured_at,
+            snapshot["grants_verified"] == true,
+            false,
+        );
+        return db.put_snapshot(write.id, write.version, write.captured_at, &merged);
     }
     if prepaid_capture_is_stale(existing.as_ref(), snapshot, write.primary) {
         if let Ok(mut slot) = slot.lock() {

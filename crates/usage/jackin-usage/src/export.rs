@@ -526,6 +526,7 @@ fn add_balance_advice(
 ) {
     if let Some(crate::view::Note::Balance {
         amount,
+        amount_at_risk_verified,
         expires_at,
         observed,
         ..
@@ -533,12 +534,19 @@ fn add_balance_advice(
     {
         if let Some(at) = expires_at {
             let seconds = at.0.saturating_sub(now);
-            if amount > 0.0 && seconds <= 0 {
+            if !amount_at_risk_verified {
+                reading["amount_at_risk_verified"] = json!(false);
+            }
+            if amount > 0.0 && seconds <= 0 && amount_at_risk_verified {
                 reading["lost"] = json!(true);
-            } else if let Some(rate) = crate::view::balances::daily_rate(amount, seconds) {
-                reading["per_day"] = json!(rate);
+            } else if amount > 0.0 && seconds > 0 {
                 reading["needs_attention"] =
                     json!(seconds <= crate::view::build::EXPIRY_ATTENTION_SECS);
+                if amount_at_risk_verified
+                    && let Some(rate) = crate::view::balances::daily_rate(amount, seconds)
+                {
+                    reading["per_day"] = json!(rate);
+                }
             }
         }
         if let Some(age) = observed
@@ -577,7 +585,7 @@ fn public_usage(
         let current = &projected["resources"][key];
         if let Some(mut reading) = public_resource(resource, fetched_at, now) {
             let aggregate = resource["credit_parts"].is_array() || grant_source == Some(key);
-            if aggregate {
+            if aggregate && current["amount_at_risk_verified"] != false {
                 let mut advice = current
                     .as_object()
                     .map_or_else(|| resource.clone(), |_| current.clone());

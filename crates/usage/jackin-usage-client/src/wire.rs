@@ -254,6 +254,7 @@ impl<'de> Deserialize<'de> for Reading {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Fields {
     pub(crate) kind: Kind,
+    pub(crate) amount_at_risk_verified: Option<bool>,
     pub(crate) needs_attention: Option<bool>,
     pub(crate) per_day: Option<f64>,
     pub(crate) age_seconds: Option<i64>,

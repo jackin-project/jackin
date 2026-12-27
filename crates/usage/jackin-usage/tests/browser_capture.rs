@@ -371,35 +371,31 @@ fn openai_extracts_scoped_grants_expiry_and_offer_into_snapshot() -> TestResult 
     Ok(())
 }
 
+fn openai_balance(body: Value) -> TestResult<Value> {
+    let page = page(OPENAI_PAGE)?;
+    let grants = response(OPENAI_GRANTS, "GET", 200, Some(ORG), None, body)?;
+    let bytes = ready(extract_openai_platform(ORG, &page, &[grants], NOW))?;
+    let (_, snapshot) =
+        build_snapshot(UsageProvider::OpenAiPlatform, ORG, &bytes, NOW, None, None)?;
+    Ok(snapshot["resources"]["platformCredits"].clone())
+}
+
 #[test]
 fn openai_capture_preserves_verified_amounts_by_deadline() -> TestResult {
-    let page = page(OPENAI_PAGE)?;
-    let balance = |total_available| -> TestResult<Value> {
-        let grants = response(
-            OPENAI_GRANTS,
-            "GET",
-            200,
-            Some(ORG),
-            None,
-            json!({
-                "total_available": total_available,
-                "currency": "USD",
-                "grants": [
-                    {"remaining_amount": 125.25, "expires_at": NOW + 900},
-                    {"grant_amount": 50, "used_amount": 20, "expires_at": NOW + 400},
-                    {"remaining_amount": 10, "expires_at": NOW + 400},
-                    {"remaining_amount": 55, "expires_at": NOW},
-                    {"remaining_amount": 0, "grant_amount": 10, "used_amount": 0, "expires_at": NOW + 1},
-                    {"grant_amount": 35, "expires_at": NOW + 2},
-                    {"remaining_amount": 50, "currency": "EUR", "expires_at": NOW + 3},
-                    {"expires_at": NOW + 4},
-                ],
-            }),
-        )?;
-        let bytes = ready(extract_openai_platform(ORG, &page, &[grants], NOW))?;
-        let (_, snapshot) =
-            build_snapshot(UsageProvider::OpenAiPlatform, ORG, &bytes, NOW, None, None)?;
-        Ok(snapshot["resources"]["platformCredits"].clone())
+    let balance = |total_available| {
+        openai_balance(json!({
+            "total_available": total_available,
+            "currency": "USD",
+            "grants": [
+                {"remaining_amount": 125.25, "expires_at": NOW + 900},
+                {"grant_amount": 50, "used_amount": 20, "expires_at": NOW + 400},
+                {"remaining_amount": 10, "expires_at": NOW + 400},
+                {"remaining_amount": 55, "expires_at": NOW},
+                {"remaining_amount": 0, "grant_amount": 10, "used_amount": 0, "expires_at": NOW + 1},
+                {"remaining_amount": 50, "currency": "EUR", "expires_at": NOW + 3},
+                {"expires_at": NOW + 4},
+            ],
+        }))
     };
 
     let partial = balance(200.25)?;
@@ -416,7 +412,46 @@ fn openai_capture_preserves_verified_amounts_by_deadline() -> TestResult {
     let inconsistent = balance(100.0)?;
     assert_eq!(inconsistent["available"], 10_000.0);
     assert_eq!(inconsistent["credit_parts"], json!([]));
-    assert!(inconsistent["expires_at"].is_null());
+    assert_eq!(inconsistent["expires_at"], NOW + 400);
+    assert_eq!(inconsistent["amount_at_risk_verified"], false);
+    Ok(())
+}
+
+#[test]
+fn openai_capture_reconciles_fractional_cents_across_deadlines() -> TestResult {
+    let balance = openai_balance(json!({
+        "total_available": 199.992,
+        "grants": [
+            {"grant_amount": 100, "used_amount": 0.004, "expires_at": NOW + 400},
+            {"grant_amount": 100, "used_amount": 0.004, "expires_at": NOW + 900},
+        ],
+    }))?;
+    assert_eq!(balance["expires_at"], NOW + 400);
+    let parts = balance["credit_parts"]
+        .as_array()
+        .ok_or("missing credit parts")?;
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["expires_at"], NOW + 400);
+    assert_eq!(parts[1]["expires_at"], NOW + 900);
+    let total: f64 = parts
+        .iter()
+        .filter_map(|part| part["available"].as_f64())
+        .sum();
+    assert_eq!(balance["available"], 19999.0);
+    assert!((total - 19999.0).abs() < f64::EPSILON);
+    Ok(())
+}
+
+#[test]
+fn openai_capture_distinguishes_missing_grants_from_an_unverified_deadline() -> TestResult {
+    let missing = openai_balance(json!({"total_available": 199}))?;
+    assert!(missing.get("credit_parts").is_none());
+    let grant = openai_balance(json!({
+        "total_available": 199,
+        "grants": [{"grant_amount": 200, "expires_at": NOW + 400}],
+    }))?;
+    assert_eq!(grant["expires_at"], NOW + 400);
+    assert_eq!(grant["amount_at_risk_verified"], false);
     Ok(())
 }
 

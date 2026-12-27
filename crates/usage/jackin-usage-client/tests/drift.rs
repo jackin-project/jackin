@@ -1192,7 +1192,9 @@ fn claude_subscription_credit_and_balance_advice_round_trip() -> Result<(), Clie
                 "expires_at": 345_600,
                 "subscription_api_credit":{"remaining_minor":2500,"expires_at":345_600}},
             "prepaidCredits/other":{"kind":"balance","unit":"usd","exponent":2,"available":1000,
-                "expires_at": 5_000, "captured_at": 170_000}
+                "expires_at": 5_000, "captured_at": 170_000},
+            "prepaidCredits/uncertain":{"kind":"balance","unit":"usd","exponent":2,"available":500,
+                "expires_at": 260_000, "amount_at_risk_verified":false}
         }
     });
     let exported = jackin_usage::export::export_account(
@@ -1201,6 +1203,16 @@ fn claude_subscription_credit_and_balance_advice_round_trip() -> Result<(), Clie
         Some(&snapshot),
         LastOutcome::Ok,
         172_800,
+    );
+    let public = exported
+        .usage
+        .as_ref()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing exported usage".into(),
+        })?;
+    assert_eq!(
+        public["resources"]["prepaidCredits/uncertain"]["amount_at_risk_verified"],
+        false
     );
     let usage =
         only_account(report(vec![exported]))?
@@ -1257,6 +1269,15 @@ fn claude_subscription_credit_and_balance_advice_round_trip() -> Result<(), Clie
             .is_some_and(|cmd| cmd.starts_with("jackin "))
     );
     assert_eq!(subscription.lost, None);
+    assert_eq!(
+        balance("prepaidCredits/uncertain")?.amount_at_risk_verified,
+        Some(false)
+    );
+    assert_eq!(balance("prepaidCredits/uncertain")?.per_day, None);
+    assert_eq!(
+        balance("prepaidCredits/other")?.amount_at_risk_verified,
+        None
+    );
     assert_eq!(balance("prepaidCredits/other")?.lost, Some(true));
     assert_eq!(balance("prepaidCredits/other")?.age_seconds, None);
 

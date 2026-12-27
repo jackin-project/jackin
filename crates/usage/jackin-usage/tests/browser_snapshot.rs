@@ -385,6 +385,74 @@ async fn openai_snapshot_renders_balance_expiring_and_claimable() -> Result<()> 
 }
 
 #[tokio::test]
+async fn openai_refresh_without_grants_preserves_the_deadline_after_spending() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let service = login(&path);
+    let id = register_browser_snapshot(
+        &service,
+        UsageProvider::OpenAiPlatform,
+        "Platform billing",
+        "org-fixture",
+    )
+    .await?;
+    let expiry = NOW + 3 * DAY;
+    let mut initial: serde_json::Value = serde_json::from_slice(&openai_payload(NOW - 60, expiry))?;
+    initial["grants_verified"] = json!(true);
+    initial["balance"]["credit_parts"] = json!([{"available": 20000, "expires_at": expiry}]);
+    service
+        .import_browser_snapshot(id, &serde_json::to_vec(&initial)?)
+        .await?;
+    let mut changed = initial;
+    changed["captured_at"] = json!(NOW);
+    changed["grants_verified"] = json!(false);
+    changed["balance"] = json!({"currency":"USD","available_minor":19900,"credit_parts":[]});
+    service
+        .import_browser_snapshot(id, &serde_json::to_vec(&changed)?)
+        .await?;
+
+    let db = registry(&path)?;
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
+    let rows = view::balance_rows(&view);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].expires_at, Some(Timestamp(expiry)));
+    assert!(rows[0].balance.contains("199 USD"));
+    let rendered = view::render::plain(&view::report(
+        &view,
+        &view::Ctx::new(120),
+        view::Report::Usage,
+    ));
+    assert!(rendered.contains("Needs attention"), "{rendered}");
+    assert!(rendered.contains("Spend first"), "{rendered}");
+    assert!(
+        rendered.contains("amount at risk not verified"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("/day"), "{rendered}");
+
+    let (account, fetched, snapshot) = db
+        .snapshots()?
+        .into_iter()
+        .next()
+        .ok_or("missing snapshot")?;
+    let export =
+        |now| jackin_usage::export::snapshot_account(&account, fetched, snapshot.as_ref(), now);
+    let current = export(NOW);
+    let wallet = &current["usage"]["resources"]["platformCredits"];
+    assert_eq!(wallet["expires_at"], expiry);
+    assert_eq!(wallet["needs_attention"], true);
+    assert_eq!(wallet["amount_at_risk_verified"], false);
+    assert!(wallet.get("per_day").is_none());
+    let expired = export(expiry);
+    assert!(
+        expired["usage"]["resources"]["platformCredits"]
+            .get("lost")
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn enrolled_offer_and_fifteen_day_expiry_raise_no_attention() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");

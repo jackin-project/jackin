@@ -44,18 +44,20 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
             amount,
             unit,
             expires_at,
+            amount_at_risk_verified,
             observed,
             ..
         } = note
         {
             let expired = expires_at.filter(|at| *at <= view.now);
-            if depth == Depth::Summary && expired.is_some() {
+            if depth == Depth::Summary && expired.is_some() && *amount_at_risk_verified {
                 continue;
             }
             let age = super::balances::stale_age(*observed, account, view.now);
             if expired.is_some() || age.is_some() {
                 let (name, mut parts) = note_parts(note, view);
                 if let Some(at) = expired
+                    && *amount_at_risk_verified
                     && *amount > 0.0
                 {
                     parts = vec![super::balances::loss_text(*amount, *unit, at, view)];
@@ -757,9 +759,13 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             unit,
             approx,
             expires_at,
+            amount_at_risk_verified,
             ..
         } => {
             let mut parts = vec![text::amount(*amount, *unit)];
+            if !amount_at_risk_verified {
+                parts.push("amount at risk not verified".to_owned());
+            }
             parts.extend(
                 approx
                     .iter()

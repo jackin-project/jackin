@@ -1245,6 +1245,7 @@ fn carry_credit_history(provider: UsageProvider, prior: &StoredReading, at: i64,
     for (key, resource) in credit_history(&prior.snapshot).chain(current) {
         let Some(Note::Balance {
             amount,
+            amount_at_risk_verified: true,
             expires_at: Some(deadline),
             ..
         }) = balance(key, resource)

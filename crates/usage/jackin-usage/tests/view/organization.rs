@@ -447,6 +447,7 @@ fn recovery_commands_inside_an_organization_view_stay_in_the_organization() -> R
         .find(|account| account.id == fleet.ids["alpha-claude"])
         .ok_or("missing Claude account")?;
     account.notes.push(jackin_usage::view::Note::Balance {
+        amount_at_risk_verified: true,
         key: "prepaidCredits".to_owned(),
         label: "Prepaid".to_owned(),
         amount: 200.0,
