@@ -254,82 +254,31 @@ fn prepaid_capture_is_stale(
     false
 }
 
-fn retain_claude_grants(previous: &mut Value, incoming: &mut Value) {
-    if let Some(mut grant) = previous["subscription_api_credit"].as_object().cloned() {
-        let remaining = grant.remove("remaining_minor");
-        for (field, subscription) in [("expires_at", true), ("other_expires_at", false)] {
-            let Some(at) = grant.get(field).and_then(Value::as_i64) else {
-                continue;
-            };
-            let available = remaining
-                .as_ref()
-                .filter(|amount| subscription && amount.as_i64().is_some_and(|n| n > 0))
-                .unwrap_or(&previous["available"])
-                .clone();
-            if !previous["credit_parts"].is_array() {
-                previous["credit_parts"] = serde_json::json!([]);
-            }
-            if let Some(parts) = previous["credit_parts"].as_array_mut()
-                && !parts.iter().any(|part| {
-                    part["expires_at"].as_i64() == Some(at)
-                        && (part["subscription"] == true) == subscription
-                })
-            {
-                parts.push(serde_json::json!({
-                    "available": available, "expires_at": at, "subscription": subscription
-                }));
-            }
-        }
-        incoming["subscription_api_credit"] = Value::Object(grant);
-    }
-    crate::snapshot::retain_deadlines(previous, incoming);
-    if incoming["credit_parts"].is_array() {
-        incoming["credit_parts_observed_at"] = previous["credit_parts_observed_at"]
-            .as_i64()
-            .or_else(|| previous["captured_at"].as_i64())
-            .or_else(|| previous["fetched_at"].as_i64())
-            .map_or(Value::Null, |at| serde_json::json!(at));
-    }
-}
-
-fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Option<Uuid>) -> Value {
+fn merged_capture(existing: Option<Value>, capture: &Value) -> Value {
     let mut merged = existing.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     if !merged["resources"].is_object() {
         merged["resources"] = Value::Object(serde_json::Map::new());
-    }
-    if capture["resources"].get("prepaidCredits").is_some()
-        && let Some(primary) = primary
-    {
-        let old = merged["prepaidPrimary"]
-            .as_str()
-            .and_then(|value| Uuid::parse_str(value).ok())
-            .filter(|old| *old != primary);
-        if let Some(resources) = merged["resources"].as_object_mut() {
-            let scoped = resources.remove(&format!("prepaidCredits/{primary}"));
-            if let Some(old) = old
-                && let Some(bare) = resources.remove("prepaidCredits")
-            {
-                resources.insert(format!("prepaidCredits/{old}"), bare);
-            }
-            if let Some(scoped) = scoped {
-                resources.entry("prepaidCredits").or_insert(scoped);
-            }
-        }
-        merged["prepaidPrimary"] = serde_json::json!(primary.to_string());
     }
     if let (Some(target), Some(source)) = (
         merged["resources"].as_object_mut(),
         capture["resources"].as_object(),
     ) {
         for (key, value) in source {
-            let mut incoming = value.clone();
-            if let Some(previous) = target.get_mut(key)
-                && previous["unit"] == incoming["unit"]
-            {
-                retain_claude_grants(previous, &mut incoming);
-            }
-            target.insert(key.clone(), incoming);
+            target.insert(key.clone(), value.clone());
         }
+    }
+    merged
+}
+
+fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Option<Uuid>) -> Value {
+    let mut merged = merged_capture(existing, capture);
+    if capture["resources"].get("prepaidCredits").is_some()
+        && let Some(primary) = primary
+    {
+        if let Some(resources) = merged["resources"].as_object_mut() {
+            resources.remove(&format!("prepaidCredits/{primary}"));
+        }
+        merged["prepaidPrimary"] = serde_json::json!(primary.to_string());
     }
     merged
 }

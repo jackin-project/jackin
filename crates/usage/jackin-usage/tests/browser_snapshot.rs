@@ -411,12 +411,10 @@ async fn incomplete_grant_readings_keep_each_deadline_until_replaced() -> Result
     .await?;
     let first = NOW + 3 * DAY;
     let later = NOW + 10 * DAY;
-    let mut payload: serde_json::Value =
-        serde_json::from_slice(&openai_payload(NOW - 4 * DAY, first))?;
+    let mut payload: serde_json::Value = serde_json::from_slice(&openai_payload(NOW - 60, first))?;
     payload["grants_verified"] = json!(true);
     payload["balance"]["credit_parts"] = json!([
-        {"available": 1000, "expires_at": first},
-        {"available": 4000, "expires_at": first},
+        {"available": 5000, "expires_at": first},
         {"available": 15000, "expires_at": later}
     ]);
     service
@@ -449,34 +447,27 @@ async fn incomplete_grant_readings_keep_each_deadline_until_replaced() -> Result
     assert_eq!(row["per_day"], 16.67);
     payload["grants_verified"] = json!(false);
     payload["balance"] = json!({"currency":"USD","available_minor":20000});
-    for (stamp, amount) in [(NOW - 60, 20000), (NOW, 19900)] {
-        payload["captured_at"] = json!(stamp);
-        payload["balance"]["available_minor"] = json!(amount);
-        service
-            .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
-            .await?;
-        let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
-        let rows = view::balance_rows(&view);
+    payload["captured_at"] = json!(NOW);
+    payload["balance"]["available_minor"] = json!(19900);
+    service
+        .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
+        .await?;
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
+    let rows = view::balance_rows(&view);
+    assert!(rows.iter().any(|row| row.balance.contains("199 USD")));
+    for at in [first, later] {
         assert!(
             rows.iter()
-                .any(|row| row.balance.contains(&format!("{} USD", amount / 100))
-                    && !row.balance.contains("stale"))
+                .any(|row| row.expires_at == Some(Timestamp(at)) && !row.amount_at_risk_verified)
         );
-        for at in [first, later] {
-            assert!(
-                rows.iter().any(
-                    |row| row.expires_at == Some(Timestamp(at)) && !row.amount_at_risk_verified
-                )
-            );
-        }
-        let rendered = view::render::plain(&view::report(
-            &view,
-            &view::Ctx::new(120),
-            view::Report::Usage,
-        ));
-        assert!(rendered.contains("Spend first") && rendered.contains("Needs attention"));
-        assert!(!rendered.contains("/day"));
     }
+    let rendered = view::render::plain(&view::report(
+        &view,
+        &view::Ctx::new(120),
+        view::Report::Usage,
+    ));
+    assert!(rendered.contains("Spend first") && rendered.contains("Needs attention"));
+    assert!(!rendered.contains("/day"));
     clock.advance(std::time::Duration::from_secs((3 * DAY + 2) as u64));
     payload["captured_at"] = json!(first + 1);
     service
@@ -1116,64 +1107,6 @@ async fn claude_capture_rejects_invalid_identity_and_future_without_writing() ->
             .get("prepaidCredits/abcdef00-1234-4abc-8def-0000000000aa")
             .is_some()
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn claude_manual_import_keeps_link_and_deadlines_without_a_fresh_grant_amount() -> Result<()>
-{
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("usage/accounts.db");
-    let org = "abcdef00-1234-4abc-8def-0000000000aa";
-    let mut db = registry(&path)?;
-    let write = jackin_core::CriticalWrite::begin();
-    let secret = SecretBytes::new(b"fixture".to_vec());
-    let existing = json!({
-        "plan": "Max",
-        "prepaidReadAt": 50,
-        "prepaidPrimary": org,
-        "resources": {
-            "prepaidCredits": {"kind": "balance", "label": "Prepaid credits", "unit": "usd", "exponent": 2, "available": 20000.0, "expires_at": NOW + 3 * DAY,
-            "subscription_api_credit": {"remaining_minor":10000,"expires_at": NOW + 3 * DAY},
-            "credit_parts":[{"available":10000,"expires_at": NOW + 3 * DAY,"subscription":true},
-            {"available":10000,"expires_at": NOW + 10 * DAY}]},
-            "prepaidCredits/abcdef00-1234-4abc-8def-0000000000aa": {"kind": "balance", "label": "Prepaid · abcdef00", "unit": "usd", "exponent": 2, "available": 700.0},
-            "prepaidCredits/00000000-0000-4000-8000-0000000000c3": {"kind": "balance", "label": "Prepaid · Other", "unit": "eur", "exponent": 2, "available": 700.0}
-        }
-    });
-    let id = db.add_with_snapshot(
-        &write,
-        UsageProvider::Claude,
-        None,
-        "Claude",
-        &CandidateIdentity::OAuth(Some(format!("11111111-1111-4111-8111-111111111111/{org}"))),
-        &secret,
-        (100, &existing),
-    )?;
-    drop(db);
-    let service = login(&path);
-    let mut payload: serde_json::Value = serde_json::from_slice(&claude_payload(org, NOW))?;
-    payload["balance"] = json!({"currency":"USD","available_minor":19900});
-    service
-        .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
-        .await?;
-    let (_, snapshot) = stored(&path, id)?;
-    let snapshot = snapshot.ok_or("missing snapshot")?;
-    let wallet = &snapshot["resources"]["prepaidCredits"];
-    assert_eq!(wallet["available"], 19900.0);
-    assert_eq!(
-        wallet["subscription_api_credit"]["expires_at"],
-        NOW + 3 * DAY
-    );
-    assert!(wallet["subscription_api_credit"]["remaining_minor"].is_null());
-    let view = view::build(&registry(&path)?, &ViewFilter::default(), Timestamp(NOW), 0)?;
-    let rows = view::balance_rows(&view);
-    for at in [NOW + 3 * DAY, NOW + 10 * DAY] {
-        assert!(
-            rows.iter()
-                .any(|row| row.expires_at == Some(Timestamp(at)) && !row.amount_at_risk_verified)
-        );
-    }
     Ok(())
 }
 

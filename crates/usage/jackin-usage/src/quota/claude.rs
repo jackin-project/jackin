@@ -828,23 +828,6 @@ pub(crate) fn credit_wallet<'a>(snapshot: &'a Value, key: &'a str) -> Option<&'a
     uuid::Uuid::parse_str(org).ok().map(|_| org)
 }
 
-fn dated_credits(parts: &[Value]) -> Vec<(f64, i64, bool)> {
-    let mut by_deadline = BTreeMap::new();
-    for (amount, at, subscription) in parts.iter().filter_map(|part| {
-        Some((
-            json_number(&part["available"]).filter(|amount| *amount > 0.0)?,
-            part["expires_at"].as_i64()?,
-            part["subscription"] == true,
-        ))
-    }) {
-        *by_deadline.entry((at, subscription)).or_insert(0.0) += amount;
-    }
-    by_deadline
-        .into_iter()
-        .map(|((at, subscription), amount)| (amount, at, subscription))
-        .collect()
-}
-
 pub(crate) fn expiring_credit_resources(
     snapshot: &Value,
     provider: UsageProvider,
@@ -880,7 +863,16 @@ pub(crate) fn expiring_credit_resources(
         let Some(total) = json_number(&resource["available"]) else {
             continue;
         };
-        let dated = dated_credits(parts);
+        let dated: Vec<_> = parts
+            .iter()
+            .filter_map(|part| {
+                Some((
+                    json_number(&part["available"]).filter(|amount| *amount > 0.0)?,
+                    part["expires_at"].as_i64()?,
+                    part["subscription"] == true,
+                ))
+            })
+            .collect();
         let observed_at =
             prepaid_fetched_at(resource, snapshot).or_else(|| snapshot["captured_at"].as_i64());
         let active = |at: i64| observed_at.is_none_or(|stamp| at > stamp);
