@@ -288,7 +288,7 @@ pub fn build_snapshot(
 pub fn merge_browser_snapshot(
     existing: Option<&Value>,
     incoming: &Value,
-    now: i64,
+    _now: i64,
     grants_verified: bool,
     offer_inconclusive: bool,
 ) -> Value {
@@ -321,46 +321,65 @@ pub fn merge_browser_snapshot(
             let Some(incoming_balance) = incoming_resources.get_mut(key) else {
                 continue;
             };
-            if !incoming_balance["expires_at"].is_null() {
-                continue;
-            }
             let Some(existing_balance) = existing["resources"].get(key) else {
                 continue;
             };
-            let incoming_available = incoming_balance["available"].as_f64();
-            let existing_available = existing_balance["available"].as_f64();
-            if let Some(existing_expiry) = existing_balance["expires_at"].as_i64()
-                && existing_expiry > now
-                && incoming_available.zip(existing_available).is_some_and(
-                    |(incoming_available, existing_available)| {
-                        incoming_available <= existing_available
-                    },
-                )
+            if incoming_balance["credit_parts"]
+                .as_array()
+                .is_some_and(|parts| !parts.is_empty())
+                || incoming_balance["unit"] != existing_balance["unit"]
+                || incoming_balance["available"]
+                    .as_f64()
+                    .zip(existing_balance["available"].as_f64())
+                    .is_none_or(|(new, old)| {
+                        new > old && !existing_balance["credit_parts"].is_array()
+                    })
             {
-                incoming_balance["expires_at"] = json!(existing_expiry);
-                if incoming_available != existing_available
-                    || existing_balance["amount_at_risk_verified"] == false
-                {
-                    incoming_balance["amount_at_risk_verified"] = json!(false);
-                }
+                continue;
             }
-            if incoming_available.is_some()
-                && incoming_available == existing_available
-                && incoming_balance["unit"] == existing_balance["unit"]
-            {
-                if let Some(parts) = existing_balance["credit_parts"].as_array() {
-                    incoming_balance["credit_parts"] = json!(parts);
-                    incoming_balance["credit_parts_observed_at"] =
-                        existing_balance["credit_parts_observed_at"]
-                            .as_i64()
-                            .or_else(|| existing_balance["captured_at"].as_i64())
-                            .or_else(|| existing["captured_at"].as_i64())
-                            .map_or(Value::Null, |at| json!(at));
-                } else if let Some(fields) = incoming_balance.as_object_mut() {
-                    fields.remove("credit_parts");
-                }
+            retain_deadlines(existing_balance, incoming_balance);
+            if incoming_balance["credit_parts"].is_array() {
+                incoming_balance["credit_parts_observed_at"] =
+                    existing_balance["credit_parts_observed_at"]
+                        .as_i64()
+                        .or_else(|| existing_balance["captured_at"].as_i64())
+                        .or_else(|| existing["captured_at"].as_i64())
+                        .map_or(Value::Null, |at| json!(at));
             }
         }
     }
     merged
+}
+
+pub(crate) fn retain_deadlines(previous: &Value, incoming: &mut Value) {
+    let mut parts = previous["credit_parts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let deadlines = [
+        previous["expires_at"].as_i64(),
+        incoming["expires_at"].as_i64(),
+    ];
+    if parts.is_empty() && (deadlines[0].is_none() || deadlines[0] == deadlines[1]) {
+        return;
+    }
+    for at in deadlines.into_iter().flatten() {
+        if !parts
+            .iter()
+            .any(|part| part["expires_at"].as_i64() == Some(at))
+        {
+            parts.push(json!({"available": incoming["available"], "expires_at": at}));
+        }
+    }
+    if let Some(first) = parts
+        .iter()
+        .filter_map(|part| part["expires_at"].as_i64())
+        .min()
+    {
+        incoming["expires_at"] = json!(first);
+        incoming["amount_at_risk_verified"] = json!(false);
+        if parts.len() > 1 || previous["credit_parts"].is_array() {
+            incoming["credit_parts"] = Value::Array(parts);
+        }
+    }
 }

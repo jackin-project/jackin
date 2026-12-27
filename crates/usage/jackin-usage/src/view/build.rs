@@ -1193,10 +1193,11 @@ fn expiring_balances(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention>
                     key,
                     amount,
                     expires_at: Some(at),
+                    amount_at_risk_verified,
                     ..
                 } = note
                     && *amount > 0.0
-                    && at.0 > now.0
+                    && (at.0 > now.0 || !amount_at_risk_verified)
                     && at.0.saturating_sub(now.0) <= EXPIRY_ATTENTION_SECS
                 {
                     entries.push((

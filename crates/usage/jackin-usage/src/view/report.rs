@@ -1034,7 +1034,9 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 .into_iter()
                 .collect();
             let days = at.0.saturating_sub(view.now.0) / 86_400;
-            let relative = if days >= 1 {
+            let relative = if at <= view.now {
+                "passed, check balance".to_owned()
+            } else if days >= 1 {
                 format!("in {days}d")
             } else {
                 "in <1d".to_owned()
@@ -1044,8 +1046,13 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 tone: Tone::Warn,
                 subject: subject(group, account, &shorts),
                 detail: format!(
-                    "{label} {}{stale}{risk} · expires {} ({relative})",
+                    "{label} {}{stale}{risk} · {} {} ({relative})",
                     text::amount(amount, unit),
+                    if at <= view.now {
+                        "deadline"
+                    } else {
+                        "expires"
+                    },
                     text::date(at, view.now, view.utc_offset_secs)
                 ),
                 command: age.and_then(|_| {

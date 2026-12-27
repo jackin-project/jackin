@@ -539,7 +539,7 @@ fn add_balance_advice(
             }
             if amount > 0.0 && seconds <= 0 && amount_at_risk_verified {
                 reading["lost"] = json!(true);
-            } else if amount > 0.0 && seconds > 0 {
+            } else if amount > 0.0 {
                 reading["needs_attention"] =
                     json!(seconds <= crate::view::build::EXPIRY_ATTENTION_SECS);
                 if amount_at_risk_verified

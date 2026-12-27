@@ -828,6 +828,23 @@ pub(crate) fn credit_wallet<'a>(snapshot: &'a Value, key: &'a str) -> Option<&'a
     uuid::Uuid::parse_str(org).ok().map(|_| org)
 }
 
+fn dated_credits(parts: &[Value]) -> Vec<(f64, i64, bool)> {
+    let mut by_deadline = BTreeMap::new();
+    for (amount, at, subscription) in parts.iter().filter_map(|part| {
+        Some((
+            json_number(&part["available"]).filter(|amount| *amount > 0.0)?,
+            part["expires_at"].as_i64()?,
+            part["subscription"] == true,
+        ))
+    }) {
+        *by_deadline.entry((at, subscription)).or_insert(0.0) += amount;
+    }
+    by_deadline
+        .into_iter()
+        .map(|((at, subscription), amount)| (amount, at, subscription))
+        .collect()
+}
+
 pub(crate) fn expiring_credit_resources(
     snapshot: &Value,
     provider: UsageProvider,
@@ -863,16 +880,7 @@ pub(crate) fn expiring_credit_resources(
         let Some(total) = json_number(&resource["available"]) else {
             continue;
         };
-        let dated: Vec<_> = parts
-            .iter()
-            .filter_map(|part| {
-                Some((
-                    json_number(&part["available"]).filter(|amount| *amount > 0.0)?,
-                    part["expires_at"].as_i64()?,
-                    part["subscription"] == true,
-                ))
-            })
-            .collect();
+        let dated = dated_credits(parts);
         let observed_at =
             prepaid_fetched_at(resource, snapshot).or_else(|| snapshot["captured_at"].as_i64());
         let active = |at: i64| observed_at.is_none_or(|stamp| at > stamp);
@@ -902,7 +910,8 @@ pub(crate) fn expiring_credit_resources(
         {
             undated["fetched_at"] = json!(at);
         }
-        let valid = dated_total + separate_subscription <= total;
+        let uncertain = resource["amount_at_risk_verified"] == false;
+        let valid = !uncertain && dated_total + separate_subscription <= total;
         let deadline = resource["expires_at"].as_i64();
         let upcoming = dated
             .iter()
@@ -921,11 +930,11 @@ pub(crate) fn expiring_credit_resources(
         if source && (includes_subscription || !valid) {
             rows.remove("subscriptionApiCredits");
         }
-        if valid
-            && covered
-            && let Some(fields) = undated.as_object_mut()
-        {
+        let show_parts = uncertain && dated.len() > 1;
+        let split = covered && (valid || show_parts);
+        if split && let Some(fields) = undated.as_object_mut() {
             fields.remove("expires_at");
+            fields.remove("amount_at_risk_verified");
         }
         let remaining = if valid {
             total - dated_total - separate_subscription
@@ -935,7 +944,7 @@ pub(crate) fn expiring_credit_resources(
         if remaining > 0.0 || dated.is_empty() {
             undated["available"] = json!(remaining);
             if let Some(at) = deadline
-                && (!valid || !covered)
+                && !split
             {
                 undated["expires_at"] = json!(at);
                 undated["amount_at_risk_verified"] = json!(false);
@@ -945,7 +954,7 @@ pub(crate) fn expiring_credit_resources(
             rows.remove(key);
         }
         for (amount, at, subscription) in dated {
-            if !valid && active(at) {
+            if !show_parts && (uncertain || !valid && active(at)) {
                 continue;
             }
             let metric = if subscription {
@@ -954,7 +963,9 @@ pub(crate) fn expiring_credit_resources(
                 key.as_str()
             };
             let mut part = undated.clone();
-            if let Some(fields) = part.as_object_mut() {
+            if uncertain {
+                part["amount_at_risk_verified"] = json!(false);
+            } else if let Some(fields) = part.as_object_mut() {
                 fields.remove("amount_at_risk_verified");
             }
             part["available"] = json!(amount);
