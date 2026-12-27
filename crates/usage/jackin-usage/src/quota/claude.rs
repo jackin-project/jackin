@@ -532,6 +532,9 @@ fn retain_prepaid_deadline(prior: &Value, key: &str, org: &str, resource: &mut V
     if resource["expires_at"].is_number() {
         resource["amount_at_risk_verified"] = json!(false);
     }
+    if let Some(fields) = resource.as_object_mut() {
+        fields.remove("credit_parts");
+    }
 }
 
 fn prepaid(body: &Value, label: &str, now: i64) -> Option<Value> {

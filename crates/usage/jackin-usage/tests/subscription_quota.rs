@@ -409,7 +409,7 @@ async fn claude_prepaid_uses_only_context_org_and_currency_exponents() -> Result
     .await?;
     assert_eq!(
         jpy["resources"]["prepaidCredits"],
-        json!({"fetched_at":0,"kind":"balance","label":"Prepaid credits","unit":"jpy","exponent":0,"available":500.0,"expires_at":1798761600,"credit_parts":[{"available":200.0,"expires_at":1798761600,"subscription":false}]})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid credits","unit":"jpy","exponent":0,"available":500.0,"expires_at":1798761600,"amount_at_risk_verified":false})
     );
     server.replace(
         p,
@@ -505,7 +505,7 @@ async fn claude_prepaid_expiry_ignores_exhausted_tranches() -> Result<()> {
     .await?;
     assert_eq!(
         second["resources"]["prepaidCredits"],
-        json!({"fetched_at":7300,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600,"credit_parts":[]})
+        json!({"fetched_at":7300,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600,"amount_at_risk_verified":false})
     );
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
@@ -813,7 +813,7 @@ async fn claude_prepaid_per_org_primary_and_additional_with_sanitized_labels() -
     );
     assert_eq!(
         first["resources"][format!("prepaidCredits/{other}")],
-        json!({"fetched_at":0,"kind":"balance","label":"Prepaid · Acme Labs","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600,"credit_parts":[]})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid · Acme Labs","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600,"amount_at_risk_verified":false})
     );
     assert_eq!(first["prepaidReadAt"], 0);
     server.replace(
@@ -1288,7 +1288,7 @@ async fn claude_prepaid_second_candidate_wins_when_first_404s() -> Result<()> {
     );
     assert_eq!(
         out["resources"][format!("prepaidCredits/{other}")],
-        json!({"fetched_at":0,"kind":"balance","label":"Prepaid · Acme","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600,"credit_parts":[]})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid · Acme","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600,"amount_at_risk_verified":false})
     );
     assert_eq!(out["prepaidReadAt"], 0);
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
