@@ -621,6 +621,118 @@ async fn expired_credits_alert_once_per_deadline_and_remain_in_details() -> Test
     .await
 }
 
+#[tokio::test]
+async fn expired_credit_survives_refresh_before_first_display() -> TestResult {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let mut db = AccountRegistry::with_vault(&db_path(&cli)?, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, None, "budget", "org-budget")?;
+        let version = db.version(id)?;
+        let expiry = USAGE_VIEW_NOW - HOUR;
+        let balance = |amount, expires_at| json!({"kind": "balance", "unit": "USD", "available": amount, "expiresAt": expires_at});
+        let expired = balance(200, expiry);
+        db.put_snapshot(id, version, expiry - 2 * HOUR, &json!({
+            "resources": {"prepaid": expired, "spent": balance(35, expiry)},
+        }))?;
+        db.put_snapshot(id, version, expiry - HOUR, &json!({
+            "resources": {"prepaid": expired, "spent": balance(0, expiry)},
+        }))?;
+        db.put_snapshot(id, version, USAGE_VIEW_NOW, &json!({
+            "resources": {"prepaid": balance(60, USAGE_VIEW_NOW + HOUR)},
+        }))?;
+
+        let first = cli.run(&["usage"]).await?;
+        first.ok()?;
+        assert_eq!(first.stdout.matches("lost:").count(), 1, "{}", first.stdout);
+        assert!(first.stdout.contains("lost: 200 USD"));
+        assert!(first.stdout.contains("60 USD"));
+        assert!(!first.stdout.contains("lost: 60 USD"));
+        assert!(!first.stdout.contains("lost: 35 USD"));
+        let snapshot = cli.run(&["usage", "snapshot"]).await?;
+        snapshot.ok()?;
+        assert!(!snapshot.stdout.contains("lost:"));
+        let details = cli.run(&["usage", "details"]).await?;
+        details.ok()?;
+        assert!(details.stdout.contains("lost: 200 USD"));
+        assert!(!details.stdout.contains("lost: 35 USD"));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn corrupt_credit_loss_ledger_leaves_report_available() -> TestResult {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let database = db_path(&cli)?;
+        let mut db = AccountRegistry::with_vault(&database, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(UsageProvider::OpenAiPlatform, None, "budget", "org-budget")?;
+        db.put_snapshot(id, db.version(id)?, USAGE_VIEW_NOW - HOUR, &json!({
+            "resources": {"prepaid": {"kind": "balance", "unit": "USD", "available": 200, "expiresAt": USAGE_VIEW_NOW}},
+        }))?;
+        let ledger = database.with_file_name("reported-losses.json");
+        let damaged = "bad ledger contents";
+        std::fs::write(&ledger, damaged)?;
+
+        let report = cli.run(&["usage", "snapshot"]).await?;
+        report.ok()?;
+        assert!(report.stdout.contains("lost: 200 USD"));
+        assert!(report.stderr.contains("Credit loss history could not be marked as reported"));
+        assert!(!report.stderr.contains(damaged));
+        assert_eq!(std::fs::read_to_string(&ledger)?, damaged);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn claude_credit_loss_identity_survives_primary_wallet_changes() -> TestResult {
+    use jackin_core::{CriticalWrite, SecretBytes};
+    use jackin_usage::accounts::{CandidateIdentity, UsageProvider};
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let mut db = AccountRegistry::with_vault(&db_path(&cli)?, jackin_testkit::MemoryVault::shared())?;
+        let first_org = "00000000-0000-4000-8000-000000000001";
+        let other_org = "00000000-0000-4000-8000-000000000002";
+        let expiry = USAGE_VIEW_NOW - HOUR;
+        let balance = |available| json!({"kind": "balance", "unit": "USD", "available": available, "expires_at": expiry});
+        let id = db.add_with_snapshot(
+            &CriticalWrite::begin(), UsageProvider::Claude, None, "credits",
+            &CandidateIdentity::OAuth(Some("acct-credit-example".to_owned())),
+            &SecretBytes::new(Vec::new()),
+            (expiry, &json!({"prepaidPrimary": first_org, "resources": {"prepaidCredits": balance(20)}})),
+        )?;
+        let before = cli.run(&["usage"]).await?;
+        before.ok()?;
+        assert!(before.stdout.contains("lost: 20 USD"));
+        db.put_snapshot(id, db.version(id)?, USAGE_VIEW_NOW, &json!({
+            "prepaidPrimary": other_org,
+            "resources": {"prepaidCredits": balance(75), (format!("prepaidCredits/{first_org}")): balance(20)},
+        }))?;
+        let after = cli.run(&["usage"]).await?;
+        after.ok()?;
+        assert_eq!(after.stdout.matches("lost:").count(), 1, "{}", after.stdout);
+        assert!(after.stdout.contains("lost: 75 USD"));
+        assert!(!after.stdout.contains("lost: 20 USD"));
+        Ok(())
+    })
+    .await
+}
+
 fn seed_plan_fleet(cli: &Harness) -> Result<(Uuid, Uuid, Uuid), Failure> {
     use jackin_core::{CriticalWrite, SecretBytes};
     use jackin_usage::accounts::{CandidateIdentity, UsageProvider};

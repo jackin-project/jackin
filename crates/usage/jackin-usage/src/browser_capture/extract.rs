@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
@@ -199,16 +201,40 @@ fn currency(value: &str) -> Option<String> {
         .then(|| value.to_ascii_uppercase())
 }
 
-fn openai_grant_expiry(value: &Value, now: i64) -> Option<i64> {
-    let amount = value["grant_amount"].as_f64().unwrap_or(0.0);
-    let used = value["used_amount"].as_f64().unwrap_or(0.0);
-    let remaining = value["remaining_amount"].as_f64();
-    if amount <= used && remaining.is_none_or(|remaining| remaining <= 0.0) {
-        return None;
+fn openai_grant_remaining(value: &Value) -> Option<f64> {
+    value["remaining_amount"].as_f64().or_else(|| {
+        let granted = value["grant_amount"].as_f64()?;
+        let used = value["used_amount"].as_f64().filter(|used| *used >= 0.0)?;
+        Some(granted - used)
+    })
+}
+
+fn openai_credit_parts(
+    grants: &[Value],
+    currency: &str,
+    available_minor: f64,
+    now: i64,
+) -> BTreeMap<i64, f64> {
+    let mut parts = BTreeMap::new();
+    for grant in grants {
+        if let Some(at) = grant["expires_at"].as_i64().filter(|at| *at > now)
+            && grant.get("currency").is_none_or(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|unit| unit.eq_ignore_ascii_case(currency))
+            })
+            && let Some(remaining) = openai_grant_remaining(grant)
+        {
+            let minor = scale_to_minor(remaining, currency);
+            if minor > 0.0 {
+                *parts.entry(at).or_default() += minor;
+            }
+        }
     }
-    value["expires_at"]
-        .as_i64()
-        .filter(|expires_at| *expires_at > now)
+    if parts.values().sum::<f64>() > available_minor {
+        parts.clear();
+    }
+    parts
 }
 
 fn openai_org_conflict<'a>(value: &'a Value, expected: &str) -> Option<&'a str> {
@@ -348,12 +374,17 @@ pub fn extract_openai_platform(
         return parse_error("OpenAI credit grants balance is out of range");
     }
     let grants = value["grants"].as_array();
-    let expires_at = grants.and_then(|grants| {
-        grants
-            .iter()
-            .filter_map(|grant| openai_grant_expiry(grant, now))
-            .min()
-    });
+    let parts = openai_credit_parts(
+        grants.map_or(&[], Vec::as_slice),
+        &currency,
+        available_minor,
+        now,
+    );
+    let expires_at = parts.keys().next().copied();
+    let credit_parts: Vec<Value> = parts
+        .into_iter()
+        .map(|(at, amount)| json!({"expires_at": at, "available": amount}))
+        .collect();
     let mut payload = json!({
         "source": "browser-snapshot",
         "identity": expected_org,
@@ -363,6 +394,7 @@ pub fn extract_openai_platform(
             "currency": currency,
             "expires_at": expires_at,
             "label": "API credit balance",
+            "credit_parts": credit_parts,
         },
         "trial_active": false,
         "grants_verified": grants.is_some() || total_available == 0.0,

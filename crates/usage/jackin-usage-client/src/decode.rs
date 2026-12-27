@@ -128,6 +128,7 @@ fn account(wire: wire::Account) -> Decoded<Account> {
             usage.key_type,
             usage.resources,
             usage.subscription_api_credit,
+            usage.credit_balances,
         )
     });
     Ok(Account {
@@ -243,8 +244,13 @@ fn usage_of(
     key_type: Option<String>,
     resources: BTreeMap<String, wire::Reading>,
     subscription_api_credit: Option<wire::SubscriptionCredit>,
+    credit_balances: Vec<wire::Reading>,
 ) -> Decoded<AccountUsage> {
     Ok(AccountUsage {
+        credit_balances: credit_balances
+            .into_iter()
+            .map(reading)
+            .collect::<Decoded<_>>()?,
         subscription_api_credit: subscription_api_credit.map(|credit| SubscriptionCredit {
             linked: credit.linked,
             monthly_usd: credit.monthly_usd,
@@ -298,6 +304,7 @@ macro_rules! measure {
     ($ty:ident, $wire:expr) => {{
         let wire = $wire;
         $ty {
+            label: wire.label.as_deref().and_then(shown),
             unit: wire.unit,
             used: number_opt(wire.used)?,
             limit: number_opt(wire.limit)?,

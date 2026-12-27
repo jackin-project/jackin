@@ -1292,6 +1292,12 @@
             }
           ]
         },
+        "credit_balances": {
+          "items": {
+            "$ref": "#/definitions/Reading"
+          },
+          "type": "array"
+        },
         "extraUsageCap": {
           "anyOf": [
             {

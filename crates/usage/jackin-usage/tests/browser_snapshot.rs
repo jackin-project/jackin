@@ -118,6 +118,11 @@ fn browser_snapshot_merge_preserves_inconclusive_offers_and_unverified_expiry() 
             "platformCredits": {
                 "kind": "balance",
                 "available": 20000.0,
+                "captured_at": NOW - 2 * DAY,
+                "credit_parts": [
+                    {"available": 12000.0, "expires_at": NOW + 30 * DAY},
+                    {"available": 8000.0, "expires_at": NOW + 60 * DAY}
+                ],
                 "expires_at": NOW + 30 * DAY
             },
             "dataSharing": {"kind": "offer", "state": "enrolled"},
@@ -148,6 +153,25 @@ fn browser_snapshot_merge_preserves_inconclusive_offers_and_unverified_expiry() 
     );
     assert_eq!(merged["resources"]["dataSharing"]["state"], "enrolled");
     assert_eq!(merged["resources"]["freeTrial"]["state"], "eligible");
+
+    let mut unchanged = incoming.clone();
+    unchanged["resources"]["platformCredits"]["available"] = json!(20000.0);
+    unchanged["resources"]["platformCredits"]["credit_parts"] = json!([]);
+    let unchanged = jackin_usage::snapshot::merge_browser_snapshot(
+        Some(&existing),
+        &unchanged,
+        NOW,
+        false,
+        false,
+    );
+    assert_eq!(
+        unchanged["resources"]["platformCredits"]["credit_parts"],
+        existing["resources"]["platformCredits"]["credit_parts"]
+    );
+    assert_eq!(
+        unchanged["resources"]["platformCredits"]["credit_parts_observed_at"],
+        NOW - 2 * DAY
+    );
 
     let confirmed_none = json!({
         "identity": "org-fixture",

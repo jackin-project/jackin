@@ -26,11 +26,12 @@ use jackin_core::{CriticalWrite, SecretBytes};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::view::{ViewFilter, observed};
+use crate::quota::claude::expiring_credit_resources;
+use crate::view::{Note, ViewFilter, build::balance, observed};
 
 pub use crate::dashboard::DashboardSettings;
 pub use crate::state::AcquisitionMode;
@@ -1195,6 +1196,127 @@ fn ensure_bounded(
     Ok(())
 }
 
+const CREDIT_HISTORY: &str = "expiredCreditHistory";
+const MAX_EXPIRED_CREDITS: usize = 256;
+
+pub(crate) fn credit_history(snapshot: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    snapshot[CREDIT_HISTORY]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row["key"].as_str()?, row.get("resource")?)))
+}
+
+pub(crate) fn credit_identity<'a>(key: &'a str, resource: &'a Value) -> (Option<&'a str>, &'a str) {
+    let wallet = resource["credit_wallet"].as_str();
+    let base = resource["credit_metric"]
+        .as_str()
+        .unwrap_or_else(|| key.split_once("/expiry/").map_or(key, |(base, _)| base));
+    let kind = if wallet.is_some() && base.starts_with("prepaidCredits/") {
+        "prepaidCredits"
+    } else {
+        base
+    };
+    (wallet, kind)
+}
+
+fn carry_credit_history(provider: UsageProvider, prior: &StoredReading, at: i64, next: &mut Value) {
+    let latest_observation = next["resources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(_, resource)| {
+            [
+                resource["captured_at"].as_i64(),
+                resource["fetched_at"].as_i64(),
+            ]
+        })
+        .flatten()
+        .max()
+        .unwrap_or(at)
+        .max(at);
+    let mut history = BTreeMap::new();
+    let previous = expiring_credit_resources(&prior.snapshot, provider);
+    let current = previous["resources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, resource)| (key.as_str(), resource));
+    for (key, resource) in credit_history(&prior.snapshot).chain(current) {
+        let Some(Note::Balance {
+            amount,
+            expires_at: Some(deadline),
+            ..
+        }) = balance(key, resource)
+        else {
+            continue;
+        };
+        if !amount.is_finite()
+            || amount <= 0.0
+            || deadline.0 > latest_observation
+            || key.len() > 256
+        {
+            continue;
+        }
+        let (wallet, kind) = credit_identity(key, resource);
+        let mut entry = json!({"last_observed_at": resource["last_observed_at"].as_i64().unwrap_or(prior.fetched_at)});
+        for field in [
+            "kind",
+            "label",
+            "available",
+            "amount",
+            "remaining",
+            "unit",
+            "currency",
+            "exponent",
+            "expires_at",
+            "expiresAt",
+            "fetched_at",
+            "captured_at",
+            "usd",
+            "credit_wallet",
+            "credit_source",
+            "credit_metric",
+        ] {
+            if let Some(value) = resource.get(field).filter(|value| match value {
+                Value::String(value) => value.len() <= 256,
+                Value::Number(_) => true,
+                _ => false,
+            }) {
+                entry[field] = value.clone();
+            }
+        }
+        history.insert(
+            (deadline.0, wallet, kind),
+            json!({"key": key, "resource": entry}),
+        );
+    }
+    if let Some(fields) = next.as_object_mut() {
+        fields.remove(CREDIT_HISTORY);
+    }
+    if !history.is_empty() {
+        next[CREDIT_HISTORY] = Value::Array(
+            history
+                .into_values()
+                .rev()
+                .take(MAX_EXPIRED_CREDITS)
+                .collect(),
+        );
+        while ensure_bounded(provider, next, at).is_err() {
+            let Some(entries) = next[CREDIT_HISTORY].as_array_mut() else {
+                break;
+            };
+            if entries.len() <= 1 {
+                if let Some(fields) = next.as_object_mut() {
+                    fields.remove(CREDIT_HISTORY);
+                }
+                break;
+            }
+            entries.truncate(entries.len() / 2);
+        }
+    }
+}
+
 fn with_observed_resets(
     db: &Connection,
     id: Uuid,
@@ -1222,6 +1344,7 @@ fn with_observed_resets(
             &mut payload,
         );
         ensure_bounded(provider, &payload, at)?;
+        carry_credit_history(provider, prior, at, &mut payload);
     }
     let is_same_old_reading =
         stored.is_some_and(|prior| !prior.is_tracked && prior.fetched_at == at);
@@ -1248,6 +1371,7 @@ fn with_history(
         } else {
             observed::doubt(&mut payload);
         }
+        carry_credit_history(provider, &prior, at, &mut payload);
     }
     track_reading(db, id, at)?;
     Ok(payload)

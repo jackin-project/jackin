@@ -233,6 +233,7 @@ macro_rules! measures {
     ($($name:ident),+) => {$(
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct $name {
+            pub label: Option<String>,
             pub unit: Option<String>,
             pub used: Option<Number>,
             pub limit: Option<Number>,
@@ -303,6 +304,7 @@ pub struct SubscriptionCredit {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountUsage {
+    pub credit_balances: Vec<Reading>,
     pub subscription_api_credit: Option<SubscriptionCredit>,
     pub plan: Option<String>,
     pub notice: Option<String>,

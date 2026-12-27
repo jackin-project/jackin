@@ -386,7 +386,6 @@ const RESOURCES: ReadonlySet<string> = new Set([
   "prepaidCredits",
   "rateLimitResets",
   "session",
-  "subscriptionApiCredits",
   "tokenPlan",
   "webSearches",
   "weekly",

@@ -575,7 +575,15 @@ fn visible_resources<'a>(
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(key, _)| !hidden.contains(key.as_str()))
+        .filter(|(key, resource)| {
+            !hidden.contains(key.as_str())
+                && resource["credit_source"]
+                    .as_str()
+                    .is_none_or(|source| !hidden.contains(source))
+                && resource["credit_metric"]
+                    .as_str()
+                    .is_none_or(|metric| !hidden.contains(metric))
+        })
 }
 
 fn meter(
@@ -709,14 +717,13 @@ fn notes(
     now: Timestamp,
     hidden: &BTreeSet<String>,
 ) -> Vec<Note> {
-    let credit = (provider == UsageProvider::Claude && !hidden.contains("subscriptionApiCredits"))
+    let credit = (provider == UsageProvider::Claude)
         .then(|| crate::quota::claude::subscription_credit(body))
         .flatten()
         .filter(|credit| credit.source.is_none_or(|key| !hidden.contains(key)));
-    let projected = (provider == UsageProvider::Claude)
-        .then(|| crate::quota::claude::credit_balances(body, credit.as_ref()));
-    let mut notes = balances(projected.as_deref().unwrap_or(body), hidden);
-    if let Some(credit) = credit {
+    let projected = crate::quota::claude::expiring_credit_resources(body, provider);
+    let mut notes = balances(&projected, hidden);
+    if let Some(credit) = credit.filter(|_| !hidden.contains("subscriptionApiCredits")) {
         notes.push(Note::SubscriptionCredit {
             monthly_usd: credit.monthly_usd,
             linked: credit.linked.is_some(),

@@ -215,7 +215,7 @@ async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<
     .await?;
     assert_eq!(
         first["resources"]["prepaidCredits"],
-        json!({"fetched_at":0,"subscription_api_credit":{"remaining_minor":20000,"expires_at":1799107200},"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":20000.0,"expires_at":1799107200})
+        json!({"fetched_at":0,"subscription_api_credit":{"remaining_minor":20000,"expires_at":1799107200},"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":20000.0,"expires_at":1799107200,"credit_parts":[{"available":20000.0,"expires_at":1799107200,"subscription":true}]})
     );
     assert!(first.get("prepaid").is_none());
     assert!(first.get("prepaidOrg").is_none());
@@ -2220,15 +2220,22 @@ async fn claude_subscription_credit_is_separate_from_prepaid_and_survives_cached
         ok(json!([{"uuid":org},{"uuid":other}])),
     );
     let path = format!("/api/oauth/organizations/{org}/prepaid/credits");
+    let now = 1_798_500_000;
+    let first_expiry = now + 60 + 86_400;
     server.serve(p, Method::Get, &path, ok(json!({
-        "amount":7500,"currency":"USD",
-        "tranches":[{"remaining_amount_minor_units":5000,"expires_at":"2027-02-01T00:00:00Z"}],
-        "promo_tranches":[{"program_id":"subscription_api_credit","remaining_amount_minor_units":2500,"expires_at":"2027-01-05T00:00:00Z"}]
+        "amount":21000,"currency":"USD",
+        "tranches":[
+            {"remaining_amount_minor_units":2500,"expires_at":first_expiry},
+            {"remaining_amount_minor_units":17500,"expires_at":"2027-02-01T00:00:00Z"}
+        ],
+        "promo_tranches":[
+            {"program_id":"subscription_api_credit","remaining_amount_minor_units":0,"expires_at":now-86_400},
+            {"program_id":"subscription_api_credit","remaining_amount_minor_units":1000,"expires_at":"2027-01-05T00:00:00Z"}
+        ]
     })));
     server.serve(p, Method::Get, &format!("/api/oauth/organizations/{other}/prepaid/credits"), ok(json!({
         "amount":1200,"currency":"USD","promo_tranches":[{"program_id":"unrelated","remaining_amount_minor_units":1200,"expires_at":"2027-01-01T00:00:00Z"}]
     })));
-    let now = 1_798_500_000;
     let first = read(
         UsageProvider::Claude,
         &http,
@@ -2266,18 +2273,45 @@ async fn claude_subscription_credit_is_separate_from_prepaid_and_survives_cached
         let credit = &usage["subscription_api_credit"];
         assert_eq!(credit["linked"], true);
         assert_eq!(credit["monthly_usd"], 100);
-        assert_eq!(credit["remaining_usd"], 25.0);
+        assert_eq!(credit["remaining_usd"], 10.0);
         assert_eq!(credit["expires_at"], 1_799_107_200);
         assert_eq!(credit["fetched_at"], now);
-        assert_eq!(usage["resources"]["prepaidCredits"]["available"], 5000.0);
-        assert_eq!(
-            usage["resources"]["prepaidCredits"]["expires_at"],
-            1_801_440_000
+        let wallet = &usage["resources"]["prepaidCredits"];
+        assert_eq!(wallet["available"], 21000.0);
+        assert_eq!(wallet["expires_at"], first_expiry);
+        assert!(wallet.get("per_day").is_none());
+        let parts = usage["credit_balances"]
+            .as_array()
+            .ok_or("missing credit balances")?;
+        for (amount, expires_at) in [
+            (2500.0, first_expiry),
+            (17500.0, 1_801_440_000),
+            (1000.0, 1_799_107_200),
+        ] {
+            let part = parts
+                .iter()
+                .find(|part| part["available"] == amount && part["expires_at"] == expires_at)
+                .ok_or("missing credit part")?;
+            if expires_at == first_expiry {
+                assert_eq!(part["per_day"], 25.0);
+                assert_eq!(part["needs_attention"], true);
+            }
+        }
+        let expired = jackin_usage::export::snapshot_account(
+            &account,
+            Some(now + 60),
+            Some(snapshot),
+            first_expiry,
         );
-        assert_eq!(
-            usage["resources"]["subscriptionApiCredits"]["available"],
-            2500
-        );
+        let parts = expired["usage"]["credit_balances"]
+            .as_array()
+            .ok_or("missing credit balances")?;
+        let losses: Vec<_> = parts
+            .iter()
+            .filter(|part| part["lost"] == true)
+            .map(|part| part["available"].as_f64())
+            .collect();
+        assert_eq!(losses, [Some(2500.0)]);
         assert_eq!(
             usage["resources"][format!("prepaidCredits/{other}")]["available"],
             1200.0

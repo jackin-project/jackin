@@ -1233,7 +1233,20 @@ fn claude_subscription_credit_and_balance_advice_round_trip() -> Result<(), Clie
                 detail: format!("missing {key}"),
             })
     };
-    let subscription = balance("subscriptionApiCredits")?;
+    let subscription = usage
+        .credit_balances
+        .iter()
+        .find_map(|reading| match reading {
+            jackin_usage_client::Reading::Balance(balance)
+                if balance.label.as_deref() == Some("Subscription API credits") =>
+            {
+                Some(balance)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing subscription credit balance".into(),
+        })?;
     assert_eq!(subscription.needs_attention, Some(true));
     assert_eq!(subscription.per_day, Some(12.5));
     assert_eq!(subscription.age_seconds, Some(170_800));

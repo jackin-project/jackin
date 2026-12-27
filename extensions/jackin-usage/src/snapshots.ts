@@ -82,6 +82,7 @@ function openAiGrant(value: unknown) {
     grant_amount: number(grant.grant_amount),
     used_amount: number(grant.used_amount),
     remaining_amount: number(grant.remaining_amount),
+    currency: currency(grant.currency),
     expires_at: expiry(grant),
   } : null;
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_core::plain;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -52,6 +52,13 @@ struct CaptureBalance {
     currency: String,
     expires_at: Option<i64>,
     label: Option<String>,
+    credit_parts: Option<Vec<CaptureCreditPart>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CaptureCreditPart {
+    available: f64,
+    expires_at: i64,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +146,17 @@ fn insert_balance(
             Some(at) => json!(at),
             None => Value::Null,
         };
+        if provider == UsageProvider::OpenAiPlatform
+            && let Some(parts) = &balance.credit_parts
+        {
+            let valid = parts.iter().all(|part| {
+                part.expires_at > captured_at && part.available.is_finite() && part.available > 0.0
+            }) && parts.iter().map(|part| part.available).sum::<f64>()
+                <= balance.available_minor;
+            let parts = if valid { parts.as_slice() } else { &[] };
+            resource["expires_at"] = json!(parts.iter().map(|part| part.expires_at).min());
+            resource["credit_parts"] = json!(parts);
+        }
         resources.insert(key.to_owned(), resource);
     }
     Ok(())
@@ -305,12 +323,10 @@ pub fn merge_browser_snapshot(
             let Some(existing_balance) = existing["resources"].get(key) else {
                 continue;
             };
-            let Some(existing_expiry) = existing_balance["expires_at"].as_i64() else {
-                continue;
-            };
             let incoming_available = incoming_balance["available"].as_f64();
             let existing_available = existing_balance["available"].as_f64();
-            if existing_expiry > now
+            if let Some(existing_expiry) = existing_balance["expires_at"].as_i64()
+                && existing_expiry > now
                 && incoming_available.zip(existing_available).is_some_and(
                     |(incoming_available, existing_available)| {
                         incoming_available <= existing_available
@@ -318,6 +334,21 @@ pub fn merge_browser_snapshot(
                 )
             {
                 incoming_balance["expires_at"] = json!(existing_expiry);
+            }
+            if incoming_available.is_some()
+                && incoming_available == existing_available
+                && incoming_balance["unit"] == existing_balance["unit"]
+            {
+                if let Some(parts) = existing_balance["credit_parts"].as_array() {
+                    incoming_balance["credit_parts"] = json!(parts);
+                    incoming_balance["credit_parts_observed_at"] =
+                        existing_balance["credit_parts_observed_at"]
+                            .as_i64()
+                            .or_else(|| existing_balance["captured_at"].as_i64())
+                            .map_or(Value::Null, |at| json!(at));
+                } else if let Some(fields) = incoming_balance.as_object_mut() {
+                    fields.remove("credit_parts");
+                }
             }
         }
     }

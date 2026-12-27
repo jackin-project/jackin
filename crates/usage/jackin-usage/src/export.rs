@@ -4,7 +4,11 @@
 mod details;
 pub use details::details_account;
 
-use crate::accounts::{ConnectedAccount, EmailSource, FailureKind, UsageProvider};
+use std::collections::BTreeSet;
+
+use crate::accounts::{
+    ConnectedAccount, EmailSource, FailureKind, UsageProvider, credit_history, credit_identity,
+};
 use crate::state::{
     AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction, SkipReason, is_rolled_over,
 };
@@ -565,17 +569,72 @@ fn public_usage(
     let credit = (account.provider == UsageProvider::Claude)
         .then(|| crate::quota::claude::subscription_credit(snapshot))
         .flatten();
-    let projected = (account.provider == UsageProvider::Claude)
-        .then(|| crate::quota::claude::credit_balances(snapshot, credit.as_ref()));
-    let snapshot = projected.as_deref().unwrap_or(snapshot);
+    let projected = crate::quota::claude::expiring_credit_resources(snapshot, account.provider);
     let mut resources = Map::new();
+    let mut credit_balances = Vec::new();
+    let grant_source = credit.as_ref().and_then(|credit| credit.source);
     for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
+        let current = &projected["resources"][key];
         if let Some(mut reading) = public_resource(resource, fetched_at, now) {
-            add_balance_advice(&mut reading, key, resource, account, fetched_at, now);
-            if key == "subscriptionApiCredits" && credit.is_some() {
-                reading["label"] = json!("Subscription API credits");
+            let aggregate = resource["credit_parts"].is_array() || grant_source == Some(key);
+            if aggregate {
+                let mut advice = current
+                    .as_object()
+                    .map_or_else(|| resource.clone(), |_| current.clone());
+                if let Some(fields) = advice.as_object_mut() {
+                    fields.remove("expires_at");
+                    fields.remove("expiresAt");
+                }
+                add_balance_advice(&mut reading, key, &advice, account, fetched_at, now);
+            } else {
+                add_balance_advice(&mut reading, key, current, account, fetched_at, now);
             }
             resources.insert(key.clone(), reading);
+        }
+    }
+    let mut seen_expirations = BTreeSet::new();
+    for (key, resource) in projected["resources"].as_object().into_iter().flatten() {
+        if let Some(crate::view::Note::Balance {
+            amount,
+            expires_at: Some(at),
+            observed,
+            ..
+        }) = crate::view::build::balance(key, resource)
+            && (amount > 0.0
+                || (amount == 0.0
+                    && observed
+                        .map(|(stamp, _)| stamp.0)
+                        .or(fetched_at)
+                        .is_some_and(|stamp| stamp < at.0)))
+        {
+            seen_expirations.insert((credit_identity(key, resource), at.0));
+        }
+        if (resource["credit_source"].is_string()
+            || snapshot["resources"][key]["credit_parts"].is_array()
+            || grant_source == Some(key))
+            && let Some(reading) = public_credit(key, resource, account, fetched_at, now)
+        {
+            credit_balances.push(reading);
+        }
+    }
+    for (key, resource) in credit_history(snapshot) {
+        let Some(at) = resource["expires_at"]
+            .as_i64()
+            .or_else(|| resource["expiresAt"].as_i64())
+        else {
+            continue;
+        };
+        if seen_expirations.insert((credit_identity(key, resource), at))
+            && let Some(reading) = public_credit(
+                key,
+                resource,
+                account,
+                resource["last_observed_at"].as_i64(),
+                now,
+            )
+            && reading["lost"] == true
+        {
+            credit_balances.push(reading);
         }
     }
     if let Some(resets) = resources.get_mut("rateLimitResets") {
@@ -591,6 +650,9 @@ fn public_usage(
         }
     }
     let mut usage = json!({"resources":resources});
+    if !credit_balances.is_empty() {
+        usage["credit_balances"] = json!(credit_balances);
+    }
     if let Some(credit) = credit {
         usage["subscription_api_credit"] = json!(credit);
     }
@@ -612,6 +674,24 @@ fn public_usage(
         usage["key_type"] = key_type.into();
     }
     usage
+}
+
+fn public_credit(
+    key: &str,
+    resource: &Value,
+    account: &ConnectedAccount,
+    fetched_at: Option<i64>,
+    now: i64,
+) -> Option<Value> {
+    let mut reading = public_resource(resource, fetched_at, now)?;
+    add_balance_advice(&mut reading, key, resource, account, fetched_at, now);
+    let (_, kind) = credit_identity(key, resource);
+    reading["label"] = json!(if kind == "subscriptionApiCredits" {
+        "Subscription API credits"
+    } else {
+        "Credit balance"
+    });
+    Some(reading)
 }
 
 fn public_extra_usage_cap(cap: &Value) -> Option<Value> {

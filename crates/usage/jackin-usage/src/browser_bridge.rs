@@ -794,7 +794,7 @@ impl OwnedLogin {
         {
             return Err(BridgeFailureCode::InvalidObservation);
         }
-        let bytes = match capture.extract(&target.identity, now) {
+        let bytes = match capture.extract(&target.identity, captured_at) {
             extract::ExtractOutcome::Ready(bytes) => bytes,
             extract::ExtractOutcome::AuthRequired(_) => return Ok(BridgeTargetStatus::NotSignedIn),
             extract::ExtractOutcome::IdentityMismatch { .. } => {
@@ -810,12 +810,6 @@ impl OwnedLogin {
             }
             extract::ExtractOutcome::Pending => return Err(BridgeFailureCode::CaptureUnavailable),
         };
-        let mut payload: Value =
-            serde_json::from_slice(&bytes).map_err(|_| BridgeFailureCode::Parse)?;
-        payload["captured_at"] = json!(captured_at);
-        let grants_verified = payload["grants_verified"].as_bool().unwrap_or(false);
-        let offer_inconclusive = payload["offer_probe"].as_str() != Some("confirmed");
-        let payload = serde_json::to_vec(&payload).map_err(|_| BridgeFailureCode::Parse)?;
         let id = target.account_id;
         let lease = tokio::time::timeout(CAPTURE_TIMEOUT, self.account_lease(id, cancel))
             .await
@@ -848,7 +842,7 @@ impl OwnedLogin {
             let Ok((at, incoming)) = snapshot::build_snapshot(
                 target.provider,
                 &target.identity,
-                &payload,
+                &bytes,
                 now,
                 fetched,
                 None,
@@ -859,8 +853,8 @@ impl OwnedLogin {
                 existing.as_ref(),
                 &incoming,
                 now,
-                grants_verified,
-                offer_inconclusive,
+                incoming["grants_verified"].as_bool().unwrap_or(false),
+                incoming["offer_probe"].as_str() != Some("confirmed"),
             );
             merged["observed_at_ms"] = json!(observed_at_ms);
             redact_offer(&mut merged);

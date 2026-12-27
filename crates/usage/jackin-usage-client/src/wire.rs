@@ -157,6 +157,8 @@ pub(crate) struct SubscriptionCredit {
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Usage {
+    #[serde(default)]
+    pub(crate) credit_balances: Vec<Reading>,
     pub(crate) subscription_api_credit: Option<SubscriptionCredit>,
     pub(crate) plan: Option<String>,
     #[serde(default)]

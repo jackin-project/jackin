@@ -372,6 +372,55 @@ fn openai_extracts_scoped_grants_expiry_and_offer_into_snapshot() -> TestResult 
 }
 
 #[test]
+fn openai_capture_preserves_verified_amounts_by_deadline() -> TestResult {
+    let page = page(OPENAI_PAGE)?;
+    let balance = |total_available| -> TestResult<Value> {
+        let grants = response(
+            OPENAI_GRANTS,
+            "GET",
+            200,
+            Some(ORG),
+            None,
+            json!({
+                "total_available": total_available,
+                "currency": "USD",
+                "grants": [
+                    {"remaining_amount": 125.25, "expires_at": NOW + 900},
+                    {"grant_amount": 50, "used_amount": 20, "expires_at": NOW + 400},
+                    {"remaining_amount": 10, "expires_at": NOW + 400},
+                    {"remaining_amount": 55, "expires_at": NOW},
+                    {"remaining_amount": 0, "grant_amount": 10, "used_amount": 0, "expires_at": NOW + 1},
+                    {"grant_amount": 35, "expires_at": NOW + 2},
+                    {"remaining_amount": 50, "currency": "EUR", "expires_at": NOW + 3},
+                    {"expires_at": NOW + 4},
+                ],
+            }),
+        )?;
+        let bytes = ready(extract_openai_platform(ORG, &page, &[grants], NOW))?;
+        let (_, snapshot) =
+            build_snapshot(UsageProvider::OpenAiPlatform, ORG, &bytes, NOW, None, None)?;
+        Ok(snapshot["resources"]["platformCredits"].clone())
+    };
+
+    let partial = balance(200.25)?;
+    assert_eq!(partial["available"], 20_025.0);
+    assert_eq!(partial["expires_at"], NOW + 400);
+    assert_eq!(
+        partial["credit_parts"],
+        json!([
+            {"expires_at": NOW + 400, "available": 4000.0},
+            {"expires_at": NOW + 900, "available": 12525.0},
+        ])
+    );
+
+    let inconsistent = balance(100.0)?;
+    assert_eq!(inconsistent["available"], 10_000.0);
+    assert_eq!(inconsistent["credit_parts"], json!([]));
+    assert!(inconsistent["expires_at"].is_null());
+    Ok(())
+}
+
+#[test]
 fn openai_requires_active_organization_evidence_to_match_the_request() -> TestResult {
     let page = page(OPENAI_PAGE)?;
     let grants = |active_org| {

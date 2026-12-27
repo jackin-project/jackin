@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_core::{
-    FileMode, HostPath, OrganizationName, PollPlan, RegularFileProblem, RepoPath, Sha256,
+    FileLock, FileMode, HostPath, OrganizationName, PollPlan, RegularFileProblem, RepoPath,
     Timestamp, hold_lock, lock_path, write_atomic_locked,
 };
 use jackin_usage::accounts::{AccountRegistry, FailureKind, SnapshotBundle};
@@ -10,6 +10,7 @@ use jackin_usage::export::{
     EXPORT_SCHEMA, ExpectedResetExport, RefreshSummaryExport, SpendPlanExport, SpendPriorityExport,
     UsageExportReport, UsagePlanExport, export_account,
 };
+use jackin_usage::view::report::ExpiredCredit;
 use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
 use jackin_usage::{LastOutcome, SkipReason};
 use serde::Serialize;
@@ -74,13 +75,20 @@ pub(super) fn scope_balance_commands(
     };
     let refresh = view::text::scoped_command("jackin usage refresh", Some(scope.name().as_str()));
     for account in accounts {
-        if let Some(usage) = &mut account.usage
-            && let Some(resources) = usage["resources"].as_object_mut()
-        {
-            for resource in resources.values_mut() {
+        if let Some(usage) = &mut account.usage {
+            let mut scope_command = |resource: &mut serde_json::Value| {
                 if resource["renew_command"] == "jackin usage refresh" {
                     resource["renew_command"] = refresh.clone().into();
                 }
+            };
+            if let Some(resources) = usage["resources"].as_object_mut() {
+                resources.values_mut().for_each(&mut scope_command);
+            }
+            if let Some(balances) = usage
+                .get_mut("credit_balances")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                balances.iter_mut().for_each(scope_command);
             }
         }
         if let Some(lines) = &mut account.details {
@@ -119,71 +127,94 @@ pub(super) fn context(app: &App) -> Ctx {
     Ctx::new(width)
 }
 
+const LOSS_LEDGER: &str = "reported-losses.json";
+const MAX_LOSS_LEDGER_BYTES: usize = 1024 * 1024;
+const LOSS_LEDGER_WARNING: &str =
+    "Credit loss history could not be marked as reported. The loss may appear again.";
+
+struct LossLedger {
+    path: HostPath,
+    lock: FileLock,
+    reported: BTreeSet<String>,
+}
+
+impl LossLedger {
+    async fn read(app: &App) -> Result<Self, CommandError> {
+        let database = database(app)?;
+        let dir = database
+            .parent()
+            .ok_or_else(|| failure("usage database needs a directory"))?;
+        let dir = HostPath::parse(dir)?;
+        let path = HostPath::parse(&dir.as_path().join(LOSS_LEDGER))?;
+        let fs = app.deps.host.fs.as_ref();
+        let lock = hold_lock(
+            fs,
+            app.deps.host.clock.as_ref(),
+            &lock_path(&path)?,
+            PollPlan {
+                interval: Duration::from_millis(20),
+                timeout: Duration::from_secs(10),
+            },
+            &app.cancel,
+        )
+        .await
+        .map_err(failure)?;
+        let reported = match fs
+            .read_regular(&dir, &RepoPath::parse(LOSS_LEDGER)?, MAX_LOSS_LEDGER_BYTES)
+            .await?
+        {
+            Ok(file) if file.bytes.len() <= MAX_LOSS_LEDGER_BYTES => {
+                serde_json::from_slice(&file.bytes).map_err(CommandError::Json)?
+            }
+            Err(RegularFileProblem::Missing) => BTreeSet::new(),
+            _ => return Err(failure("invalid reported-losses file")),
+        };
+        Ok(Self {
+            path,
+            lock,
+            reported,
+        })
+    }
+
+    async fn write(self, app: &App) -> Result<(), CommandError> {
+        let bytes = serde_json::to_vec(&self.reported).map_err(CommandError::Json)?;
+        if bytes.len() > MAX_LOSS_LEDGER_BYTES {
+            return Err(failure("reported-losses file is too large"));
+        }
+        write_atomic_locked(
+            app.deps.host.fs.as_ref(),
+            &self.path,
+            &bytes,
+            FileMode(0o600),
+            &self.lock,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
 async fn print(
     app: &mut App,
-    db: &AccountRegistry,
     view: &UsageView,
     kind: Report,
+    mut losses: Vec<ExpiredCredit>,
 ) -> Result<(), CommandError> {
-    const LEDGER: &str = "reported-losses.json";
-    const MAX_BYTES: usize = 1024 * 1024;
-    let mut losses = view::report::expired_balances(view);
     let ctx = context(app);
     if losses.is_empty() {
         return app.io.lines(&view::report(view, &ctx, kind));
     }
-    let database = database(app)?;
-    let dir = database
-        .parent()
-        .ok_or_else(|| failure("usage database needs a directory"))?;
-    let dir = HostPath::parse(dir)?;
-    let path = HostPath::parse(&dir.as_path().join(LEDGER))?;
-    let fs = app.deps.host.fs.as_ref();
-    let lock = hold_lock(
-        fs,
-        app.deps.host.clock.as_ref(),
-        &lock_path(&path)?,
-        PollPlan {
-            interval: Duration::from_millis(20),
-            timeout: Duration::from_secs(10),
-        },
-        &app.cancel,
-    )
-    .await
-    .map_err(failure)?;
-    let mut reported: BTreeSet<String> = match fs
-        .read_regular(&dir, &RepoPath::parse(LEDGER)?, MAX_BYTES)
-        .await?
-    {
-        Ok(file) if file.bytes.len() <= MAX_BYTES => {
-            serde_json::from_slice(&file.bytes).map_err(CommandError::Json)?
-        }
-        Err(RegularFileProblem::Missing) => BTreeSet::new(),
-        _ => return Err(failure("invalid reported-losses file")),
+    let Ok(mut ledger) = LossLedger::read(app).await else {
+        app.io.note(LOSS_LEDGER_WARNING);
+        return app
+            .io
+            .lines(&view::report::report_with_losses(view, &ctx, kind, &losses));
     };
-    let identities = db.identities().map_err(failure)?;
-    losses.retain(|(id, key, at)| {
-        let identity = match (view.account(*id), identities.get(id)) {
-            (Some((group, _)), Some(wallet)) => format!(
-                "{}:{}:{wallet}:{}:{key}",
-                group.provider.as_str(),
-                wallet.len(),
-                at.0
-            ),
-            _ => format!("{id}:{}:{key}", at.0),
-        };
-        reported.insert(Sha256::of(identity.as_bytes()).as_str().to_owned())
-    });
-    if losses.is_empty() {
-        return app.io.lines(&view::report(view, &ctx, kind));
-    }
-    let bytes = serde_json::to_vec(&reported).map_err(CommandError::Json)?;
-    if bytes.len() > MAX_BYTES {
-        return Err(failure("reported-losses file is too large"));
-    }
+    losses.retain(|loss| ledger.reported.insert(loss.ledger_key().to_owned()));
     app.io
         .lines(&view::report::report_with_losses(view, &ctx, kind, &losses))?;
-    write_atomic_locked(fs, &path, &bytes, FileMode(0o600), &lock).await?;
+    if !losses.is_empty() && ledger.write(app).await.is_err() {
+        app.io.note(LOSS_LEDGER_WARNING);
+    }
     Ok(())
 }
 
@@ -233,13 +264,13 @@ async fn show(app: &mut App, filter: &ViewFilter, kind: Report) -> Result<(), Co
             introduce(app)
         };
     };
-    let mut view = view::build(
-        &db,
+    let bundle = db.snapshot_bundle().map_err(failure)?;
+    let mut view = view::build_from_bundle(
+        &bundle,
         filter,
         app.deps.host.clock.now(),
         app.deps.host.clock.utc_offset_secs(),
-    )
-    .map_err(failure)?;
+    );
     if view.account_count() == 0 {
         return if filtered {
             Err(CommandError::Argument("no matching usage account".into()))
@@ -254,18 +285,17 @@ async fn show(app: &mut App, filter: &ViewFilter, kind: Report) -> Result<(), Co
     } else {
         None
     };
-    print(app, &db, &view, kind).await?;
+    let losses = view::report::expired_balances(&view, &bundle, filter);
+    print(app, &view, kind, losses).await?;
     if let Some(inventory) = inventory.as_ref() {
         let rollup = view::local::overview_rollup_lines(inventory, &context(app));
         if !rollup.is_empty() {
             app.io.lines(&[vec![Line::blank()], rollup].concat())?;
         }
     }
-    let read = db
-        .snapshots()
-        .map_err(failure)?
-        .iter()
-        .any(|(account, _, payload)| payload.is_some() && filter.admits(account));
+    let read = bundle
+        .selected(filter)
+        .any(|(_, ((_, _, payload), _))| payload.is_some());
     if read {
         Ok(())
     } else {
