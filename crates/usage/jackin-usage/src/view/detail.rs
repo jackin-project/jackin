@@ -63,7 +63,7 @@ pub fn note_lines_at(
 ) -> Vec<Line> {
     let ctx = *ctx;
     match note {
-        Note::RemainingQuota { .. } => Vec::new(),
+        Note::RemainingQuota { .. } | Note::SubscriptionCredit { .. } => Vec::new(),
         Note::Balance {
             amount,
             unit,

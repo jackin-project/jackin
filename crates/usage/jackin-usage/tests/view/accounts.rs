@@ -17,6 +17,7 @@ const USD: Unit = Unit::Money(Currency::USD);
 
 fn balance() -> Note {
     Note::Balance {
+        observed: None,
         key: "prepaid".to_owned(),
         label: "Prepaid".to_owned(),
         amount: 50.0,

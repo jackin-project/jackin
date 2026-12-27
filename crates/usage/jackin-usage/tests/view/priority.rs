@@ -60,6 +60,7 @@ pub(super) fn balance_with_key(
     expires_at: Option<Timestamp>,
 ) -> Note {
     Note::Balance {
+        observed: None,
         key: key.to_owned(),
         label: label.to_owned(),
         amount,
@@ -779,6 +780,7 @@ fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() ->
 
     let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
     view.groups[0].accounts[0].notes.push(Note::Balance {
+        observed: None,
         key: "prepaid".to_owned(),
         label: "Prepaid".to_owned(),
         amount: 25.0,

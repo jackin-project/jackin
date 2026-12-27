@@ -77,6 +77,7 @@ pub(super) fn s_balance(
     expires_at: Option<Timestamp>,
 ) -> Note {
     Note::Balance {
+        observed: None,
         key: key.to_owned(),
         label: label.to_owned(),
         amount,

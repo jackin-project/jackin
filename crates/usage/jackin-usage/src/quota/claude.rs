@@ -2,8 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Robin Ebers
 // SPDX-License-Identifier: Apache-2.0 AND MIT
 
+use std::borrow::Cow;
+
 use jackin_usage_provider_claude::grant_usable;
-use jackin_usage_provider_core::{ProviderError, json_epoch, json_number};
+use jackin_usage_provider_core::{ProviderError, json_epoch, json_integer, json_number};
 use serde_json::{Value, json};
 
 use super::{INVALID, Read, SESSION, WEEK, blank, consumption, percent};
@@ -170,9 +172,14 @@ async fn read_prepaid(
     );
     if let Some(prior) = ctx.prior["resources"].as_object() {
         for (key, value) in prior {
-            if (key == "prepaidCredits" || key.starts_with("prepaidCredits/")) && value.is_object()
-            {
-                out["resources"][key] = value.clone();
+            if is_prepaid_key(key) && value.is_object() {
+                let mut saved = value.clone();
+                if saved["fetched_at"].as_i64().is_none()
+                    && let Some(at) = prepaid_fetched_at(value, ctx.prior)
+                {
+                    saved["fetched_at"] = json!(at);
+                }
+                out["resources"][key] = saved;
             }
         }
     }
@@ -338,7 +345,8 @@ async fn fetch_prepaid(
                 if let Some(obj) = out.as_object_mut() {
                     obj.remove("prepaidNegativeAt");
                 }
-                if let Some(resource) = prepaid(&body, label) {
+                if let Some(mut resource) = prepaid(&body, label) {
+                    resource["fetched_at"] = json!(ctx.now);
                     out["resources"][key] = resource;
                 } else if let Some(resources) = out["resources"].as_object_mut() {
                     resources.remove(key);
@@ -612,7 +620,172 @@ fn prepaid(body: &Value, label: &str) -> Option<Value> {
     if let Some(earliest) = earliest {
         resource["expires_at"] = json!(earliest);
     }
+    if let Some(credit) = subscription_tranche(&tranches, &currency) {
+        resource["subscription_api_credit"] = credit;
+    }
     Some(resource)
+}
+
+fn subscription_tranche(tranches: &[&Value], currency: &str) -> Option<Value> {
+    let mut grants = tranches
+        .iter()
+        .filter(|row| row["program_id"] == "subscription_api_credit");
+    let grant = grants.next()?;
+    if grants.next().is_some() {
+        return None;
+    }
+    let mut credit = json!({});
+    if currency == "usd"
+        && grant["currency"]
+            .as_str()
+            .is_none_or(|unit| unit.eq_ignore_ascii_case("usd"))
+        && let Some(amount) =
+            json_integer(&grant["remaining_amount_minor_units"]).filter(|n| *n >= 0)
+    {
+        credit["remaining_minor"] = json!(amount);
+    }
+    if let Some(at) = json_epoch(&grant["expires_at"]) {
+        credit["expires_at"] = json!(at);
+    }
+    let other = tranches
+        .iter()
+        .filter(|row| row["program_id"] != "subscription_api_credit")
+        .filter(|row| json_number(&row["remaining_amount_minor_units"]).is_some_and(|n| n > 0.0))
+        .filter_map(|row| json_epoch(&row["expires_at"]))
+        .min();
+    if let Some(at) = other {
+        credit["other_expires_at"] = json!(at);
+    }
+    Some(credit)
+}
+
+fn is_prepaid_key(key: &str) -> bool {
+    key == "prepaidCredits" || key.starts_with("prepaidCredits/")
+}
+
+fn prepaid_fetched_at(resource: &Value, snapshot: &Value) -> Option<i64> {
+    resource["fetched_at"]
+        .as_i64()
+        .or_else(|| resource["captured_at"].as_i64())
+        .or_else(|| snapshot["prepaidReadAt"].as_i64())
+}
+
+pub(crate) const BILLING_GUIDANCE: &str = "not known, look at claude.ai Settings > Billing";
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct SubscriptionCredit<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) monthly_usd: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) linked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) remaining_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fetched_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) guidance: Option<&'static str>,
+    #[serde(skip)]
+    pub(crate) source: Option<&'a str>,
+    #[serde(skip)]
+    remaining_minor: Option<i64>,
+}
+
+pub(crate) fn subscription_credit(snapshot: &Value) -> Option<SubscriptionCredit<'_>> {
+    let plan = snapshot["plan"].as_str()?.split_whitespace().next()?;
+    let monthly_usd = match plan {
+        "Max" => Some(100),
+        "Ultra" => Some(200),
+        "Team" => None,
+        _ => return None,
+    };
+    let mut grants = snapshot["resources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, resource)| {
+            is_prepaid_key(key) && resource["subscription_api_credit"].is_object()
+        });
+    let grant = grants.next().filter(|_| grants.next().is_none());
+    let source = grant.map(|(key, _)| key.as_str());
+    let resource = grant.map(|(_, resource)| resource);
+    let credit = resource.map(|r| &r["subscription_api_credit"]);
+    let remaining_minor = credit
+        .and_then(|c| c["remaining_minor"].as_i64())
+        .filter(|n| *n >= 0);
+    let expires_at = credit.and_then(|c| c["expires_at"].as_i64());
+    let guidance = (remaining_minor.is_none() || expires_at.is_none()).then_some(BILLING_GUIDANCE);
+    Some(SubscriptionCredit {
+        monthly_usd,
+        linked: source.map(|_| true),
+        remaining_usd: remaining_minor.map(|n| n as f64 / 100.0),
+        expires_at,
+        fetched_at: resource.and_then(|r| prepaid_fetched_at(r, snapshot)),
+        guidance,
+        source,
+        remaining_minor,
+    })
+}
+
+pub(crate) fn credit_balances<'a>(
+    snapshot: &'a Value,
+    credit: Option<&SubscriptionCredit<'_>>,
+) -> Cow<'a, Value> {
+    let mut projected = Cow::Borrowed(snapshot);
+    for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
+        if is_prepaid_key(key)
+            && resource.is_object()
+            && resource["fetched_at"].as_i64().is_none()
+            && let Some(at) = prepaid_fetched_at(resource, snapshot)
+        {
+            projected.to_mut()["resources"][key]["fetched_at"] = json!(at);
+        }
+    }
+    let Some(credit) = credit else {
+        return projected;
+    };
+    let (Some(source), Some(amount)) = (credit.source, credit.remaining_minor) else {
+        return projected;
+    };
+    let prepaid = &snapshot["resources"][source];
+    let Some(total) = prepaid["available"]
+        .as_f64()
+        .filter(|total| *total >= amount as f64)
+    else {
+        return projected;
+    };
+    if prepaid["unit"] != "usd" || prepaid["exponent"] != 2 {
+        return projected;
+    }
+    let projected_data = projected.to_mut();
+    let mut subscription = json!({
+        "kind":"balance","label":"Subscription API credits","unit":"usd",
+        "exponent":2,"available":amount
+    });
+    if let Some(at) = credit.expires_at {
+        subscription["expires_at"] = json!(at);
+    }
+    if let Some(at) = credit.fetched_at {
+        subscription["fetched_at"] = json!(at);
+    }
+    projected_data["resources"]["subscriptionApiCredits"] = subscription;
+    if let Some(resources) = projected_data["resources"].as_object_mut() {
+        if total <= amount as f64 {
+            resources.remove(source);
+        } else if let Some(prepaid) = resources.get_mut(source) {
+            prepaid["available"] = json!(total - amount as f64);
+            if credit.expires_at.is_some() && credit.expires_at == prepaid["expires_at"].as_i64() {
+                if let Some(other) = prepaid["subscription_api_credit"]["other_expires_at"].as_i64()
+                {
+                    prepaid["expires_at"] = json!(other);
+                } else if let Some(fields) = prepaid.as_object_mut() {
+                    fields.remove("expires_at");
+                }
+            }
+        }
+    }
+    projected
 }
 
 fn plan(org: &Value) -> Option<String> {

@@ -58,6 +58,8 @@
     [dim]├─ [/]Fable weekly  [dim]░░░░░░░░[/]   0% used  [yellow]2d 15h[/]  Fri 14:00
     [dim]├─ [/]Weekly reset  1 ready             [dim]16d 6h[/]  [dim]11 Dec[/]
     [dim]└─ [/]Fable reset   2 ready             [dim]  104d[/]  [dim]9 Mar 2027[/]
+      API credits    200 USD monthly
+                     not known, look at claude.ai Settings > Billing
 
   [bold]work2@example.com[/]                                  [yellow]stale · fetched 13h 57m ago[/]
     [dim]Ultra[/]
@@ -67,6 +69,8 @@
                      [dim]0 of 20 SGD used · 20 SGD left[/]
     [dim]├─ [/]Weekly reset  1 ready             [dim]16d 6h[/]  [dim]11 Dec[/]
     [dim]└─ [/]Fable reset   1 ready             [dim]  104d[/]  [dim]9 Mar 2027[/]
+      API credits    200 USD monthly
+                     not known, look at claude.ai Settings > Billing
 
 [bold]OpenAI[/]                                                                [dim]2 accounts[/]
   [bold]work@example.com[/]                                   [yellow]stale · fetched 13h 57m ago[/]

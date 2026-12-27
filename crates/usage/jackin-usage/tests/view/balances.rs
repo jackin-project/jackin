@@ -78,6 +78,7 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
     let seeded = Seeded::new()?;
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     view.groups[0].accounts[0].notes.push(Note::Balance {
+        observed: None,
         key: "prepaid-org".to_owned(),
         label: "Prepaid · Acme".to_owned(),
         amount: 1234.5,
@@ -108,6 +109,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     }
     let first = &mut view.groups[0].accounts[0];
     first.notes.push(Note::Balance {
+        observed: None,
         key: "none".to_owned(),
         label: "No expiry wallet".to_owned(),
         amount: 1.0,
@@ -116,6 +118,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
         expires_at: None,
     });
     first.notes.push(Note::Balance {
+        observed: None,
         key: "late".to_owned(),
         label: "Late wallet".to_owned(),
         amount: 2.0,
@@ -124,6 +127,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
         expires_at: Some(Timestamp(NOW.0 + 10 * 86_400)),
     });
     first.notes.push(Note::Balance {
+        observed: None,
         key: "soon".to_owned(),
         label: "Soon wallet".to_owned(),
         amount: 3.0,
@@ -161,6 +165,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         meter_trees: Vec::new(),
         hidden_meters: Vec::new(),
         notes: vec![Note::Balance {
+            observed: None,
             key: "platformCredits".to_owned(),
             label: "API credit balance".to_owned(),
             amount: 200.0,
@@ -208,6 +213,7 @@ fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
     account.notes = cases
         .iter()
         .map(|&(amount, expires, _, _)| Note::Balance {
+            observed: None,
             key: format!("balance-{amount}"),
             label: format!("Wallet {amount}"),
             amount,
@@ -424,6 +430,7 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
         retry_at: None,
     };
     row.notes = vec![Note::Balance {
+        observed: None,
         key: "credits".to_owned(),
         label: "Credits".to_owned(),
         amount: 44_515.0,
@@ -474,6 +481,7 @@ fn balances_deduplicate_duplicate_connections() -> Result<()> {
         fetched_at: NOW.0 - 120,
     };
     b.notes.push(Note::Balance {
+        observed: None,
         key: "extraWallet".to_owned(),
         label: "Extra wallet".to_owned(),
         amount: 50.0,

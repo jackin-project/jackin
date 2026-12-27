@@ -12,7 +12,8 @@ use crate::model::{
     ExtraUsageCap, FailureKind, Freshness, HintForm, HintKind, HintStatus, HintTime, History,
     KeyType, Number, ObservedReset, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading,
     Recovery, RefreshSummary, ResetCause, ResetGrant, Resource, SkipReason, Snapshot, SpendKind,
-    SpendPriority, SpendRoute, SpendStep, StartState, Status, Totals, UnixSeconds, UsageRange,
+    SpendPriority, SpendRoute, SpendStep, StartState, Status, SubscriptionCredit, Totals,
+    UnixSeconds, UsageRange,
 };
 use crate::{ClientError, SUPPORTED_SCHEMA, wire};
 
@@ -126,6 +127,7 @@ fn account(wire: wire::Account) -> Decoded<Account> {
             usage.extra_usage_cap,
             usage.key_type,
             usage.resources,
+            usage.subscription_api_credit,
         )
     });
     Ok(Account {
@@ -240,8 +242,17 @@ fn usage_of(
     extra_usage_cap: Option<wire::ExtraUsageCap>,
     key_type: Option<String>,
     resources: BTreeMap<String, wire::Reading>,
+    subscription_api_credit: Option<wire::SubscriptionCredit>,
 ) -> Decoded<AccountUsage> {
     Ok(AccountUsage {
+        subscription_api_credit: subscription_api_credit.map(|credit| SubscriptionCredit {
+            linked: credit.linked,
+            monthly_usd: credit.monthly_usd,
+            remaining_usd: credit.remaining_usd,
+            expires_at: credit.expires_at.map(seconds),
+            fetched_at: credit.fetched_at.map(seconds),
+            guidance: trimmed_non_empty(credit.guidance),
+        }),
         plan,
         notice: trimmed_non_empty(notice),
         extra_usage_cap: extra_usage_cap.map(extra_usage_cap_of),
@@ -308,6 +319,11 @@ macro_rules! measure {
             usd: wire.usd,
             status: wire.status.as_deref().map(Status::from_wire),
             rolled_over: wire.rolled_over,
+            needs_attention: wire.needs_attention,
+            per_day: wire.per_day,
+            age_seconds: wire.age_seconds,
+            renew_command: trimmed_non_empty(wire.renew_command),
+            lost: wire.lost,
         }
     }};
 }

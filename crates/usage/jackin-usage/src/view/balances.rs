@@ -8,7 +8,7 @@ use jackin_core::Timestamp;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
-use crate::state::LastOutcome;
+use crate::state::{AcquisitionMode, LastOutcome};
 
 use super::accounts;
 use super::card::{self, card as render_account_card};
@@ -71,7 +71,7 @@ fn account_rank(account: &AccountQuota, index: usize) -> AccountRank {
     )
 }
 
-fn duplicate_cluster(account: &AccountQuota) -> Option<Uuid> {
+pub(super) fn duplicate_cluster(account: &AccountQuota) -> Option<Uuid> {
     account
         .is_duplicate()
         .then(|| {
@@ -109,6 +109,7 @@ fn build_balance_row(
     note: &Note,
 ) -> Option<(String, BalanceRow)> {
     let Note::Balance {
+        observed,
         key,
         label,
         amount,
@@ -132,7 +133,13 @@ fn build_balance_row(
     } else {
         label.clone()
     };
-    let balance_spans = balance_amount_spans(*amount, *unit, balance_tone);
+    let mut balance_spans = balance_amount_spans(*amount, *unit, balance_tone);
+    if let Some(age) = stale_age(*observed, account, view.now) {
+        balance_spans.push(Span::new(
+            format!(" · stale {}", text::rel(age)),
+            Tone::Warn,
+        ));
+    }
     let balance = balance_spans
         .iter()
         .map(|s| s.text.as_str())
@@ -302,6 +309,13 @@ fn build_empty_balance_row(
 }
 
 pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
+    selected_rows(view, false)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
+}
+
+pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(String, BalanceRow)> {
     let mut rows = Vec::new();
     let mut deduplicated: BTreeMap<(&'static str, Uuid, String), RankedBalance> = BTreeMap::new();
     for group in &view.groups {
@@ -311,7 +325,8 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
             let rank = account_rank(account, index);
             let mut account_rows = Vec::new();
             for note in &account.notes {
-                if is_sub
+                if !include_inline
+                    && is_sub
                     && let Note::Balance { key, .. } = note
                     && accounts::is_subscription_extra_balance(key)
                 {
@@ -329,7 +344,7 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
             }
             for (key, row) in account_rows {
                 let Some(cluster_id) = cluster else {
-                    rows.push(row);
+                    rows.push((key, row));
                     continue;
                 };
                 let dedup_key = (group.provider.as_str(), cluster_id, key);
@@ -342,8 +357,12 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
             }
         }
     }
-    rows.extend(deduplicated.into_values().map(|entry| entry.row));
-    rows.sort_by(|left, right| {
+    rows.extend(
+        deduplicated
+            .into_iter()
+            .map(|((_, _, key), entry)| (key, entry.row)),
+    );
+    rows.sort_by(|(_, left), (_, right)| {
         match (left.expires_at, right.expires_at) {
             (Some(a), Some(b)) => a.0.cmp(&b.0),
             (Some(_), None) => std::cmp::Ordering::Less,
@@ -387,11 +406,82 @@ pub(super) fn expiry_text(expires_at: Option<Timestamp>, view: &UsageView) -> St
     }
 }
 
+fn active_rows(view: &UsageView) -> Vec<BalanceRow> {
+    balance_rows(view)
+        .into_iter()
+        .filter(|row| row.expires_at.is_none_or(|at| at > view.now))
+        .collect()
+}
+
+pub(crate) fn daily_rate(amount: f64, seconds: i64) -> Option<f64> {
+    if seconds <= 0 || amount <= 0.0 || !amount.is_finite() {
+        return None;
+    }
+    let rate = amount * DAY as f64 / seconds as f64;
+    let cents = rate * 100.0;
+    let rounded = if (cents - cents.round()).abs() <= cents.abs() * f64::EPSILON * 4.0 {
+        cents.round()
+    } else {
+        cents.ceil()
+    };
+    (rounded.is_finite() && rounded > 0.0).then_some(rounded / 100.0)
+}
+
+pub(super) fn stale_age(
+    observed: Option<(Timestamp, AcquisitionMode)>,
+    account: &AccountQuota,
+    now: Timestamp,
+) -> Option<i64> {
+    observed
+        .map(|(at, _)| at)
+        .or_else(|| account.fetched_at())
+        .map(|at| now.0.saturating_sub(at.0))
+        .filter(|age| *age > DAY)
+}
+
+pub(crate) fn renew_command(
+    mode: AcquisitionMode,
+    id: Uuid,
+    acquisition: AcquisitionMode,
+    organization: Option<&str>,
+) -> Option<String> {
+    match mode {
+        AcquisitionMode::BrowserCapture if acquisition == AcquisitionMode::PolledApi => {
+            Some(format!(
+                "{} < capture.json",
+                text::capture_command(id, text::IdForm::Hyphenated)
+            ))
+        }
+        AcquisitionMode::BrowserCapture => {
+            Some(text::capture_command(id, text::IdForm::Hyphenated))
+        }
+        AcquisitionMode::PolledApi => {
+            Some(text::scoped_command("jackin usage refresh", organization))
+        }
+        AcquisitionMode::PushStatusLine => None,
+    }
+}
+
+pub(super) fn loss_text(amount: f64, unit: Unit, at: Timestamp, view: &UsageView) -> String {
+    format!(
+        "lost: {} on {}",
+        text::amount(amount, unit),
+        text::date(at, view.now, view.utc_offset_secs)
+    )
+}
+
 pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+    render_rows(view, *ctx, balance_rows(view))
+}
+
+pub(super) fn active_balance_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    render_rows(view, ctx, active_rows(view))
+}
+
+fn render_rows(view: &UsageView, ctx: Ctx, rows: Vec<BalanceRow>) -> Vec<Line> {
     if ctx.width < BALANCES_MIN_WIDTH {
         return Vec::new();
     }
-    let rows = balance_rows(view);
     if rows.is_empty() {
         return Vec::new();
     }
@@ -894,7 +984,7 @@ fn is_metered_balance_card(account: &AccountQuota) -> bool {
 }
 
 pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    let rows = balance_rows(view);
+    let rows = active_rows(view);
     if rows.is_empty() {
         return Vec::new();
     }

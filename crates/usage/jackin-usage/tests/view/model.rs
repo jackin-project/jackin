@@ -1023,7 +1023,12 @@ fn metrics_the_user_hid_stay_out_of_the_view() -> Result<()> {
     registry.set_preferences(
         id,
         &AccountPreferences {
-            hidden: ["weekly".to_owned(), "rateLimitResets".to_owned()].into(),
+            hidden: [
+                "weekly".to_owned(),
+                "rateLimitResets".to_owned(),
+                "subscriptionApiCredits".to_owned(),
+            ]
+            .into(),
             ..AccountPreferences::default()
         },
     )?;
@@ -1724,7 +1729,7 @@ fn never_captured_browser_account_shows_capture_banner() -> Result<()> {
 }
 
 #[test]
-fn stale_browser_capture_banner_shows_refresh_or_capture_command() -> Result<()> {
+fn stale_browser_capture_banner_shows_capture_command() -> Result<()> {
     let dir = tempfile::TempDir::new()?;
     let mut registry = AccountRegistry::with_vault(
         &dir.path().join(DATABASE_PATH),
@@ -1764,16 +1769,16 @@ fn stale_browser_capture_banner_shows_refresh_or_capture_command() -> Result<()>
         normalized.contains("Browser 1 account, captured 2d 0h ago"),
         "{rendered}"
     );
-    assert!(normalized.contains("jackin usage refresh or"), "{rendered}");
+    assert!(!normalized.contains("jackin usage refresh"), "{rendered}");
     assert!(
         normalized.contains(&format!("jackin usage capture {id}")),
         "{rendered}"
     );
     assert!(!rendered.contains("Stale"), "{rendered}");
-    assert!(!normalized.contains("refresh or ·"), "{rendered}");
+
     assert!(
         normalized.contains(&format!(
-            "jackin usage refresh or jackin usage capture {id}"
+            "Browser 1 account, captured 2d 0h ago · jackin usage capture {id}"
         )),
         "{rendered}"
     );
@@ -1835,9 +1840,7 @@ fn stale_browser_and_polled_accounts_have_separate_banners() -> Result<()> {
         "{rendered}"
     );
     assert!(
-        normalized.contains(&format!(
-            "jackin usage refresh or jackin usage capture {id}"
-        )),
+        normalized.contains(&format!("jackin usage capture {id}")),
         "{rendered}"
     );
     Ok(())

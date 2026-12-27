@@ -507,7 +507,18 @@ pub(crate) fn account_detail_lines(
     metrics.sort_by_key(|(id, _)| reading::default_order(id));
     let mut lines = Vec::new();
     for (id, measure) in metrics {
-        lines.push(format!("{} · {}", measure.label, measure.display(false)));
+        let resource = &body["resources"][&id];
+        let mut value = measure.display(false);
+        if resource["lost"] == true {
+            value = format!("lost: {value}");
+        }
+        if let Some(age) = resource["age_seconds"].as_i64() {
+            value.push_str(&format!(" · stale {}", crate::view::text::rel(age)));
+            if let Some(command) = resource["renew_command"].as_str() {
+                value.push_str(&format!(" · {command}"));
+            }
+        }
+        lines.push(format!("{} · {value}", measure.label));
         lines.extend(measure.quantity_details());
         if let Some(at) = visible_reset(provider, &id, &measure, now) {
             lines.push(format!(

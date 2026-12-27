@@ -23,7 +23,7 @@ use crate::dashboard::{
     CONCEALED_FAILURE, DashboardSettings, concealed_label, visible_resource_reset,
 };
 use crate::fx;
-use crate::state::{FreshnessState, LastOutcome, is_rolled_over};
+use crate::state::{AcquisitionMode, FreshnessState, LastOutcome, is_rolled_over};
 
 fn float(value: &Value) -> Option<f64> {
     match value {
@@ -709,7 +709,20 @@ fn notes(
     now: Timestamp,
     hidden: &BTreeSet<String>,
 ) -> Vec<Note> {
-    let mut notes = balances(body, hidden);
+    let credit = (provider == UsageProvider::Claude && !hidden.contains("subscriptionApiCredits"))
+        .then(|| crate::quota::claude::subscription_credit(body))
+        .flatten()
+        .filter(|credit| credit.source.is_none_or(|key| !hidden.contains(key)));
+    let projected = (provider == UsageProvider::Claude)
+        .then(|| crate::quota::claude::credit_balances(body, credit.as_ref()));
+    let mut notes = balances(projected.as_deref().unwrap_or(body), hidden);
+    if let Some(credit) = credit {
+        notes.push(Note::SubscriptionCredit {
+            monthly_usd: credit.monthly_usd,
+            linked: credit.linked.is_some(),
+            incomplete: credit.guidance.is_some(),
+        });
+    }
     notes.extend(offers(body, hidden));
     notes.extend(
         visible_resources(body, hidden).filter_map(|(key, resource)| {
@@ -761,6 +774,7 @@ fn cap(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
     let limit = float(&body["extraUsageCap"]["limit"])?;
     let unit = unit_of(&body["extraUsageCap"]).unwrap_or(Unit::Money(Currency::USD));
     Some(Note::Balance {
+        observed: None,
         key: "payAsYouGo".to_owned(),
         label: "Extra cap".to_owned(),
         amount: limit,
@@ -887,7 +901,7 @@ fn balance_label(key: &str, resource: &Value, unit: Unit) -> String {
     named.to_owned()
 }
 
-fn balance(key: &str, resource: &Value) -> Option<Note> {
+pub(crate) fn balance(key: &str, resource: &Value) -> Option<Note> {
     if !matches!(resource["kind"].as_str(), Some("balance" | "amount"))
         || key == "rateLimitResets"
         || resource["unit"] == "resets"
@@ -914,6 +928,14 @@ fn balance(key: &str, resource: &Value) -> Option<Note> {
         _ => None,
     };
     Some(Note::Balance {
+        observed: resource["captured_at"]
+            .as_i64()
+            .map(|at| (Timestamp(at), AcquisitionMode::BrowserCapture))
+            .or_else(|| {
+                resource["fetched_at"]
+                    .as_i64()
+                    .map(|at| (Timestamp(at), AcquisitionMode::PolledApi))
+            }),
         key: plain(key),
         label: balance_label(key, resource, unit),
         amount,
@@ -1151,7 +1173,7 @@ fn add_claimable(findings: &mut Vec<(ClaimableKey, Vec<Uuid>)>, key: ClaimableKe
     }
 }
 
-const EXPIRY_ATTENTION_SECS: i64 = 14 * 24 * 3600;
+pub(crate) const EXPIRY_ATTENTION_SECS: i64 = 14 * 24 * 3600;
 
 fn expiring_balances(groups: &[ProviderGroup], now: Timestamp) -> Vec<Attention> {
     let mut entries: Vec<(Timestamp, Attention)> = Vec::new();

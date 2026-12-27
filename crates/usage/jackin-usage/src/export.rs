@@ -480,7 +480,7 @@ pub fn export_account(
         expires_at,
         oldest_reset_at,
         outcome: OutcomeExport::from_outcome(account.acquisition, outcome),
-        usage: snapshot.map(|s| public_usage(s, fetched_at, now)),
+        usage: snapshot.map(|s| public_usage(s, account, fetched_at, now)),
         observed_resets: snapshot.map_or_default(|snapshot| {
             observed_resets(
                 account.provider,
@@ -512,10 +512,69 @@ pub fn snapshot_account(
     .unwrap_or(Value::Null)
 }
 
-fn public_usage(snapshot: &Value, fetched_at: Option<i64>, now: i64) -> Value {
+fn add_balance_advice(
+    reading: &mut Value,
+    key: &str,
+    resource: &Value,
+    account: &ConnectedAccount,
+    fetched_at: Option<i64>,
+    now: i64,
+) {
+    if let Some(crate::view::Note::Balance {
+        amount,
+        expires_at,
+        observed,
+        ..
+    }) = crate::view::build::balance(key, resource)
+    {
+        if let Some(at) = expires_at {
+            let seconds = at.0.saturating_sub(now);
+            if amount > 0.0 && seconds <= 0 {
+                reading["lost"] = json!(true);
+            } else if let Some(rate) = crate::view::balances::daily_rate(amount, seconds) {
+                reading["per_day"] = json!(rate);
+                reading["needs_attention"] =
+                    json!(seconds <= crate::view::build::EXPIRY_ATTENTION_SECS);
+            }
+        }
+        if let Some(age) = observed
+            .map(|(at, _)| at.0)
+            .or(fetched_at)
+            .map(|at| now.saturating_sub(at))
+            .filter(|age| *age > 86_400)
+        {
+            reading["age_seconds"] = json!(age);
+            if let Some(cmd) = crate::view::balances::renew_command(
+                observed.map_or(account.acquisition, |(_, mode)| mode),
+                account.id,
+                account.acquisition,
+                None,
+            ) {
+                reading["renew_command"] = json!(cmd);
+            }
+        }
+    }
+}
+
+fn public_usage(
+    snapshot: &Value,
+    account: &ConnectedAccount,
+    fetched_at: Option<i64>,
+    now: i64,
+) -> Value {
+    let credit = (account.provider == UsageProvider::Claude)
+        .then(|| crate::quota::claude::subscription_credit(snapshot))
+        .flatten();
+    let projected = (account.provider == UsageProvider::Claude)
+        .then(|| crate::quota::claude::credit_balances(snapshot, credit.as_ref()));
+    let snapshot = projected.as_deref().unwrap_or(snapshot);
     let mut resources = Map::new();
     for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
-        if let Some(reading) = public_resource(resource, fetched_at, now) {
+        if let Some(mut reading) = public_resource(resource, fetched_at, now) {
+            add_balance_advice(&mut reading, key, resource, account, fetched_at, now);
+            if key == "subscriptionApiCredits" && credit.is_some() {
+                reading["label"] = json!("Subscription API credits");
+            }
             resources.insert(key.clone(), reading);
         }
     }
@@ -532,6 +591,9 @@ fn public_usage(snapshot: &Value, fetched_at: Option<i64>, now: i64) -> Value {
         }
     }
     let mut usage = json!({"resources":resources});
+    if let Some(credit) = credit {
+        usage["subscription_api_credit"] = json!(credit);
+    }
     if let Some(plan) = snapshot["plan"].as_str() {
         usage["plan"] = plan.into();
     }

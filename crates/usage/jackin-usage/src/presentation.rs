@@ -139,6 +139,19 @@ pub(crate) fn export_detail_lines(
         if let Some(plan) = data.get("plan").and_then(Value::as_str) {
             lines.push(format!("Plan · {plan}"));
         }
+        if let Some(credit) = data["subscription_api_credit"].as_object() {
+            let mut parts = Vec::new();
+            if let Some(monthly) = credit.get("monthly_usd").and_then(Value::as_u64) {
+                parts.push(format!("{monthly} USD monthly"));
+            }
+            if credit.get("linked").and_then(Value::as_bool) == Some(true) {
+                parts.push("linked".to_owned());
+            }
+            if let Some(guidance) = credit.get("guidance").and_then(Value::as_str) {
+                parts.push(guidance.to_owned());
+            }
+            lines.push(format!("API credits · {}", parts.join(" · ")));
+        }
         let measurements =
             crate::dashboard::account_detail_lines(account.provider, &data, settings, now.0);
         if let Some(notice) = data["notice"].as_str() {
@@ -494,6 +507,7 @@ pub fn note_key(note: &Note) -> &str {
         | Note::Balance { key, .. }
         | Note::Daily { key, .. }
         | Note::Offer { key, .. } => key,
+        Note::SubscriptionCredit { .. } => "subscriptionApiCredits",
         Note::Resets(_) => "rateLimitResets",
         Note::Tokens { .. } => "history",
         Note::Spend { .. } => "spend",
@@ -504,7 +518,7 @@ pub fn covered_keys(account: &AccountQuota) -> Vec<&str> {
     let mut keys: Vec<&str> = account.meters().map(|meter| meter.key.as_str()).collect();
     for note in &account.notes {
         match note {
-            Note::RemainingQuota { .. } => {}
+            Note::RemainingQuota { .. } | Note::SubscriptionCredit { .. } => {}
             Note::Balance { .. } | Note::Resets(_) | Note::Daily { .. } | Note::Offer { .. } => {
                 keys.push(note_key(note));
             }

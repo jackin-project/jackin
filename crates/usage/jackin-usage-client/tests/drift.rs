@@ -1180,3 +1180,95 @@ fn a_later_word_about_a_reset_is_kept_as_unknown() -> Result<(), ClientError> {
     );
     Ok(())
 }
+
+#[test]
+fn claude_subscription_credit_and_balance_advice_round_trip() -> Result<(), ClientError> {
+    let account = connected(UsageProvider::Claude, "example");
+    let snapshot = serde_json::json!({
+        "plan":"Ultra · Individual org",
+        "prepaidReadAt": 2_000,
+        "resources":{
+            "prepaidCredits":{"kind":"balance","unit":"usd","exponent":2,"available":2500,
+                "expires_at": 345_600,
+                "subscription_api_credit":{"remaining_minor":2500,"expires_at":345_600}},
+            "prepaidCredits/other":{"kind":"balance","unit":"usd","exponent":2,"available":1000,
+                "expires_at": 5_000, "captured_at": 170_000}
+        }
+    });
+    let exported = jackin_usage::export::export_account(
+        &account,
+        Some(172_800),
+        Some(&snapshot),
+        LastOutcome::Ok,
+        172_800,
+    );
+    let usage =
+        only_account(report(vec![exported]))?
+            .usage
+            .ok_or_else(|| ClientError::Internal {
+                detail: "missing Claude usage".into(),
+            })?;
+    let credit = usage
+        .subscription_api_credit
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing subscription credit".into(),
+        })?;
+    assert_eq!(credit.linked, Some(true));
+    assert_eq!(credit.monthly_usd, Some(200));
+    assert_eq!(credit.remaining_usd, Some(25.0));
+    assert_eq!(credit.expires_at.map(UnixSeconds::get), Some(345_600));
+    assert_eq!(credit.fetched_at.map(UnixSeconds::get), Some(2_000));
+    assert!(credit.guidance.is_none());
+    let balance = |key: &str| {
+        usage
+            .resources
+            .iter()
+            .find_map(|resource| match &resource.reading {
+                jackin_usage_client::Reading::Balance(balance) if resource.key == key => {
+                    Some(balance)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| ClientError::Internal {
+                detail: format!("missing {key}"),
+            })
+    };
+    let subscription = balance("subscriptionApiCredits")?;
+    assert_eq!(subscription.needs_attention, Some(true));
+    assert_eq!(subscription.per_day, Some(12.5));
+    assert_eq!(subscription.age_seconds, Some(170_800));
+    assert!(
+        subscription
+            .renew_command
+            .as_deref()
+            .is_some_and(|cmd| cmd.starts_with("jackin "))
+    );
+    assert_eq!(subscription.lost, None);
+    assert_eq!(balance("prepaidCredits/other")?.lost, Some(true));
+    assert_eq!(balance("prepaidCredits/other")?.age_seconds, None);
+
+    let mut ambiguous = snapshot;
+    ambiguous["resources"]["prepaidCredits/other"]["subscription_api_credit"] =
+        serde_json::json!({"remaining_minor":1000,"expires_at":5000});
+    let exported = jackin_usage::export::export_account(
+        &account,
+        Some(172_800),
+        Some(&ambiguous),
+        LastOutcome::Ok,
+        172_800,
+    );
+    let credit = only_account(report(vec![exported]))?
+        .usage
+        .and_then(|usage| usage.subscription_api_credit)
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing ambiguous credit".into(),
+        })?;
+    assert_eq!(credit.linked, None);
+    assert_eq!(credit.remaining_usd, None);
+    assert_eq!(credit.expires_at, None);
+    assert_eq!(
+        credit.guidance.as_deref(),
+        Some("not known, look at claude.ai Settings > Billing")
+    );
+    Ok(())
+}

@@ -1081,12 +1081,61 @@ fn check_dashboard_rows(
         }
     }
     let (_, attention) = first
-        .split_once("Needs attention (1)")
+        .split_once("Needs attention (4)")
         .ok_or("expiry attention")?;
     assert!(
         attention.contains("Wallet 12 USD · expires 22 Dec"),
         "{attention}"
     );
-    assert_eq!(first.matches("EXPIRING").count(), 1, "{first}");
+    assert_eq!(first.matches("EXPIRING").count(), 4, "{first}");
+    Ok(())
+}
+
+#[test]
+fn expiring_credit_rate_and_age_follow_the_reading_clock() -> Result<()> {
+    for (left, age, rate) in [
+        (14 * DAY, DAY, "10 USD/day"),
+        (14 * DAY + 1, DAY + 1, "10 USD/day"),
+        (DAY / 2, DAY + 1, "280 USD/day"),
+    ] {
+        let mut reading = Reading::new(
+            BALANCE,
+            UsageProvider::OpenAiPlatform,
+            "wallet@example.test",
+        )
+        .with(
+            "credits",
+            json!({"kind":"balance","unit":"usd","available":140,"expires_at":T + left}),
+        );
+        reading.fetched_at = T - age;
+        let view = plain_view(&[reading.clone()], T)?;
+        for width in [80, 120] {
+            let shown = render::plain(&report(&view, &Ctx::new(width), Report::Usage));
+            assert_eq!(shown.contains("EXPIRING"), left <= 14 * DAY, "{shown}");
+            let spend = shown.split_once("Spend first").ok_or("spend")?.1;
+            assert!(spend.contains(rate), "{shown}");
+            assert_eq!(spend.contains("140 USD (stale"), age > DAY, "{shown}");
+            if age > DAY {
+                assert!(
+                    shown.contains("1d 0h") && shown.contains("jackin usage refresh"),
+                    "{shown}"
+                );
+            }
+        }
+        let bundle = bundle(&[reading], false)?;
+        let ((account, fetched, snapshot), _) = bundle.entries.first().ok_or("account")?;
+        let exported =
+            jackin_usage::export::snapshot_account(account, *fetched, snapshot.as_ref(), T);
+        let credit = &exported["usage"]["resources"]["credits"];
+        assert_eq!(credit["needs_attention"], left <= 14 * DAY);
+        assert_eq!(
+            credit["per_day"],
+            if left == DAY / 2 { 280.0 } else { 10.0 }
+        );
+        assert_eq!(credit["age_seconds"].as_i64(), (age > DAY).then_some(age));
+        if age > DAY {
+            assert_eq!(credit["renew_command"], "jackin usage refresh");
+        }
+    }
     Ok(())
 }

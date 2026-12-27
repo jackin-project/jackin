@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::{
     Account, AccountRef, Activity, Catalog, Days, Document, ExpectedMark, ExpectedReset,
     ExtraUsageCap, Fields, History, Kind, Num, ObservedReset, OneOrMany, Outcome, PeriodSpend,
-    Range, Reading, Reset, SchemaProbe, Spend, Step, Summary, Usage,
+    Range, Reading, Reset, SchemaProbe, Spend, Step, SubscriptionCredit, Summary, Usage,
 };
 use crate::model::{
     Acquisition, CatalogStatus, EmailSource, FailureKind, Freshness, HintForm, HintKind,
@@ -363,6 +363,7 @@ fn schema_names_are_unique_and_cover_every_definition() {
         SchemaProbe::schema_name(),
         Spend::schema_name(),
         Step::schema_name(),
+        SubscriptionCredit::schema_name(),
         Summary::schema_name(),
         Usage::schema_name(),
     ];

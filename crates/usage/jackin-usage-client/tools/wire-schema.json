@@ -406,6 +406,13 @@
     },
     "Fields": {
       "properties": {
+        "age_seconds": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "amount": {
           "anyOf": [
             {
@@ -488,6 +495,25 @@
             }
           ]
         },
+        "lost": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "needs_attention": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "per_day": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "remaining": {
           "anyOf": [
             {
@@ -516,6 +542,12 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "renew_command": {
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -1165,6 +1197,52 @@
       ],
       "type": "object"
     },
+    "SubscriptionCredit": {
+      "properties": {
+        "expires_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fetched_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "guidance": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "linked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "monthly_usd": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "remaining_usd": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Summary": {
       "properties": {
         "failed": {
@@ -1277,6 +1355,16 @@
             "$ref": "#/definitions/Reading"
           },
           "type": "object"
+        },
+        "subscription_api_credit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SubscriptionCredit"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "type": "object"

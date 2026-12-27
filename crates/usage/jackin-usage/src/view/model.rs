@@ -149,6 +149,11 @@ pub enum TodayTokens {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
+    SubscriptionCredit {
+        monthly_usd: Option<u16>,
+        linked: bool,
+        incomplete: bool,
+    },
     RemainingQuota {
         key: String,
         label: String,
@@ -157,6 +162,7 @@ pub enum Note {
         rolled_over: bool,
     },
     Balance {
+        observed: Option<(Timestamp, AcquisitionMode)>,
         key: String,
         label: String,
         amount: f64,

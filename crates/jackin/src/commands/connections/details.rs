@@ -46,6 +46,7 @@ pub(super) async fn show(
                 ));
             }
         }
+        super::overview::scope_balance_commands(filter, &mut accounts);
         matched = !accounts.is_empty();
         fetched = accounts.iter().any(|a| a.usage.is_some());
         if !matched && filter.narrows() {

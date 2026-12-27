@@ -33,6 +33,24 @@ pub struct AttentionText {
 }
 
 pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
+    report_with_losses(view, ctx, kind, &[])
+}
+
+pub fn expired_balances(view: &UsageView) -> Vec<(uuid::Uuid, String, Timestamp)> {
+    balances::selected_rows(view, true).into_iter().filter_map(|(key, row)| {
+        let at = row.expires_at.filter(|at| *at <= view.now)?;
+        let (_, account) = view.account(row.account_id)?;
+        account.notes.iter().any(|note| matches!(note, Note::Balance {key: name, amount, ..} if name == &key && amount.is_finite() && *amount > 0.0))
+            .then_some((row.account_id, key, at))
+    }).collect()
+}
+
+pub fn report_with_losses(
+    view: &UsageView,
+    ctx: &Ctx,
+    kind: Report,
+    losses: &[(uuid::Uuid, String, Timestamp)],
+) -> Vec<Line> {
     let depth = if kind == Report::Details {
         Depth::Full
     } else {
@@ -66,7 +84,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
     }
     let mut before = Vec::new();
     if kind != Report::Details {
-        before.extend(render_attention(view, *ctx, &candidates));
+        before.extend(render_attention(view, *ctx, losses));
     }
     before.extend(stale_lines(view, ctx));
     if !before.is_empty() {
@@ -88,7 +106,7 @@ pub fn report(view: &UsageView, ctx: &Ctx, kind: Report) -> Vec<Line> {
     if kind != Report::Details && ctx.width >= accounts::ACCOUNTS_TABLE_MIN_WIDTH {
         for section in [
             accounts::accounts_lines(view, ctx),
-            balances::balances_lines(view, ctx),
+            balances::active_balance_lines(view, *ctx),
             missing_email_lines(view, *ctx),
         ] {
             if !section.is_empty() {
@@ -283,10 +301,10 @@ pub fn stale_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
         } else {
             "jackin usage capture <id>".to_owned()
         };
-        let refresh_command = format!("{refresh_command} or {command}");
+
         let parts = vec![
             Part::new(format!("{who}, captured {range} ago"), Tone::Plain),
-            Part::new(refresh_command, Tone::Plain).atom(command),
+            Part::new(&command, Tone::Plain).atom(command),
         ];
         lines.extend(text::wrap(
             vec![Span::new(BROWSER_TAG, Tone::Warn), Span::plain("  ")],
@@ -425,15 +443,80 @@ fn cli_expiry_row(view: &UsageView, item: &Attention, id: uuid::Uuid) -> Option<
         provider: group.name,
         account: text::account_identity_text(group, account),
         detail: entry.detail,
-        command: None,
+        command: entry.command,
         deadline_at: None,
     })
 }
 
+fn balance_alerts(
+    view: &UsageView,
+    losses: &[(uuid::Uuid, String, Timestamp)],
+    wallets: &[(String, balances::BalanceRow)],
+) -> Vec<CliAttentionRow> {
+    let mut rows = Vec::new();
+    for (group, account) in view.accounts() {
+        for note in &account.notes {
+            let Note::Balance {
+                key,
+                label,
+                amount,
+                unit,
+                expires_at,
+                observed,
+                ..
+            } = note
+            else {
+                continue;
+            };
+            if !wallets
+                .iter()
+                .any(|(name, row)| name == key && row.account_id == account.id)
+            {
+                continue;
+            }
+            let age = balances::stale_age(*observed, account, view.now);
+            let lost = expires_at.is_some_and(|at| {
+                losses
+                    .iter()
+                    .any(|(id, name, deadline)| *id == account.id && name == key && *deadline == at)
+            });
+            let detail = if let Some(at) = expires_at.filter(|_| lost) {
+                balances::loss_text(*amount, *unit, at, view)
+            } else if age.is_some() && expires_at.is_none_or(|at| at > view.now)
+                && !view.attention.iter().any(|item| matches!(item, Attention::ExpiringBalance {account: id, key: name} if *id == account.id && name == key)) {
+                format!("{label} {}", text::amount(*amount, *unit))
+            } else {
+                continue;
+            };
+            rows.push(CliAttentionRow {
+                tag: if lost { "LOST" } else { "STALE" },
+                tone: Tone::Warn,
+                provider: group.name,
+                account: text::account_identity_text(group, account),
+                detail: age.map_or_else(
+                    || detail.clone(),
+                    |age| format!("{detail} · stale {}", text::rel(age)),
+                ),
+                command: age.and_then(|_| {
+                    balances::renew_command(
+                        observed.map_or(account.acquisition, |(_, mode)| mode),
+                        account.id,
+                        account.acquisition,
+                        view.organization.as_deref(),
+                    )
+                }),
+                deadline_at: None,
+            });
+        }
+    }
+    rows
+}
+
 fn cli_attention_rows(
     view: &UsageView,
-    candidates: &[priority::Candidate],
+    losses: &[(uuid::Uuid, String, Timestamp)],
 ) -> Vec<CliAttentionRow> {
+    let wallets = balances::selected_rows(view, true);
     let mut rows = Vec::new();
     for item in &view.attention {
         match item {
@@ -526,19 +609,17 @@ fn cli_attention_rows(
                 });
             }
             Attention::ExpiringBalance { account, key } => {
-                if !candidates.iter().any(|candidate| {
-                    candidate.row.account_id == *account
-                        && candidate
-                            .steps
-                            .iter()
-                            .any(|step| step.balance_key.as_ref() == Some(key))
-                }) {
+                if wallets
+                    .iter()
+                    .any(|(name, row)| name == key && row.account_id == *account)
+                {
                     rows.extend(cli_expiry_row(view, item, *account));
                 }
             }
             Attention::NearLimit { .. } => {}
         }
     }
+    rows.extend(balance_alerts(view, losses, &wallets));
     for (group, account) in view.accounts() {
         if matches!(account.outcome, LastOutcome::Ok)
             && account.acquisition == AcquisitionMode::BrowserCapture
@@ -565,11 +646,15 @@ fn cli_attention_rows(
 }
 
 pub fn attention_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
-    render_attention(view, *ctx, &priority::spend_priority_candidates(view))
+    render_attention(view, *ctx, &[])
 }
 
-fn render_attention(view: &UsageView, ctx: Ctx, candidates: &[priority::Candidate]) -> Vec<Line> {
-    let entries = cli_attention_rows(view, candidates);
+fn render_attention(
+    view: &UsageView,
+    ctx: Ctx,
+    losses: &[(uuid::Uuid, String, Timestamp)],
+) -> Vec<Line> {
+    let entries = cli_attention_rows(view, losses);
     if entries.is_empty() {
         return Vec::new();
     }
@@ -765,11 +850,14 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                     amount,
                     unit,
                     expires_at: Some(at),
+                    observed,
                     ..
-                } if known == key => Some((label.clone(), *amount, *unit, *at)),
+                } if known == key => Some((label.clone(), *amount, *unit, *at, *observed)),
                 _ => None,
             })?;
-            let (label, amount, unit, at) = note;
+            let (label, amount, unit, at, observed) = note;
+            let age = balances::stale_age(observed, account, view.now);
+            let stale = age.map_or_else(String::new, |age| format!(" · stale {}", text::rel(age)));
             let shorts: Vec<String> = account
                 .is_duplicate()
                 .then(|| account.short())
@@ -786,11 +874,18 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 tone: Tone::Warn,
                 subject: subject(group, account, &shorts),
                 detail: format!(
-                    "{label} {} · expires {} ({relative})",
+                    "{label} {}{stale} · expires {} ({relative})",
                     text::amount(amount, unit),
                     text::date(at, view.now, view.utc_offset_secs)
                 ),
-                command: None,
+                command: age.and_then(|_| {
+                    balances::renew_command(
+                        observed.map_or(account.acquisition, |(_, mode)| mode),
+                        account.id,
+                        account.acquisition,
+                        view.organization.as_deref(),
+                    )
+                }),
             })
         }
         Attention::Claimable { accounts, meter } => claimable_text(view, accounts, meter),

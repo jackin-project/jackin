@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::{OrganizationName, Timestamp};
+use jackin_core::{
+    FileMode, HostPath, OrganizationName, PollPlan, RegularFileProblem, RepoPath, Sha256,
+    Timestamp, hold_lock, lock_path, write_atomic_locked,
+};
 use jackin_usage::accounts::{AccountRegistry, FailureKind, SnapshotBundle};
 use jackin_usage::export::{
     EXPORT_SCHEMA, ExpectedResetExport, RefreshSummaryExport, SpendPlanExport, SpendPriorityExport,
@@ -10,7 +13,9 @@ use jackin_usage::export::{
 use jackin_usage::view::{self, Ctx, Line, Report, Span, Tone, UsageView, ViewFilter, render};
 use jackin_usage::{LastOutcome, SkipReason};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::{RefreshOutcome, database, failure, hinted, local, organization_filter, providers};
 use crate::app::App;
@@ -60,6 +65,34 @@ impl<'a, T: Serialize> Envelope<'a, T> {
     }
 }
 
+pub(super) fn scope_balance_commands(
+    filter: &ViewFilter,
+    accounts: &mut [jackin_usage::export::AccountExport],
+) {
+    let Some(scope) = &filter.organization else {
+        return;
+    };
+    let refresh = view::text::scoped_command("jackin usage refresh", Some(scope.name().as_str()));
+    for account in accounts {
+        if let Some(usage) = &mut account.usage
+            && let Some(resources) = usage["resources"].as_object_mut()
+        {
+            for resource in resources.values_mut() {
+                if resource["renew_command"] == "jackin usage refresh" {
+                    resource["renew_command"] = refresh.clone().into();
+                }
+            }
+        }
+        if let Some(lines) = &mut account.details {
+            for line in lines {
+                if let Some(prefix) = line.strip_suffix(" · jackin usage refresh") {
+                    *line = format!("{prefix} · {refresh}");
+                }
+            }
+        }
+    }
+}
+
 fn exported_account(
     account: &jackin_usage::accounts::ConnectedAccount,
     index: usize,
@@ -86,9 +119,72 @@ pub(super) fn context(app: &App) -> Ctx {
     Ctx::new(width)
 }
 
-fn print(app: &mut App, view: &UsageView, kind: Report) -> Result<(), CommandError> {
-    let lines = view::report(view, &context(app), kind);
-    app.io.lines(&lines)
+async fn print(
+    app: &mut App,
+    db: &AccountRegistry,
+    view: &UsageView,
+    kind: Report,
+) -> Result<(), CommandError> {
+    const LEDGER: &str = "reported-losses.json";
+    const MAX_BYTES: usize = 1024 * 1024;
+    let mut losses = view::report::expired_balances(view);
+    let ctx = context(app);
+    if losses.is_empty() {
+        return app.io.lines(&view::report(view, &ctx, kind));
+    }
+    let database = database(app)?;
+    let dir = database
+        .parent()
+        .ok_or_else(|| failure("usage database needs a directory"))?;
+    let dir = HostPath::parse(dir)?;
+    let path = HostPath::parse(&dir.as_path().join(LEDGER))?;
+    let fs = app.deps.host.fs.as_ref();
+    let lock = hold_lock(
+        fs,
+        app.deps.host.clock.as_ref(),
+        &lock_path(&path)?,
+        PollPlan {
+            interval: Duration::from_millis(20),
+            timeout: Duration::from_secs(10),
+        },
+        &app.cancel,
+    )
+    .await
+    .map_err(failure)?;
+    let mut reported: BTreeSet<String> = match fs
+        .read_regular(&dir, &RepoPath::parse(LEDGER)?, MAX_BYTES)
+        .await?
+    {
+        Ok(file) if file.bytes.len() <= MAX_BYTES => {
+            serde_json::from_slice(&file.bytes).map_err(CommandError::Json)?
+        }
+        Err(RegularFileProblem::Missing) => BTreeSet::new(),
+        _ => return Err(failure("invalid reported-losses file")),
+    };
+    let identities = db.identities().map_err(failure)?;
+    losses.retain(|(id, key, at)| {
+        let identity = match (view.account(*id), identities.get(id)) {
+            (Some((group, _)), Some(wallet)) => format!(
+                "{}:{}:{wallet}:{}:{key}",
+                group.provider.as_str(),
+                wallet.len(),
+                at.0
+            ),
+            _ => format!("{id}:{}:{key}", at.0),
+        };
+        reported.insert(Sha256::of(identity.as_bytes()).as_str().to_owned())
+    });
+    if losses.is_empty() {
+        return app.io.lines(&view::report(view, &ctx, kind));
+    }
+    let bytes = serde_json::to_vec(&reported).map_err(CommandError::Json)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(failure("reported-losses file is too large"));
+    }
+    app.io
+        .lines(&view::report::report_with_losses(view, &ctx, kind, &losses))?;
+    write_atomic_locked(fs, &path, &bytes, FileMode(0o600), &lock).await?;
+    Ok(())
 }
 
 pub(super) fn note(app: &mut App, text: &str, atoms: &[String]) {
@@ -158,7 +254,7 @@ async fn show(app: &mut App, filter: &ViewFilter, kind: Report) -> Result<(), Co
     } else {
         None
     };
-    print(app, &view, kind)?;
+    print(app, &db, &view, kind).await?;
     if let Some(inventory) = inventory.as_ref() {
         let rollup = view::local::overview_rollup_lines(inventory, &context(app));
         if !rollup.is_empty() {
@@ -234,6 +330,7 @@ pub(super) fn emit(
             ));
         }
     }
+    scope_balance_commands(filter, &mut rows);
     if rows.is_empty() && filter.narrows() {
         return Err(CommandError::Argument("no matching usage account".into()));
     }

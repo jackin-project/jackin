@@ -15,9 +15,18 @@
 [bold]         [/]OpenAI[bold] · south@example.test[/] · Weekly[bold] · until Sun 07:00[/] · needs 3.5%/h
 [yellow]Look at  [/][yellow]7 old readings[/]
 
-[bold]Needs attention (1)[/]
+[bold]Needs attention (4)[/]
 [yellow]EXPIRING  [/]  OpenAI API · billing-with-a-long-identity@example.test
             Wallet 12 USD · expires 22 Dec (in 3d)
+
+[yellow]EXPIRING  [/]  OpenAI API · billing-with-a-long-identity@example.test
+            Balance 500 USD · expires 29 Dec (in 10d)
+
+[yellow]EXPIRING  [/]  OpenAI API · billing-with-an-extra-long-identity@example.a
+            Balance 500 USD · expires 29 Dec (in 10d)
+
+[yellow]EXPIRING  [/]  OpenAI API · billing-with-an-extra-long-identity@example.b
+            Balance 500 USD · expires 29 Dec (in 10d)
 [yellow]Stale[/]  all 7 readings, fetched 1h 0m ago · jackin usage refresh
 
 [bold]Spend first (6)[/]
@@ -28,11 +37,11 @@
      [yellow]1. Burn weekly; needs ~1m[/]
      [dim]└─ [/]1 ready weekly reset · in 6d 0h · Fri 12:41 · 2. Keep until after the expected reset; claim at cap, before Fri 12:41
   [bold]3[/]  OpenAI API · billing-with-a-long-identity@example.test                          500 USD Balance   by 28 Dec 12:41  [yellow]29 Dec[/]             [yellow]10d 0h[/]      [yellow]-[/]       [yellow]-[/]
-     [yellow][API key] Spend before 29 Dec[/]
+     [yellow][API key] Spend before 29 Dec · 50 USD/day[/]
   [bold]3[/]  OpenAI API · billing-with-an-extra-long-identity@example.a                      500 USD Balance   by 28 Dec 12:41  [yellow]29 Dec[/]             [yellow]10d 0h[/]      [yellow]-[/]       [yellow]-[/]
-     [yellow][API key] Spend before 29 Dec[/]
+     [yellow][API key] Spend before 29 Dec · 50 USD/day[/]
   [bold]3[/]  OpenAI API · billing-with-an-extra-long-identity@example.b                      500 USD Balance   by 28 Dec 12:41  [yellow]29 Dec[/]             [yellow]10d 0h[/]      [yellow]-[/]       [yellow]-[/]
-     [yellow][API key] Spend before 29 Dec[/]
+     [yellow][API key] Spend before 29 Dec · 50 USD/day[/]
   [dim]Ordered by latest safe start · Equal ranks can run in parallel · Needs: burn time if a full weekly window takes 24h[/]
   [dim]Pace: %/h that uses the window up in time · until … hint: your hint, not the provider[/]
 

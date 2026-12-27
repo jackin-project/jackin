@@ -254,6 +254,11 @@ macro_rules! measures {
             pub usd: Option<f64>,
             pub status: Option<Status>,
             pub rolled_over: bool,
+            pub needs_attention: Option<bool>,
+            pub per_day: Option<f64>,
+            pub age_seconds: Option<i64>,
+            pub renew_command: Option<String>,
+            pub lost: Option<bool>,
         }
     )+};
 }
@@ -287,7 +292,18 @@ pub struct Resource {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SubscriptionCredit {
+    pub linked: Option<bool>,
+    pub monthly_usd: Option<u16>,
+    pub remaining_usd: Option<f64>,
+    pub expires_at: Option<UnixSeconds>,
+    pub fetched_at: Option<UnixSeconds>,
+    pub guidance: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct AccountUsage {
+    pub subscription_api_credit: Option<SubscriptionCredit>,
     pub plan: Option<String>,
     pub notice: Option<String>,
     pub extra_usage_cap: Option<ExtraUsageCap>,

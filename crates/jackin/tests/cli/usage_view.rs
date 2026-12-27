@@ -546,6 +546,81 @@ fn db_path(cli: &Harness) -> Result<std::path::PathBuf, Failure> {
         .join(DATABASE_PATH))
 }
 
+#[tokio::test]
+async fn expired_credits_alert_once_per_deadline_and_remain_in_details() -> TestResult {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let mut db =
+            AccountRegistry::with_vault(&db_path(&cli)?, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "budget",
+            "org-budget",
+        )?;
+        let save = |expiry| {
+            db.put_snapshot(
+                id,
+                db.version(id)?,
+                expiry - HOUR,
+                &json!({
+                    "resources": {
+                        "prepaid": {
+                            "kind": "balance",
+                            "unit": "USD",
+                            "available": 200.0,
+                            "expiresAt": expiry
+                        },
+                        "empty": {
+                            "kind": "balance",
+                            "unit": "USD",
+                            "available": 0.0,
+                            "expiresAt": expiry
+                        }
+                    }
+                }),
+            )
+        };
+        save(USAGE_VIEW_NOW - 24 * HOUR)?;
+        let details = cli.run(&["usage", "details"]).await?;
+        details.ok()?;
+        assert!(details.stdout.contains("lost: 200 USD on 23 Nov"));
+        cli.run(&["usage", "--json"]).await?.ok()?;
+        let closed = std::io::Cursor::new(Vec::<u8>::new().into_boxed_slice());
+        let failed = cli
+            .command(&["usage"])
+            .run_with_writer(Box::new(closed))
+            .await?;
+        assert_eq!(failed.exit, ExitClass::Failure);
+        let first = cli.run(&["usage"]).await?;
+        first.ok()?;
+        assert_eq!(first.stdout.matches("lost:").count(), 1, "{}", first.stdout);
+        assert!(first.stdout.contains("lost: 200 USD on 23 Nov"));
+        assert!(!first.stdout.contains("Spend first"));
+        for args in [&["usage"][..], &["usage", "snapshot"]] {
+            let later = cli.run(args).await?;
+            later.ok()?;
+            assert!(!later.stdout.contains("200 USD"), "{}", later.stdout);
+        }
+        let details = cli.run(&["usage", "details"]).await?;
+        details.ok()?;
+        assert!(details.stdout.contains("lost: 200 USD on 23 Nov"));
+
+        save(USAGE_VIEW_NOW)?;
+        let next = cli.run(&["usage"]).await?;
+        next.ok()?;
+        assert_eq!(next.stdout.matches("lost:").count(), 1, "{}", next.stdout);
+        assert!(next.stdout.contains("lost: 200 USD on 24 Nov"));
+        Ok(())
+    })
+    .await
+}
+
 fn seed_plan_fleet(cli: &Harness) -> Result<(Uuid, Uuid, Uuid), Failure> {
     use jackin_core::{CriticalWrite, SecretBytes};
     use jackin_usage::accounts::{CandidateIdentity, UsageProvider};

@@ -290,8 +290,20 @@ fn collect_inline_notes(account: &AccountQuota, now: Timestamp) -> Vec<Content<'
                 unit,
                 approx,
                 expires_at,
+                observed,
             } => {
-                if is_subscription_extra_balance(key) {
+                if is_subscription_extra_balance(key) && expires_at.is_none_or(|at| at > now) {
+                    if let Some(age) = super::balances::stale_age(*observed, account, now) {
+                        inline_notes.push(Content::Wide(vec![Part::new(
+                            format!(
+                                "{label} {} · stale {}",
+                                text::amount(*amount, *unit),
+                                text::rel(age)
+                            ),
+                            Tone::Warn,
+                        )]));
+                        continue;
+                    }
                     inline_notes.push(Content::InlineBalance {
                         label,
                         amount: *amount,
@@ -339,7 +351,7 @@ fn push_unmetered_rows(
 ) {
     let mut tail = inline_notes;
     tail.extend(alerts.into_iter().map(Content::Wide));
-    let first = if first_note {
+    let first = if first_note && !matches!(tail.first(), Some(Content::Wide(_))) {
         Some(tail.remove(0))
     } else {
         None
