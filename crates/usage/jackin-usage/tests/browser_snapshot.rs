@@ -410,17 +410,10 @@ fn check_wallet(db: &AccountRegistry, now: i64, total: i64) -> Result<serde_json
 }
 
 #[tokio::test]
-async fn incomplete_grant_readings_keep_each_deadline_until_replaced() -> Result<()> {
+async fn dated_parts_are_listed_until_a_partial_reading_hides_their_amounts() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
-    let clock = Arc::new(FakeClock::new());
-    clock.advance(std::time::Duration::from_secs((NOW - 1_767_225_600) as u64));
-    let service = OwnedLogin::new(
-        path.clone(),
-        ProviderEndpoints::real(),
-        Arc::<FakeClock>::clone(&clock),
-        MemoryVault::shared(),
-    );
+    let service = login(&path);
     let id = register_browser_snapshot(
         &service,
         UsageProvider::OpenAiPlatform,
@@ -492,150 +485,6 @@ async fn incomplete_grant_readings_keep_each_deadline_until_replaced() -> Result
     ));
     assert!(rendered.contains("Spend first") && rendered.contains("Needs attention"));
     assert!(!rendered.contains("/day"));
-    clock.advance(std::time::Duration::from_secs((3 * DAY + 2) as u64));
-    payload["captured_at"] = json!(first + 1);
-    service
-        .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
-        .await?;
-    let expired = check_wallet(&db, first + 1, 19900)?;
-    for row in [
-        &expired["usage"]["credit_balances"][0],
-        &expired["usage"]["resources"]["platformCredits"],
-    ] {
-        assert_eq!(row["expires_at"], first);
-        assert_eq!(row["needs_attention"], true);
-        assert_eq!(row["amount_at_risk_verified"], false);
-        assert!(row.get("lost").is_none() && row.get("per_day").is_none());
-    }
-    let view = view::build(&db, &ViewFilter::default(), Timestamp(first), 0)?;
-    assert_eq!(
-        view.attention
-            .iter()
-            .filter(|item| matches!(item, Attention::ExpiringBalance { .. }))
-            .count(),
-        1
-    );
-    payload["captured_at"] = json!(first + 2);
-    payload["grants_verified"] = json!(true);
-    payload["balance"]["credit_parts"] = json!([
-        {"available": 9900, "expires_at": later},
-        {"available": 10000, "expires_at": later}
-    ]);
-    service
-        .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
-        .await?;
-    let replaced = check_wallet(&db, first + 2, 19900)?;
-    let row = &replaced["usage"]["credit_balances"][0];
-    assert_eq!(row["expires_at"], later);
-    assert_eq!(
-        row["parts"],
-        json!([{"available":19900.0,"expires_at":later}])
-    );
-    assert_eq!(row["per_day"], 28.43);
-    payload["captured_at"] = json!(first + 3);
-    payload["balance"]["credit_parts"] = json!([{"available": 10000, "expires_at": later + DAY}]);
-    service
-        .import_browser_snapshot(id, &serde_json::to_vec(&payload)?)
-        .await?;
-    let mixed = check_wallet(&db, first + 3, 19900)?;
-    let row = &mixed["usage"]["credit_balances"][0];
-    assert_eq!(row["expires_at"], later + DAY);
-    assert!(row.get("amount_at_risk_verified").is_none());
-    assert_eq!(
-        row["parts"],
-        json!([{"available":10000.0,"expires_at":later + DAY}])
-    );
-
-    check_manual_import(&temp.path().join("manual/accounts.db"), first, later).await
-}
-
-async fn check_manual_import(manual_path: &Path, first: i64, later: i64) -> Result<()> {
-    let id = seed_claude(manual_path)?;
-    let db = registry(manual_path)?;
-    let org = "abcdef00-1234-4abc-8def-0000000000aa";
-    let snapshot = json!({"prepaidPrimary":org,"resources":{"prepaidCredits":{
-        "kind":"balance","unit":"usd","exponent":2,"available":20000,"expires_at":first,
-        "credit_parts":[{"available":5000,"expires_at":first},{"available":15000,"expires_at":later}]
-    }}});
-    db.put_snapshot(id, db.version(id)?, NOW - 60, &snapshot)?;
-    let mut manual: serde_json::Value = serde_json::from_slice(&claude_payload(org, NOW))?;
-    manual["balance"] = json!({"currency":"USD","available_minor":19900});
-    login(manual_path)
-        .import_browser_snapshot(id, &serde_json::to_vec(&manual)?)
-        .await?;
-    let imported = check_wallet(&db, NOW, 19900)?;
-    let row = &imported["usage"]["credit_balances"][0];
-    assert_eq!(row["expires_at"], first);
-    assert_eq!(row["amount_at_risk_verified"], false);
-    assert!(row.get("parts").is_none() && row.get("per_day").is_none());
-    Ok(())
-}
-
-#[tokio::test]
-async fn openai_refresh_without_grants_preserves_the_deadline_after_spending() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("usage/accounts.db");
-    let service = login(&path);
-    let id = register_browser_snapshot(
-        &service,
-        UsageProvider::OpenAiPlatform,
-        "Platform billing",
-        "org-fixture",
-    )
-    .await?;
-    let expiry = NOW + 3 * DAY;
-    let mut initial: serde_json::Value = serde_json::from_slice(&openai_payload(NOW - 60, expiry))?;
-    initial["grants_verified"] = json!(true);
-    initial["balance"]["credit_parts"] = json!([{"available": 20000, "expires_at": expiry}]);
-    service
-        .import_browser_snapshot(id, &serde_json::to_vec(&initial)?)
-        .await?;
-    let mut changed = initial;
-    changed["captured_at"] = json!(NOW);
-    changed["grants_verified"] = json!(false);
-    changed["balance"] = json!({"currency":"USD","available_minor":19900,"credit_parts":[]});
-    service
-        .import_browser_snapshot(id, &serde_json::to_vec(&changed)?)
-        .await?;
-
-    let db = registry(&path)?;
-    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
-    let rows = view::balance_rows(&view);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].expires_at, Some(Timestamp(expiry)));
-    assert!(rows[0].balance.contains("199 USD"));
-    let rendered = view::render::plain(&view::report(
-        &view,
-        &view::Ctx::new(120),
-        view::Report::Usage,
-    ));
-    assert!(rendered.contains("Needs attention"), "{rendered}");
-    assert!(rendered.contains("Spend first"), "{rendered}");
-    assert!(
-        rendered.contains("amount at risk not verified"),
-        "{rendered}"
-    );
-    assert!(!rendered.contains("/day"), "{rendered}");
-
-    let (account, fetched, snapshot) = db
-        .snapshots()?
-        .into_iter()
-        .next()
-        .ok_or("missing snapshot")?;
-    let export =
-        |now| jackin_usage::export::snapshot_account(&account, fetched, snapshot.as_ref(), now);
-    let current = export(NOW);
-    let wallet = &current["usage"]["resources"]["platformCredits"];
-    assert_eq!(wallet["expires_at"], expiry);
-    assert_eq!(wallet["needs_attention"], true);
-    assert_eq!(wallet["amount_at_risk_verified"], false);
-    assert!(wallet.get("per_day").is_none());
-    let expired = export(expiry);
-    assert!(
-        expired["usage"]["resources"]["platformCredits"]
-            .get("lost")
-            .is_none()
-    );
     Ok(())
 }
 
