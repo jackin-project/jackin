@@ -590,10 +590,15 @@ fn enrich_attention_reading(
                         unit,
                         expires_at: Some(at),
                         amount_at_risk_verified,
+                        parts,
                         ..
-                    } if known == key => {
-                        Some((label.clone(), *amount, *unit, *at, *amount_at_risk_verified))
-                    }
+                    } if known == key => Some((
+                        label.clone(),
+                        parts.first().map_or(*amount, |(_, value)| *value),
+                        *unit,
+                        *at,
+                        *amount_at_risk_verified,
+                    )),
                     _ => None,
                 })
             {

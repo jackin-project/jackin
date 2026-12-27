@@ -601,8 +601,10 @@ async fn claude_wallet_deadlines_survive_missing_amounts_and_expired_tranches() 
     let parts = current["usage"]["credit_balances"]
         .as_array()
         .ok_or("missing credit parts")?;
-    assert_eq!(parts.len(), 2);
-    let lost = parts
+    assert_eq!(parts.len(), 1);
+    let lost = current["usage"]["expired_credits"]
+        .as_array()
+        .ok_or("missing losses")?
         .iter()
         .find(|part| part["expires_at"] == past)
         .ok_or("missing expired tranche")?;
@@ -2302,7 +2304,17 @@ async fn opencode_and_grok_honor_scheduled_and_manual_cache_ttls() -> Result<()>
 }
 
 fn assert_credit_deadlines(usage: &Value, first_expiry: i64) -> Result<()> {
-    let parts = usage["credit_balances"]
+    let wallets = usage["credit_balances"]
+        .as_array()
+        .ok_or("missing wallets")?;
+    assert_eq!(wallets.len(), 2);
+    let wallet = wallets
+        .iter()
+        .find(|row| row["available"] == 21000.0)
+        .ok_or("missing wallet")?;
+    assert_eq!(wallet["per_day"], 25.0);
+    assert_eq!(wallet["needs_attention"], true);
+    let parts = wallet["parts"]
         .as_array()
         .ok_or("missing credit balances")?;
     for (amount, expires_at) in [
@@ -2314,10 +2326,7 @@ fn assert_credit_deadlines(usage: &Value, first_expiry: i64) -> Result<()> {
             .iter()
             .find(|part| part["available"] == amount && part["expires_at"] == expires_at)
             .ok_or("missing credit part")?;
-        if expires_at == first_expiry {
-            assert_eq!(part["per_day"], 25.0);
-            assert_eq!(part["needs_attention"], true);
-        }
+        assert_eq!(part["available"], amount);
     }
     Ok(())
 }
@@ -2417,7 +2426,7 @@ async fn claude_subscription_credit_is_separate_from_prepaid_and_survives_cached
             Some(snapshot),
             first_expiry,
         );
-        let parts = expired["usage"]["credit_balances"]
+        let parts = expired["usage"]["expired_credits"]
             .as_array()
             .ok_or("missing credit balances")?;
         let losses: Vec<_> = parts

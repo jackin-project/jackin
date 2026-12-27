@@ -1031,11 +1031,13 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
                 approx,
                 expires_at: Some(at),
                 amount_at_risk_verified,
+                parts,
             } if key != "payAsYouGo"
                 && amount.is_finite()
                 && *amount > 0.0
                 && in_balance_horizon(*at, now) =>
             {
+                let amount = parts.first().map_or(amount, |(_, value)| value);
                 Some(Balance {
                     stale_age: super::balances::stale_age(*observed, account, now),
                     key,

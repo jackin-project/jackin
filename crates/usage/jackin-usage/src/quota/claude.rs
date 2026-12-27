@@ -349,6 +349,12 @@ async fn fetch_prepaid(
                 }
                 if let Some(mut resource) = prepaid(&body, label, ctx.now) {
                     resource["fetched_at"] = json!(ctx.now);
+                    let previous = &ctx.prior["resources"][key];
+                    if !crate::snapshot::complete_grants(&resource)
+                        && credit_wallet(ctx.prior, key).is_none_or(|wallet| wallet == org_key)
+                    {
+                        crate::snapshot::retain_deadline(previous, &mut resource);
+                    }
                     out["resources"][key] = resource;
                 } else if let Some(resources) = out["resources"].as_object_mut() {
                     resources.remove(key);
@@ -719,8 +725,6 @@ pub(crate) struct SubscriptionCredit<'a> {
     pub(crate) guidance: Option<&'static str>,
     #[serde(skip)]
     pub(crate) source: Option<&'a str>,
-    #[serde(skip)]
-    remaining_minor: Option<i64>,
 }
 
 pub(crate) fn subscription_credit(snapshot: &Value) -> Option<SubscriptionCredit<'_>> {
@@ -755,68 +759,7 @@ pub(crate) fn subscription_credit(snapshot: &Value) -> Option<SubscriptionCredit
         fetched_at: resource.and_then(|r| prepaid_fetched_at(r, snapshot)),
         guidance,
         source,
-        remaining_minor,
     })
-}
-
-fn legacy_credit_balances<'a>(
-    snapshot: &'a Value,
-    credit: Option<&SubscriptionCredit<'_>>,
-) -> Cow<'a, Value> {
-    let mut projected = Cow::Borrowed(snapshot);
-    for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
-        if is_prepaid_key(key)
-            && resource.is_object()
-            && resource["fetched_at"].as_i64().is_none()
-            && let Some(at) = prepaid_fetched_at(resource, snapshot)
-        {
-            projected.to_mut()["resources"][key]["fetched_at"] = json!(at);
-        }
-    }
-    let Some(credit) = credit else {
-        return projected;
-    };
-    let (Some(source), Some(amount)) = (credit.source, credit.remaining_minor) else {
-        return projected;
-    };
-    let prepaid = &snapshot["resources"][source];
-    let Some(total) = prepaid["available"]
-        .as_f64()
-        .filter(|total| *total >= amount as f64)
-    else {
-        return projected;
-    };
-    if prepaid["unit"] != "usd" || prepaid["exponent"] != 2 {
-        return projected;
-    }
-    let projected_data = projected.to_mut();
-    let mut subscription = json!({
-        "kind":"balance","label":"Subscription API credits","unit":"usd",
-        "exponent":2,"available":amount
-    });
-    if let Some(at) = credit.expires_at {
-        subscription["expires_at"] = json!(at);
-    }
-    if let Some(at) = credit.fetched_at {
-        subscription["fetched_at"] = json!(at);
-    }
-    projected_data["resources"]["subscriptionApiCredits"] = subscription;
-    if let Some(resources) = projected_data["resources"].as_object_mut() {
-        if total <= amount as f64 {
-            resources.remove(source);
-        } else if let Some(prepaid) = resources.get_mut(source) {
-            prepaid["available"] = json!(total - amount as f64);
-            if credit.expires_at.is_some() && credit.expires_at == prepaid["expires_at"].as_i64() {
-                if let Some(other) = prepaid["subscription_api_credit"]["other_expires_at"].as_i64()
-                {
-                    prepaid["expires_at"] = json!(other);
-                } else if let Some(fields) = prepaid.as_object_mut() {
-                    fields.remove("expires_at");
-                }
-            }
-        }
-    }
-    projected
 }
 
 pub(crate) fn credit_wallet<'a>(snapshot: &'a Value, key: &'a str) -> Option<&'a str> {
@@ -832,156 +775,121 @@ pub(crate) fn expiring_credit_resources(
     snapshot: &Value,
     provider: UsageProvider,
 ) -> Cow<'_, Value> {
-    let credit = (provider == UsageProvider::Claude)
-        .then(|| subscription_credit(snapshot))
-        .flatten();
-    let mut projected = if provider == UsageProvider::Claude {
-        legacy_credit_balances(snapshot, credit.as_ref())
-    } else {
-        Cow::Borrowed(snapshot)
-    };
+    let mut projected = Cow::Borrowed(snapshot);
     for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
-        let wallet = (provider == UsageProvider::Claude)
-            .then(|| credit_wallet(snapshot, key))
-            .flatten();
-        let source = credit.as_ref().and_then(|credit| credit.source) == Some(key.as_str());
-        if let Some(wallet) = wallet {
-            if projected["resources"][key].is_object() {
-                projected.to_mut()["resources"][key]["credit_wallet"] = json!(wallet);
+        let prepaid = provider == UsageProvider::Claude && is_prepaid_key(key);
+        if !prepaid && !matches!(key.as_str(), "platformCredits" | "cloudCredits") {
+            continue;
+        }
+        let mut row = resource.clone();
+        if prepaid {
+            if let Some(wallet) = credit_wallet(snapshot, key) {
+                row["credit_wallet"] = json!(wallet);
             }
-            if source && projected["resources"]["subscriptionApiCredits"].is_object() {
-                projected.to_mut()["resources"]["subscriptionApiCredits"]["credit_wallet"] =
-                    json!(wallet);
-            }
-        }
-        if source && projected["resources"]["subscriptionApiCredits"].is_object() {
-            projected.to_mut()["resources"]["subscriptionApiCredits"]["credit_source"] = json!(key);
-        }
-        let Some(parts) = resource["credit_parts"].as_array() else {
-            continue;
-        };
-        let Some(total) = json_number(&resource["available"]) else {
-            continue;
-        };
-        let dated: Vec<_> = parts
-            .iter()
-            .filter_map(|part| {
-                Some((
-                    json_number(&part["available"]).filter(|amount| *amount > 0.0)?,
-                    part["expires_at"].as_i64()?,
-                    part["subscription"] == true,
-                ))
-            })
-            .collect();
-        let observed_at =
-            prepaid_fetched_at(resource, snapshot).or_else(|| snapshot["captured_at"].as_i64());
-        let active = |at: i64| observed_at.is_none_or(|stamp| at > stamp);
-        let dated_total = dated
-            .iter()
-            .filter(|(_, at, _)| active(*at))
-            .map(|(amount, _, _)| amount)
-            .sum::<f64>();
-        let includes_subscription = dated.iter().any(|(_, _, subscription)| *subscription);
-        let separate_subscription = if source && !includes_subscription {
-            projected["resources"]["subscriptionApiCredits"]["available"]
-                .as_f64()
-                .unwrap_or_default()
-        } else {
-            0.0
-        };
-        let Some(rows) = projected.to_mut()["resources"].as_object_mut() else {
-            continue;
-        };
-        let mut undated = resource.clone();
-        if let Some(wallet) = wallet {
-            undated["credit_wallet"] = json!(wallet);
-        }
-        if resource["captured_at"].is_null()
-            && undated["fetched_at"].is_null()
-            && let Some(at) = prepaid_fetched_at(resource, snapshot)
-        {
-            undated["fetched_at"] = json!(at);
-        }
-        let uncertain = resource["amount_at_risk_verified"] == false;
-        let valid = !uncertain && dated_total + separate_subscription <= total;
-        let deadline = resource["expires_at"].as_i64();
-        let upcoming = dated
-            .iter()
-            .map(|(_, at, _)| *at)
-            .filter(|at| active(*at))
-            .min();
-        let deadline = match (deadline, upcoming) {
-            (Some(at), Some(next)) if active(at) => Some(at.min(next)),
-            (_, Some(next)) => Some(next),
-            (at, None) => at,
-        };
-        let covered = deadline.is_some_and(|expiry| {
-            dated.iter().any(|(_, at, _)| *at == expiry)
-                || (source && rows["subscriptionApiCredits"]["expires_at"].as_i64() == Some(expiry))
-        });
-        if source && (includes_subscription || !valid) {
-            rows.remove("subscriptionApiCredits");
-        }
-        let show_parts = uncertain && dated.len() > 1;
-        let split = covered && (valid || show_parts);
-        if split && let Some(fields) = undated.as_object_mut() {
-            fields.remove("expires_at");
-            fields.remove("amount_at_risk_verified");
-        }
-        let remaining = if valid {
-            total - dated_total - separate_subscription
-        } else {
-            total
-        };
-        if remaining > 0.0 || dated.is_empty() {
-            undated["available"] = json!(remaining);
-            if let Some(at) = deadline
-                && !split
+            if row["fetched_at"].is_null()
+                && let Some(at) = prepaid_fetched_at(resource, snapshot)
             {
-                undated["expires_at"] = json!(at);
-                undated["amount_at_risk_verified"] = json!(false);
+                row["fetched_at"] = json!(at);
             }
-            rows.insert(key.clone(), undated.clone());
-        } else {
-            rows.remove(key);
         }
-        for (amount, at, subscription) in dated {
-            if !show_parts && (uncertain || !valid && active(at)) {
-                continue;
+        let observed = row["captured_at"]
+            .as_i64()
+            .or_else(|| row["fetched_at"].as_i64())
+            .or_else(|| snapshot["captured_at"].as_i64());
+        let mut dated = BTreeMap::<i64, f64>::new();
+        let mut complete = resource["amount_at_risk_verified"] != false
+            && (prepaid || snapshot["grants_verified"] != false);
+        let mut expired = Vec::new();
+        if let Some(parts) = resource["credit_parts"].as_array() {
+            for part in parts {
+                let Some(at) = part["expires_at"].as_i64() else {
+                    complete = false;
+                    continue;
+                };
+                let Some(amount) = json_number(&part["available"]).filter(|amount| *amount > 0.0)
+                else {
+                    complete = false;
+                    continue;
+                };
+                *dated.entry(at).or_default() += amount;
             }
-            let metric = if subscription {
-                "subscriptionApiCredits"
-            } else {
-                key.as_str()
-            };
-            let mut part = undated.clone();
-            if uncertain {
-                part["amount_at_risk_verified"] = json!(false);
-            } else if let Some(fields) = part.as_object_mut() {
-                fields.remove("amount_at_risk_verified");
+        } else if prepaid && resource["subscription_api_credit"].is_object() {
+            let grant = &resource["subscription_api_credit"];
+            if let (Some(at), Some(amount)) = (
+                grant["expires_at"].as_i64(),
+                grant["remaining_minor"].as_f64(),
+            ) && amount > 0.0
+                && resource["unit"] == "usd"
+                && resource["exponent"] == 2
+            {
+                dated.insert(at, amount);
             }
-            part["available"] = json!(amount);
-            if let Some(at) = resource["credit_parts_observed_at"].as_i64() {
-                part["captured_at"] = json!(at);
+        } else if resource["amount_at_risk_verified"] != false
+            && (!prepaid || !resource["expires_at"].is_number())
+        {
+            if row != *resource {
+                projected.to_mut()["resources"][key] = row;
             }
-            part["expires_at"] = json!(at);
-            part["credit_source"] = json!(key);
-            part["credit_metric"] = json!(metric);
-            if let Some(wallet) = wallet {
-                part["credit_wallet"] = json!(wallet);
-            }
-            if subscription {
-                part["label"] = json!("Subscription API credits");
-            }
-            let part_key = if subscription {
-                format!("{metric}/{key}/expiry/{at}")
-            } else {
-                format!("{metric}/expiry/{at}")
-            };
-            rows.insert(part_key, part);
+            continue;
         }
+        let earliest = resource["expires_at"]
+            .as_i64()
+            .into_iter()
+            .chain(resource["subscription_api_credit"]["expires_at"].as_i64())
+            .chain(dated.keys().copied())
+            .min();
+        let mut parts = Vec::new();
+        let mut sum = 0.0;
+        for (at, amount) in dated {
+            let part = json!({"expires_at":at,"available":amount});
+            if observed.is_some_and(|stamp| at <= stamp) {
+                expired.push(part);
+            } else {
+                sum += amount;
+                parts.push(part);
+            }
+        }
+        let verified =
+            complete && !parts.is_empty() && json_number(&resource["available"]) == Some(sum);
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("credit_parts");
+            fields.remove("credit_parts_observed_at");
+        }
+        if verified {
+            row["expires_at"] = parts[0]["expires_at"].clone();
+            row["credit_parts"] = json!(parts);
+            if !expired.is_empty() {
+                row["expired_parts"] = json!(expired);
+            }
+        } else if let Some(at) = earliest {
+            row["expires_at"] = json!(at);
+            row["amount_at_risk_verified"] = json!(false);
+        }
+        projected.to_mut()["resources"][key] = row;
     }
     projected
+}
+
+pub(crate) fn loss_resources(resource: &Value) -> impl Iterator<Item = Cow<'_, Value>> {
+    let parts = resource["credit_parts"].as_array();
+    let mut base = resource.clone();
+    if let Some(fields) = base.as_object_mut() {
+        fields.remove("credit_parts");
+        fields.remove("expired_parts");
+    }
+    let whole = parts.is_none().then_some(Cow::Borrowed(resource));
+    whole.into_iter().chain(
+        parts
+            .into_iter()
+            .flatten()
+            .chain(resource["expired_parts"].as_array().into_iter().flatten())
+            .map(move |part| {
+                let mut loss = base.clone();
+                loss["available"] = part["available"].clone();
+                loss["expires_at"] = part["expires_at"].clone();
+                Cow::Owned(loss)
+            }),
+    )
 }
 
 fn plan(org: &Value) -> Option<String> {

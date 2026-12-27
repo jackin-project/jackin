@@ -168,6 +168,7 @@ pub enum Note {
         amount: f64,
         unit: Unit,
         amount_at_risk_verified: bool,
+        parts: Vec<(Timestamp, f64)>,
         approx: Option<(f64, Currency)>,
         expires_at: Option<Timestamp>,
     },

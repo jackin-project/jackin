@@ -44,6 +44,7 @@ pub struct BalanceRow {
     pub updated_tone: Tone,
     pub expires_at: Option<Timestamp>,
     pub amount_at_risk_verified: bool,
+    pub parts: Vec<String>,
     pub matched_profiles: Vec<MatchedLocalProfile>,
 }
 
@@ -118,6 +119,7 @@ fn build_balance_row(
         approx,
         expires_at,
         amount_at_risk_verified,
+        parts,
     } = note
     else {
         return None;
@@ -185,6 +187,16 @@ fn build_balance_row(
             updated_tone,
             expires_at: *expires_at,
             amount_at_risk_verified: *amount_at_risk_verified,
+            parts: parts
+                .iter()
+                .map(|(at, amount)| {
+                    format!(
+                        "Part · {} · {}",
+                        text::amount(*amount, *unit),
+                        text::date(*at, view.now, view.utc_offset_secs)
+                    )
+                })
+                .collect(),
             matched_profiles: account.matched_profiles.clone(),
         },
     ))
@@ -311,6 +323,7 @@ fn build_empty_balance_row(
         updated_tone,
         expires_at: None,
         amount_at_risk_verified: true,
+        parts: Vec::new(),
         matched_profiles: account.matched_profiles.clone(),
     }
 }
@@ -424,7 +437,11 @@ pub(super) fn expiry_text(expires_at: Option<Timestamp>, view: &UsageView) -> St
 fn active_rows(view: &UsageView) -> Vec<BalanceRow> {
     balance_rows(view)
         .into_iter()
-        .filter(|row| !row.amount_at_risk_verified || row.expires_at.is_none_or(|at| at > view.now))
+        .filter(|row| {
+            !row.parts.is_empty()
+                || !row.amount_at_risk_verified
+                || row.expires_at.is_none_or(|at| at > view.now)
+        })
         .collect()
 }
 
@@ -520,6 +537,15 @@ fn build_balances_table_rows(
     let mut seen_accounts = std::collections::HashSet::new();
     for row in rows {
         table_rows.push(balance_table_row(row, show_approx, account_width));
+        for part in &row.parts {
+            push_detail_row(
+                &mut table_rows,
+                "",
+                "",
+                part.clone(),
+                if show_approx { 6 } else { 5 },
+            );
+        }
         if seen_accounts.insert(row.account_id) {
             if let Some((_, account)) = view.account(row.account_id)
                 && is_metered_balance_card(account)
@@ -1036,6 +1062,12 @@ pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
                 push_balance_card_header(&mut lines, row, columns);
             }
             push_balance_card_detail(&mut lines, row, columns);
+            for part in &row.parts {
+                lines.push(Line::of(render::truncate_spans(
+                    vec![Span::plain("      "), Span::dim(part)],
+                    columns,
+                )));
+            }
         }
     }
     lines

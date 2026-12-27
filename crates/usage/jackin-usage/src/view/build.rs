@@ -785,6 +785,7 @@ fn cap(body: &Value, hidden: &BTreeSet<String>) -> Option<Note> {
         key: "payAsYouGo".to_owned(),
         label: "Extra cap".to_owned(),
         amount_at_risk_verified: true,
+        parts: Vec::new(),
         amount: limit,
         unit,
         approx: None,
@@ -947,6 +948,17 @@ pub(crate) fn balance(key: &str, resource: &Value) -> Option<Note> {
         key: plain(key),
         label: balance_label(key, resource, unit),
         amount_at_risk_verified: resource["amount_at_risk_verified"] != false,
+        parts: resource["credit_parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| {
+                Some((
+                    Timestamp(part["expires_at"].as_i64()?),
+                    float(&part["available"])? / scale,
+                ))
+            })
+            .collect(),
         amount,
         unit,
         approx,

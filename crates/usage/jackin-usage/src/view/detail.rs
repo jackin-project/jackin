@@ -69,8 +69,23 @@ pub fn note_lines_at(
             unit,
             approx,
             expires_at,
+            parts,
             ..
-        } => balance_lines(*amount, *unit, *approx, *expires_at, view, indent, ctx),
+        } => {
+            let mut lines = balance_lines(*amount, *unit, *approx, *expires_at, view, indent, ctx);
+            for (at, amount) in parts {
+                lines.extend(sub(
+                    &[format!(
+                        "Part · {} · {}",
+                        text::amount(*amount, *unit),
+                        text::date(*at, view.now, view.utc_offset_secs)
+                    )],
+                    indent,
+                    ctx,
+                ));
+            }
+            lines
+        }
         Note::Resets(credits) => reset_lines(credits, view, indent, ctx),
         Note::Tokens {
             yesterday, last30, ..

@@ -123,6 +123,7 @@ fn insert_balance(
         });
         if let Some(at) = balance.expires_at {
             resource["expires_at"] = json!(at);
+            resource["amount_at_risk_verified"] = json!(false);
         }
         if is_primary {
             resources.insert("prepaidCredits".to_owned(), resource);
@@ -160,6 +161,12 @@ fn insert_balance(
                 resource["amount_at_risk_verified"] = json!(false);
             }
             resource["credit_parts"] = json!(parts);
+        }
+        if provider == UsageProvider::OpenAiPlatform
+            && resource["expires_at"].is_number()
+            && !complete_grants(&resource)
+        {
+            resource["amount_at_risk_verified"] = json!(false);
         }
         resources.insert(key.to_owned(), resource);
     }
@@ -316,44 +323,65 @@ pub fn merge_browser_snapshot(
             }
         }
     }
-    if !grants_verified {
-        for key in ["platformCredits", "cloudCredits"] {
-            let Some(incoming_balance) = incoming_resources.get_mut(key) else {
-                continue;
-            };
-            if !incoming_balance["expires_at"].is_null() {
-                continue;
-            }
-            let Some(existing_balance) = existing["resources"].get(key) else {
-                continue;
-            };
-            if incoming_balance["unit"] != existing_balance["unit"] {
-                continue;
-            }
-            let parts = existing_balance["credit_parts"].as_array();
-            let has_parts = parts.is_some_and(|parts| !parts.is_empty());
-            let incoming_available = incoming_balance["available"].as_f64();
-            let existing_available = existing_balance["available"].as_f64();
-            if let Some(existing_expiry) = existing_balance["expires_at"].as_i64()
-                && (has_parts
-                    || incoming_available
-                        .zip(existing_available)
-                        .is_some_and(|(new, old)| new <= old))
-            {
-                incoming_balance["expires_at"] = json!(existing_expiry);
-                incoming_balance["amount_at_risk_verified"] = json!(false);
-            }
-            if let Some(parts) = parts.filter(|parts| !parts.is_empty()) {
-                incoming_balance["credit_parts"] = json!(parts);
-                incoming_balance["amount_at_risk_verified"] = json!(false);
-                incoming_balance["credit_parts_observed_at"] =
-                    existing_balance["credit_parts_observed_at"]
-                        .as_i64()
-                        .or_else(|| existing_balance["captured_at"].as_i64())
-                        .or_else(|| existing["captured_at"].as_i64())
-                        .map_or(Value::Null, |at| json!(at));
-            }
+    for key in ["platformCredits", "cloudCredits"] {
+        if let Some(balance) = incoming_resources.get_mut(key)
+            && let Some(previous) = existing["resources"].get(key)
+            && (!grants_verified || !complete_grants(balance))
+        {
+            retain_deadline(previous, balance);
         }
     }
     merged
+}
+
+pub(crate) fn complete_grants(balance: &Value) -> bool {
+    let Some(parts) = balance["credit_parts"].as_array() else {
+        return false;
+    };
+    let observed = balance["fetched_at"].as_i64();
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            part["expires_at"].is_i64()
+                && part["available"]
+                    .as_f64()
+                    .is_some_and(|amount| amount > 0.0)
+        })
+        && Some(
+            parts
+                .iter()
+                .filter(|part| {
+                    observed.is_none_or(|stamp| {
+                        part["expires_at"].as_i64().is_some_and(|at| at > stamp)
+                    })
+                })
+                .filter_map(|part| part["available"].as_f64())
+                .sum::<f64>(),
+        ) == balance["available"].as_f64()
+}
+
+pub(crate) fn retain_deadline(previous: &Value, balance: &mut Value) {
+    if previous["unit"] != balance["unit"] {
+        return;
+    }
+    let known = previous["expires_at"]
+        .as_i64()
+        .into_iter()
+        .chain(previous["subscription_api_credit"]["expires_at"].as_i64())
+        .chain(
+            previous["credit_parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|part| part["expires_at"].as_i64()),
+        )
+        .chain(balance["expires_at"].as_i64())
+        .min();
+    if let Some(at) = known {
+        balance["expires_at"] = json!(at);
+        balance["amount_at_risk_verified"] = json!(false);
+        if let Some(fields) = balance.as_object_mut() {
+            fields.remove("credit_parts");
+            fields.remove("credit_parts_observed_at");
+        }
+    }
 }

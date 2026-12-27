@@ -271,7 +271,25 @@ fn merged_capture(existing: Option<Value>, capture: &Value) -> Value {
 }
 
 fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Option<Uuid>) -> Value {
-    let mut merged = merged_capture(existing, capture);
+    let mut capture = capture.clone();
+    if let Some(previous) = &existing {
+        let alias = primary.map(|org| format!("prepaidCredits/{org}"));
+        for (key, balance) in capture["resources"].as_object_mut().into_iter().flatten() {
+            let previous = previous["resources"].get(key).or_else(|| {
+                if key == "prepaidCredits" {
+                    previous["resources"].get(alias.as_ref()?)
+                } else if alias.as_ref() == Some(key) {
+                    previous["resources"].get("prepaidCredits")
+                } else {
+                    None
+                }
+            });
+            if let Some(previous) = previous {
+                crate::snapshot::retain_deadline(previous, balance);
+            }
+        }
+    }
+    let mut merged = merged_capture(existing, &capture);
     if capture["resources"].get("prepaidCredits").is_some()
         && let Some(primary) = primary
     {

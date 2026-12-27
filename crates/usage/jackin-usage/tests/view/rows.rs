@@ -306,8 +306,8 @@ fn claude_subscription_credit_reports_linked_remaining_and_cycle_or_billing_guid
             let shown = rows.text(kind)?;
             assert!(shown.contains("linked"), "{shown}");
             assert!(shown.contains(monthly), "{shown}");
-            assert!(shown.contains("25 USD"), "{shown}");
-            assert!(!shown.contains("50 USD"), "{shown}");
+            assert!(shown.contains("50 USD"), "{shown}");
+            assert!(shown.contains("amount at risk not verified"), "{shown}");
             assert!(shown.contains("expires"), "{shown}");
         }
         let unknown = Rows::new(vec![row(

@@ -1242,7 +1242,14 @@ fn carry_credit_history(provider: UsageProvider, prior: &StoredReading, at: i64,
         .into_iter()
         .flatten()
         .map(|(key, resource)| (key.as_str(), resource));
-    for (key, resource) in credit_history(&prior.snapshot).chain(current) {
+    for (key, resource) in
+        credit_history(&prior.snapshot)
+            .chain(current)
+            .flat_map(|(key, resource)| {
+                crate::quota::claude::loss_resources(resource).map(move |loss| (key, loss))
+            })
+    {
+        let resource = resource.as_ref();
         let Some(Note::Balance {
             amount,
             amount_at_risk_verified: true,
@@ -1288,7 +1295,7 @@ fn carry_credit_history(provider: UsageProvider, prior: &StoredReading, at: i64,
             }
         }
         history.insert(
-            (deadline.0, wallet, kind),
+            (deadline.0, wallet.map(str::to_owned), kind.to_owned()),
             json!({"key": key, "resource": entry}),
         );
     }

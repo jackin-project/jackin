@@ -85,7 +85,15 @@ pub fn expired_balances(
                 })
                 .unwrap_or_else(|| account.id.to_string())
         };
-        for (key, resource, historical) in prior.chain(current) {
+        for (key, resource, historical) in
+            prior
+                .chain(current)
+                .flat_map(|(key, resource, historical)| {
+                    crate::quota::claude::loss_resources(resource)
+                        .map(move |loss| (key, loss, historical))
+                })
+        {
+            let resource = resource.as_ref();
             let source = resource["credit_source"].as_str().unwrap_or(key);
             let metric = resource["credit_metric"].as_str().unwrap_or(key);
             if account.preferences.hidden.contains(key)
@@ -1009,10 +1017,11 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                     expires_at: Some(at),
                     observed,
                     amount_at_risk_verified,
+                    parts,
                     ..
                 } if known == key => Some((
                     label.clone(),
-                    *amount,
+                    parts.first().map_or(*amount, |(_, value)| *value),
                     *unit,
                     *at,
                     *observed,
