@@ -349,12 +349,7 @@ async fn fetch_prepaid(
                 }
                 if let Some(mut resource) = prepaid(&body, label, ctx.now) {
                     resource["fetched_at"] = json!(ctx.now);
-                    let previous = &ctx.prior["resources"][key];
-                    if !crate::snapshot::complete_grants(&resource)
-                        && credit_wallet(ctx.prior, key).is_none_or(|wallet| wallet == org_key)
-                    {
-                        crate::snapshot::retain_deadline(previous, &mut resource);
-                    }
+                    retain_prepaid_deadline(ctx.prior, key, &org_key, &mut resource);
                     out["resources"][key] = resource;
                 } else if let Some(resources) = out["resources"].as_object_mut() {
                     resources.remove(key);
@@ -525,6 +520,18 @@ fn currency_exponent(currency: &str) -> Option<u32> {
         "bhd" | "iqd" | "jod" | "kwd" | "lyd" | "omr" | "tnd" => 3,
         _ => 2,
     })
+}
+
+fn retain_prepaid_deadline(prior: &Value, key: &str, org: &str, resource: &mut Value) {
+    if crate::snapshot::complete_grants(resource) {
+        return;
+    }
+    if credit_wallet(prior, key).is_none_or(|wallet| wallet == org) {
+        crate::snapshot::retain_deadline(&prior["resources"][key], resource);
+    }
+    if resource["expires_at"].is_number() {
+        resource["amount_at_risk_verified"] = json!(false);
+    }
 }
 
 fn prepaid(body: &Value, label: &str, now: i64) -> Option<Value> {
@@ -824,9 +831,7 @@ pub(crate) fn expiring_credit_resources(
             {
                 dated.insert(at, amount);
             }
-        } else if resource["amount_at_risk_verified"] != false
-            && (!prepaid || !resource["expires_at"].is_number())
-        {
+        } else if resource["amount_at_risk_verified"] != false {
             if row != *resource {
                 projected.to_mut()["resources"][key] = row;
             }
