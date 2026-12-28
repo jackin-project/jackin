@@ -1037,18 +1037,18 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
                 let at = next_expires_at
                     .or(*expires_at)
                     .filter(|at| in_balance_horizon(*at, now))?;
-                let amount = parts.first().map_or(amount, |(_, value)| value);
+                let (amount, approx) = crate::credits::due(*amount, *approx, parts);
                 Some(Balance {
                     stale_age: super::balances::stale_age(*observed, account, now),
                     key,
                     label: label.strip_suffix(" balance").unwrap_or(label),
-                    amount: short_amount(*amount, *unit),
+                    amount: short_amount(amount, *unit),
                     unit: *unit,
-                    raw_amount: *amount,
+                    raw_amount: amount,
                     amount_at_risk_verified: *amount_at_risk_verified,
-                    approx: *approx,
+                    approx,
                     expires_at: at,
-                    remaining: balance_remaining(*amount, *unit, *approx),
+                    remaining: balance_remaining(amount, *unit, approx),
                 })
             }
             _ => None,

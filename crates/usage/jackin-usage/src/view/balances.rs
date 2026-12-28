@@ -58,6 +58,7 @@ fn org_id(account: &AccountQuota) -> Option<String> {
 }
 
 type AccountRank = (bool, bool, Option<i64>, Reverse<usize>);
+type RowRank = (bool, Option<i64>, bool, Option<i64>, Reverse<usize>);
 
 fn account_rank(account: &AccountQuota, index: usize) -> AccountRank {
     (
@@ -333,7 +334,7 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
 
 pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(String, BalanceRow)> {
     let mut rows = Vec::new();
-    let mut deduplicated = BTreeMap::<_, (AccountRank, BalanceRow)>::new();
+    let mut deduplicated = BTreeMap::<_, (RowRank, BalanceRow)>::new();
     for group in &view.groups {
         for (index, account) in group.accounts.iter().enumerate() {
             let is_sub = account.is_subscription_account(group.provider);
@@ -349,21 +350,28 @@ pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(Stri
                     continue;
                 }
                 if let Some((key, row)) = build_balance_row(view, group, account, note) {
-                    account_rows.push((key, row));
+                    let read_at = match note {
+                        Note::Balance { observed, .. } => observed.map(|(at, _)| at.0),
+                        _ => None,
+                    };
+                    account_rows.push((key, read_at, row));
                 }
             }
             if account_rows.is_empty() && !is_sub {
                 account_rows.push((
                     "empty".to_owned(),
+                    None,
                     build_empty_balance_row(view, group, account),
                 ));
             }
-            for (key, row) in account_rows {
+            for (key, read_at, row) in account_rows {
                 let Some(cluster_id) = cluster else {
                     rows.push((key, row));
                     continue;
                 };
                 let dedup_key = (group.provider.as_str(), cluster_id, key);
+                let (healthy, live, polled, order) = rank;
+                let rank = (healthy, read_at.or(polled), live, polled, order);
                 if deduplicated
                     .get(&dedup_key)
                     .is_none_or(|(best, _)| rank > *best)

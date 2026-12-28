@@ -1018,7 +1018,7 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                     ..
                 } if known == key => Some((
                     label.clone(),
-                    parts.first().map_or(*amount, |(_, value)| *value),
+                    credits::due(*amount, None, parts).0,
                     *unit,
                     *at,
                     *next_expires_at,

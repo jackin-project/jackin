@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
+use crate::view::Currency;
 
 const UNVERIFIED: &str = "amount_at_risk_verified";
 const PARTS: &str = "credit_parts";
@@ -64,9 +65,9 @@ fn dates(balance: &Value) -> Dates {
         .collect()
 }
 
-fn amounts(balance: &Value) -> Parts {
+fn amounts(list: &Value) -> Parts {
     let mut parts = Parts::new();
-    for part in balance[PARTS].as_array().into_iter().flatten() {
+    for part in list.as_array().into_iter().flatten() {
         if let Some(at) = part["expires_at"].as_i64()
             && let Some(amount) = part["available"].as_f64().filter(|amount| *amount > 0.0)
         {
@@ -110,7 +111,7 @@ fn set_unverified(balance: &mut Value, dates: &Dates) {
 
 pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
     let has_list = balance[PARTS].is_array();
-    let mut parts = amounts(balance);
+    let mut parts = amounts(&balance[PARTS]);
     let mut unknown: Dates = balance[PARTS]
         .as_array()
         .into_iter()
@@ -156,8 +157,12 @@ pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
         unknown.extend(open.into_keys());
         set_unverified(balance, &unknown);
     }
+    let current = parts.split_off(&at.saturating_add(1));
+    if !current.is_empty() {
+        balance[PARTS] = listed(&current);
+    }
     if !parts.is_empty() {
-        balance[PARTS] = listed(&parts);
+        balance[EXPIRED] = listed(&parts);
     }
 }
 
@@ -180,11 +185,11 @@ pub(crate) fn join(
     };
     let mut known = dates(previous);
     if is_verified(previous) {
-        known.extend(amounts(previous).into_keys());
+        known.extend(amounts(&previous[PARTS]).into_keys());
         known.retain(|date| *date > at);
     }
     let mut own = dates(balance);
-    let mut parts = amounts(balance);
+    let mut parts = amounts(&balance[PARTS]);
     own.extend(parts.split_off(&at.saturating_add(1)).into_keys());
     if let Some(next) = own.range(at.saturating_add(1)..).next().copied() {
         known.retain(|date| *date > next);
@@ -212,7 +217,7 @@ pub(crate) fn join(
 }
 
 fn split(row: &mut Value, now: i64) {
-    let mut expired = amounts(row);
+    let mut expired = amounts(&row[PARTS]);
     let open = expired.split_off(&now.saturating_add(1));
     if is_verified(row) {
         if row[PARTS].is_array() {
@@ -239,12 +244,27 @@ fn split(row: &mut Value, now: i64) {
             row["next_expires_at"] = json!(next);
         }
     }
+    expired.append(&mut amounts(&row[EXPIRED]));
     remove(row, &[PARTS, KNOWN_DATES, SETTLED_AT]);
     if !open.is_empty() {
         row[PARTS] = listed(&open);
     }
     if !expired.is_empty() {
         row[EXPIRED] = listed(&expired);
+    }
+}
+
+pub(crate) fn due<At>(
+    amount: f64,
+    approx: Option<(f64, Currency)>,
+    parts: &[(At, f64)],
+) -> (f64, Option<(f64, Currency)>) {
+    match parts.first() {
+        Some((_, part)) => (
+            *part,
+            approx.map(|(value, currency)| (value * part / amount, currency)),
+        ),
+        None => (amount, approx),
     }
 }
 

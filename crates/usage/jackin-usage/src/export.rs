@@ -538,7 +538,7 @@ fn add_balance_advice(
             reading["next_expires_at"] = json!(at.0);
         }
         if let Some(at) = expires_at {
-            let amount = parts.first().map_or(amount, |(_, value)| *value);
+            let (amount, _) = credits::due(amount, None, &parts);
             let seconds = at.0.saturating_sub(now);
             if amount > 0.0 && seconds <= 0 && amount_at_risk_verified {
                 reading["lost"] = json!(true);

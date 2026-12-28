@@ -9,9 +9,15 @@ use std::time::Duration;
 use jackin_core::{CriticalWrite, Provider, Secret, SecretBytes, Timestamp};
 use jackin_testkit::{FakeClock, MemoryVault, Method, Route, UsageServer};
 use jackin_usage::ProviderEndpoints;
-use jackin_usage::accounts::{AccountRegistry, CandidateIdentity, UsageProvider};
+use jackin_usage::accounts::{
+    AccountPreferences, AccountRegistry, CandidateIdentity, UsageProvider,
+};
+use jackin_usage::browser_capture::extract::{
+    CapturedResponse, ExtractOutcome, PageSnapshot, extract_openai_platform,
+};
 use jackin_usage::onboarding::OwnedLogin;
-use jackin_usage::view::{self, Attention, BalanceRow, UsageView, ViewFilter};
+use jackin_usage::presentation::covered_keys;
+use jackin_usage::view::{self, Attention, BalanceRow, Note, UsageView, ViewFilter};
 use jackin_usage_provider_core::Http;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -22,6 +28,7 @@ const CLOCK_START: i64 = 1_767_225_600;
 const START: i64 = 1_800_000_000;
 const DAY: i64 = 86_400;
 const ATTENTION_DAYS: i64 = 14;
+const USD_PER_EUR: f64 = 1.085;
 
 const LEGEND: &str = "total | date, or passed+next | amount at risk | lost | history";
 
@@ -95,6 +102,13 @@ every  | 0 list 50 10@3 40@3                                               | 0  
 every  | 0 list 199 49@3 150@10; 1 list 199 100@11                         | 1  | 199 11 100 - -
 every  | 0 list 100 90@3 60@10                                             | 0  | 100 3 ? - -
 every  | 0 list 100 90@3 60@10; 4 total 100                                | 4  | 100 3+10 ? - -
+every  | 0 list 20 50@-1                                                    | 0  | 20 - - 50@-1 -
+every  | 0 list 50 50@-1                                                    | 0  | 50 - - 50@-1 -
+every  | 0 list 20 50@-1; 1 total 19                                        | 1  | 19 - - 50@-1 50@-1
+every  | 0 list 200 50@3 150@10; also 1 list 150 150@10                     | 2  | 150 10 150 - -
+euro   | 0 list 100 10@3 90@10                                              | 0  | 100 3 10 - -
+hidden | 0 grant 75 25@3                                                    | 0  | 75 3 25 - -
+openai | 0 cents 199992 99996@3 99996@10                                    | 0  | 199.99 3 100 - -
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,10 +133,13 @@ enum Grants {
     UnknownAmount(i64),
     NotRead,
     OwnDate(i64),
+    SubscriptionGrant(Vec<(i64, i64)>),
+    Thousandths(Vec<(i64, i64)>),
 }
 
 #[derive(Clone, Debug)]
 struct Reading {
+    second_connection: bool,
     day: i64,
     total: i64,
     grants: Grants,
@@ -130,6 +147,7 @@ struct Reading {
 
 #[derive(Debug)]
 struct Case {
+    column: &'static str,
     name: String,
     readings: Vec<Reading>,
     viewed: i64,
@@ -146,20 +164,24 @@ fn tranche(text: &str) -> Result<(i64, i64)> {
 }
 
 fn reading(text: &str) -> Result<Reading> {
-    let words: Vec<_> = text.split_whitespace().collect();
+    let mut words: Vec<_> = text.split_whitespace().collect();
+    let second_connection = words.first() == Some(&"also");
+    if second_connection {
+        words.remove(0);
+    }
     let [day, kind, total, rest @ ..] = words.as_slice() else {
         return Err(format!("not a reading: {text}").into());
     };
     let date = || -> Result<i64> { Ok(rest.first().ok_or("a date is missing")?.parse()?) };
+    let tranches = || -> Result<Vec<_>> { rest.iter().map(|part| tranche(part)).collect() };
     Ok(Reading {
+        second_connection,
         day: day.parse()?,
         total: total.parse()?,
         grants: match *kind {
-            "list" => Grants::Listed(
-                rest.iter()
-                    .map(|part| tranche(part))
-                    .collect::<Result<_>>()?,
-            ),
+            "list" => Grants::Listed(tranches()?),
+            "grant" => Grants::SubscriptionGrant(tranches()?),
+            "cents" => Grants::Thousandths(tranches()?),
             "whole" => Grants::WholeWallet(date()?),
             "unknown" => Grants::UnknownAmount(date()?),
             "total" => Grants::NotRead,
@@ -255,6 +277,7 @@ fn grid(wallet: Wallet) -> Result<Vec<Case>> {
                 .zip(&cells[1..])
             {
                 cases.push(Case {
+                    column: "every",
                     name: format!("{}: {} then {}, {time}", block.title, kinds[0], kinds[1]),
                     readings: block.readings(kinds[0], kinds[1], day)?,
                     viewed: day,
@@ -265,11 +288,23 @@ fn grid(wallet: Wallet) -> Result<Vec<Case>> {
     }
     for line in SEQUENCES.lines().filter(|line| !line.is_empty()) {
         let cells: Vec<_> = line.split('|').map(str::trim).collect();
-        if cells[0] == "import" && wallet == Wallet::ClaudeApi {
+        let applies = match cells[0] {
+            "import" => wallet != Wallet::ClaudeApi,
+            "hidden" => wallet == Wallet::ClaudeApi,
+            "openai" => wallet == Wallet::OpenAiPlatform,
+            _ => true,
+        };
+        if !applies {
             continue;
         }
+        let text = cells[1].split_whitespace().collect::<Vec<_>>().join(" ");
         cases.push(Case {
-            name: cells[1].split_whitespace().collect::<Vec<_>>().join(" "),
+            column: cells[0],
+            name: if cells[0] == "euro" {
+                format!("euro: {text}")
+            } else {
+                text
+            },
             readings: cells[1].split(';').map(reading).collect::<Result<_>>()?,
             viewed: cells[2].parse()?,
             expected: cells[3].to_owned(),
@@ -363,16 +398,69 @@ impl Bench {
             .add_browser_snapshot_account(provider, None, &label, &identity)?)
     }
 
-    async fn record(&self, id: Uuid, index: usize, reading: &Reading) -> Result<()> {
-        if self.wallet == Wallet::ClaudeApi && !matches!(reading.grants, Grants::OwnDate(_)) {
-            self.poll(id, index, reading).await
+    async fn record(
+        &self,
+        id: Uuid,
+        index: usize,
+        currency: &str,
+        reading: &Reading,
+    ) -> Result<()> {
+        if let Grants::Thousandths(parts) = &reading.grants {
+            self.capture(id, index, currency, reading, parts).await
+        } else if self.wallet == Wallet::ClaudeApi && !matches!(reading.grants, Grants::OwnDate(_))
+        {
+            self.poll(id, index, currency, reading).await
         } else {
-            self.import(id, index, reading).await
+            self.import(id, index, currency, reading).await
         }
     }
 
-    async fn import(&self, id: Uuid, index: usize, reading: &Reading) -> Result<()> {
-        let mut balance = json!({"available_minor": reading.total * 100, "currency": "USD"});
+    async fn capture(
+        &self,
+        id: Uuid,
+        index: usize,
+        currency: &str,
+        reading: &Reading,
+        parts: &[(i64, i64)],
+    ) -> Result<()> {
+        let dollars = |amount: i64| json!(f64::from(i32::try_from(amount).unwrap_or(0)) / 1000.0);
+        let grants: Vec<_> = parts
+            .iter()
+            .map(|(amount, day)| json!({"remaining_amount": dollars(*amount), "expires_at": at(*day)}))
+            .collect();
+        let org = self.identity(index);
+        let page: PageSnapshot = serde_json::from_value(json!({
+            "url": "https://platform.openai.com/settings/organization/billing/overview",
+        }))?;
+        let response: CapturedResponse = serde_json::from_value(json!({
+            "url": "https://api.openai.com/v1/dashboard/billing/credit_grants",
+            "status": 200,
+            "request_method": "GET",
+            "request_org_header": org,
+            "request_billing_account_id": null,
+            "body": json!({
+                "total_available": dollars(reading.total),
+                "currency": currency,
+                "grants": grants,
+            })
+            .to_string(),
+        }))?;
+        let outcome = extract_openai_platform(&org, &page, &[response], at(reading.day));
+        let ExtractOutcome::Ready(payload) = outcome else {
+            return Err(format!("no capture: {outcome:?}").into());
+        };
+        self.service.import_browser_snapshot(id, &payload).await?;
+        Ok(())
+    }
+
+    async fn import(
+        &self,
+        id: Uuid,
+        index: usize,
+        currency: &str,
+        reading: &Reading,
+    ) -> Result<()> {
+        let mut balance = json!({"available_minor": reading.total * 100, "currency": currency});
         let listed = match &reading.grants {
             Grants::Listed(parts) => {
                 if let Some(day) = parts
@@ -399,6 +487,9 @@ impl Bench {
                 true
             }
             Grants::NotRead => false,
+            Grants::SubscriptionGrant(_) | Grants::Thousandths(_) => {
+                return Err("no import states this".into());
+            }
             Grants::OwnDate(day) => {
                 balance["expires_at"] = json!(at(*day));
                 false
@@ -417,10 +508,10 @@ impl Bench {
         Ok(())
     }
 
-    async fn poll(&self, id: Uuid, index: usize, reading: &Reading) -> Result<()> {
-        let mut body = json!({"amount": reading.total * 100, "currency": "USD"});
+    async fn poll(&self, id: Uuid, index: usize, currency: &str, reading: &Reading) -> Result<()> {
+        let mut body = json!({"amount": reading.total * 100, "currency": currency});
         match &reading.grants {
-            Grants::Listed(parts) => {
+            Grants::Listed(parts) | Grants::SubscriptionGrant(parts) => {
                 let mut rows: Vec<_> = parts
                     .iter()
                     .map(|(amount, day)| {
@@ -437,17 +528,33 @@ impl Bench {
                         json!({"remaining_amount_minor_units": (reading.total - open) * 100}),
                     );
                 }
+                if matches!(reading.grants, Grants::SubscriptionGrant(_)) {
+                    for row in rows.iter_mut().take(parts.len()) {
+                        row["program_id"] = json!("subscription_api_credit");
+                    }
+                }
                 body["tranches"] = json!(rows);
             }
             Grants::UnknownAmount(day) => {
                 body["tranches"] = json!([{"expires_at": at(*day)}]);
             }
             Grants::NotRead => {}
-            Grants::WholeWallet(_) | Grants::OwnDate(_) => {
+            Grants::WholeWallet(_) | Grants::OwnDate(_) | Grants::Thousandths(_) => {
                 return Err("the provider never answers this way".into());
             }
         }
         let org = self.identity(index);
+        let profile = if matches!(reading.grants, Grants::SubscriptionGrant(_)) {
+            json!({"organization": {"organization_type": "claude_max"}})
+        } else {
+            json!({})
+        };
+        self.server.replace(
+            Provider::Claude,
+            Method::Get,
+            "/api/oauth/profile",
+            ok(&profile),
+        );
         self.server.replace(
             Provider::Claude,
             Method::Get,
@@ -542,21 +649,54 @@ fn shown(usage: &Value, snapshot: &Value) -> std::result::Result<String, String>
     ))
 }
 
+fn currency(column: &str) -> &'static str {
+    if column == "euro" { "EUR" } else { "USD" }
+}
+
 fn rendered(
     view: &UsageView,
     rows: &[BalanceRow],
-    id: Uuid,
+    ids: &[Uuid],
     case: &Case,
+    stored: &Value,
 ) -> std::result::Result<(), String> {
+    let id = *ids.last().ok_or("no account")?;
+    let currency = currency(case.column);
     let words: Vec<_> = case.expected.split_whitespace().collect();
     let [total, dates, risk, ..] = words.as_slice() else {
         return Err("the expected cell is not complete".to_owned());
     };
-    let rows: Vec<_> = rows.iter().filter(|row| row.account_id == id).collect();
+    let rows: Vec<_> = rows
+        .iter()
+        .filter(|row| ids.contains(&row.account_id))
+        .collect();
     let [row] = rows.as_slice() else {
         return Err(format!("{} rows for one wallet", rows.len()));
     };
-    if !row.balance.starts_with(&format!("{total} USD")) {
+    let (_, account) = view.account(id).ok_or("no account in the view")?;
+    let covered = covered_keys(account);
+    if let Some(key) = stored["resources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.as_str())
+        .find(|key| {
+            (matches!(*key, "platformCredits" | "cloudCredits")
+                || key.starts_with("prepaidCredits"))
+                && !covered.contains(key)
+        })
+    {
+        return Err(format!("the board would show {key} a second time"));
+    }
+    if case.column == "hidden"
+        && account
+            .notes
+            .iter()
+            .any(|note| matches!(note, Note::SubscriptionCredit { .. }))
+    {
+        return Err("the hidden entry is shown".to_owned());
+    }
+    if !row.balance.starts_with(&format!("{total} {currency}")) {
         return Err(format!("balance shows {}", row.balance));
     }
     let days: Vec<i64> = dates
@@ -577,18 +717,35 @@ fn rendered(
     if raised != due {
         return Err(format!("needs attention is {raised}, not {due}"));
     }
-    let advised: BTreeSet<_> = view::spend_priority_rows(view)
+    let steps: Vec<_> = view::spend_priority_rows(view)
         .into_iter()
-        .filter(|step| step.account_id == id)
-        .map(|step| step.deadline_at.0)
+        .filter(|step| ids.contains(&step.account_id))
         .collect();
+    let advised: BTreeSet<_> = steps.iter().map(|step| step.deadline_at.0).collect();
     let open: BTreeSet<_> = days
         .iter()
         .filter(|day| **day > case.viewed && **day - case.viewed <= ATTENTION_DAYS)
         .map(|day| at(*day))
         .collect();
-    if !open.is_subset(&advised) {
+    if !open.is_subset(&advised) || (ids.len() > 1 && advised != open) {
         return Err(format!("spend first shows {advised:?}, not {open:?}"));
+    }
+    if let (Ok(due), Some(day)) = (risk.parse::<f64>(), open.first()) {
+        let dollars = match currency {
+            "EUR" => format!("≈ {:.2} USD", due * USD_PER_EUR),
+            _ => String::new(),
+        };
+        for step in steps.iter().flat_map(|row| &row.steps) {
+            if step.deadline_at.0 == *day
+                && !(step.spendable.starts_with(&format!("{risk} {currency}"))
+                    && step.spendable.contains(&dollars))
+            {
+                return Err(format!(
+                    "spend first names {}, not {risk} {currency} {dollars}",
+                    step.spendable
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -596,9 +753,26 @@ fn rendered(
 async fn check(wallet: Wallet) -> Result<()> {
     let mut bench = Bench::new(wallet).await?;
     let cases = grid(wallet)?;
-    let ids: Vec<_> = (0..cases.len())
-        .map(|index| bench.register(index))
-        .collect::<Result<_>>()?;
+    let mut accounts = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        let mut connections = vec![(bench.register(index)?, index)];
+        if case
+            .readings
+            .iter()
+            .any(|reading| reading.second_connection)
+        {
+            let other = cases.len() + index;
+            connections.push((bench.register(other)?, other));
+        }
+        if case.column == "hidden" {
+            let mut preferences = AccountPreferences::default();
+            preferences
+                .hidden
+                .insert("subscriptionApiCredits".to_owned());
+            bench.db.set_preferences(connections[0].0, &preferences)?;
+        }
+        accounts.push(connections);
+    }
     let days: BTreeSet<_> = cases
         .iter()
         .flat_map(|case| {
@@ -617,7 +791,10 @@ async fn check(wallet: Wallet) -> Result<()> {
         clock = at(day);
         for (index, case) in cases.iter().enumerate() {
             for reading in case.readings.iter().filter(|reading| reading.day == day) {
-                bench.record(ids[index], index, reading).await?;
+                let (id, identity) = accounts[index][usize::from(reading.second_connection)];
+                bench
+                    .record(id, identity, currency(case.column), reading)
+                    .await?;
             }
         }
         let stored: BTreeMap<_, _> = bench
@@ -626,13 +803,28 @@ async fn check(wallet: Wallet) -> Result<()> {
             .into_iter()
             .map(|(account, fetched, snapshot)| (account.id, (account, fetched, snapshot)))
             .collect();
-        let view = view::build(&bench.db, &ViewFilter::default(), Timestamp(at(day)), 0)?;
+        let mut view = view::build(&bench.db, &ViewFilter::default(), Timestamp(at(day)), 0)?;
+        for account in view.groups.iter_mut().flat_map(|group| &mut group.accounts) {
+            if let Some(connections) = accounts.iter().find(|connections| {
+                connections.len() > 1 && connections.iter().any(|(id, _)| *id == account.id)
+            }) {
+                account.duplicates = connections
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .filter(|id| *id != account.id)
+                    .collect();
+            }
+        }
         let rows = view::balance_rows(&view);
         for (index, case) in cases.iter().enumerate() {
             if case.viewed != day {
                 continue;
             }
-            let (account, fetched, snapshot) = stored.get(&ids[index]).ok_or("no account")?;
+            let ids: Vec<_> = accounts[index].iter().map(|(id, _)| *id).collect();
+            let (account, fetched, snapshot) = ids
+                .last()
+                .and_then(|id| stored.get(id))
+                .ok_or("no account")?;
             let data = jackin_usage::export::snapshot_account(
                 account,
                 *fetched,
@@ -646,8 +838,18 @@ async fn check(wallet: Wallet) -> Result<()> {
                 .join(" ");
             let result =
                 shown(&data["usage"], snapshot.as_ref().unwrap_or(&Value::Null)).and_then(|cell| {
-                    if cell == expected {
-                        rendered(&view, &rows, ids[index], case)
+                    if case.column == "hidden"
+                        && data["usage"]["subscription_api_credit"]["linked"] != true
+                    {
+                        Err("there is no subscription entry to hide".to_owned())
+                    } else if cell == expected {
+                        rendered(
+                            &view,
+                            &rows,
+                            &ids,
+                            case,
+                            snapshot.as_ref().unwrap_or(&Value::Null),
+                        )
                     } else {
                         Err(format!("got {cell}"))
                     }
