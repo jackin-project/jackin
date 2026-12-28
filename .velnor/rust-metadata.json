@@ -2446,6 +2446,16 @@
               "requires_features": false
             },
             {
+              "name": "credit_wallets",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage/tests/credit_wallets.rs",
+              "requires_features": false
+            },
+            {
               "name": "device_login",
               "kinds": [
                 "test"
@@ -3545,5 +3555,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "aa0742c204436495221fa7111624ac243e748fd9d0db4d4fb9c654fea6d72795",
     "crates/xtask/Cargo.toml": "e217101d9818122d7dd6056ad57f3d644b213c7c1dcc048125f68957624dcb6d"
   },
-  "layout": "97337a719565d4765b1e3bf90dca569d490297c87cfabfc1c22a047fa42eeb44"
+  "layout": "860c626ad8ca066a382f602ec5f2601687d5d7d294335082fd924d7487344c9b"
 }
