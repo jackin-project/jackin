@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jackin_core::{Sha256, Timestamp};
 
@@ -63,6 +63,10 @@ pub fn expired_balances(
 ) -> Vec<ExpiredCredit> {
     let mut losses: BTreeMap<String, ExpiredCredit> = BTreeMap::new();
     let selected = balances::selected_rows(view, true);
+    let selected_keys: BTreeSet<(&str, uuid::Uuid)> = selected
+        .iter()
+        .map(|(key, row)| (key.as_str(), row.account_id))
+        .collect();
     for (_, ((account, fetched_at, payload), _)) in bundle.selected(filter) {
         let Some(snapshot) = payload else {
             continue;
@@ -85,26 +89,19 @@ pub fn expired_balances(
                 })
                 .unwrap_or_else(|| account.id.to_string())
         };
-        for (key, resource, historical) in
-            prior
-                .chain(current)
-                .flat_map(|(key, resource, historical)| {
-                    credits::losses(resource)
-                        .into_iter()
-                        .map(move |loss| (key, loss, historical))
-                })
+        for (key, resource, historical) in prior
+            .chain(current)
+            .filter(|entry| {
+                !account.preferences.hidden.contains(entry.0)
+                    && (entry.2 || selected_keys.contains(&(entry.0, account.id)))
+            })
+            .flat_map(|(key, resource, historical)| {
+                credits::losses(resource)
+                    .into_iter()
+                    .map(move |loss| (key, loss, historical))
+            })
         {
             let resource = resource.as_ref();
-            if account.preferences.hidden.contains(key) {
-                continue;
-            }
-            if !historical
-                && !selected
-                    .iter()
-                    .any(|(name, row)| name == key && row.account_id == account.id)
-            {
-                continue;
-            }
             let Some(Note::Balance {
                 amount_at_risk_verified: true,
                 amount,

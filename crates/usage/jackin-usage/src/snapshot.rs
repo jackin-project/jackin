@@ -119,7 +119,11 @@ fn insert_balance(
         }
         credits::settle(resource, captured_at, grants_verified);
     };
-    let label = balance.label.as_deref().filter(|l| !l.trim().is_empty());
+    let label = balance
+        .label
+        .as_deref()
+        .filter(|label| !label.trim().is_empty())
+        .map(credits::truncate_label);
     if let Some(org) = claude_org {
         let is_primary = primary_org == Some(org);
         let default_label = if is_primary {

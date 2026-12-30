@@ -1265,9 +1265,11 @@ fn loss_entry(
     }
     let (wallet, kind) = credits::identity(key, resource);
     let mut entry = json!({"last_observed_at": resource["last_observed_at"].as_i64().unwrap_or(last_observed_at)});
+    if let Some(label) = resource.get("label").and_then(Value::as_str) {
+        entry["label"] = json!(credits::truncate_label(label));
+    }
     for field in [
         "kind",
-        "label",
         "available",
         "amount",
         "remaining",

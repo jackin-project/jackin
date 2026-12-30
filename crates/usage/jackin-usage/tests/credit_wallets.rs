@@ -887,6 +887,118 @@ async fn check(wallet: Wallet) -> Result<()> {
 }
 
 #[test]
+fn oversized_label_and_expired_tranches_stay_bounded_in_snapshot_and_losses() -> Result<()> {
+    use jackin_usage::accounts::{AcquisitionMode, ConnectedAccount};
+    use jackin_usage::export::snapshot_account;
+
+    let now = START;
+    let org = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let label = format!("Label X{}", "é".repeat(512 * 1024));
+    let parts: Vec<Value> = (0..256_i64)
+        .map(|index| json!({"available": 100.0, "expires_at": now - 1 - index}))
+        .collect();
+    let payload = json!({
+        "source": "browser-snapshot",
+        "identity": org,
+        "captured_at": now,
+        "grants_verified": true,
+        "balance": {
+            "available_minor": 25_600.0,
+            "currency": "USD",
+            "label": label,
+            "credit_parts": parts,
+        },
+    });
+    let (_, snapshot) = jackin_usage::snapshot::build_snapshot(
+        UsageProvider::Claude,
+        org,
+        &serde_json::to_vec(&payload)?,
+        now,
+        None,
+        Some(Uuid::parse_str(org)?),
+    )?;
+    let wallet = &snapshot["resources"]["prepaidCredits"];
+    let stored = wallet["label"].as_str().ok_or("missing label")?;
+    assert!(stored.len() <= 256, "{}", stored.len());
+    assert_eq!(stored.len(), 255);
+    assert!(stored.starts_with("Label X"));
+    assert_eq!(wallet["expired_parts"].as_array().map(Vec::len), Some(256));
+    assert!(serde_json::to_vec(&snapshot)?.len() < 128 * 1024);
+
+    let account = ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider: UsageProvider::Claude,
+        email: None,
+        email_source: None,
+        label: "Capped".into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::BrowserCapture,
+    };
+    let exported = snapshot_account(&account, Some(now), Some(&snapshot), now);
+    let losses = exported["usage"]["expired_credits"]
+        .as_array()
+        .ok_or("missing losses")?;
+    assert_eq!(losses.len(), 256);
+    let total: f64 = losses
+        .iter()
+        .filter_map(|entry| entry["available"].as_f64())
+        .sum();
+    assert_eq!(total, 25_600.0);
+    assert!(serde_json::to_vec(&exported)?.len() < 256 * 1024);
+    Ok(())
+}
+
+#[test]
+fn huge_finite_part_amounts_do_not_corrupt_credit_outputs() -> Result<()> {
+    let now = START;
+    let org = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let big = 1e308_f64;
+    let payload = json!({
+        "source": "browser-snapshot",
+        "identity": org,
+        "captured_at": now,
+        "grants_verified": true,
+        "balance": {
+            "available_minor": f64::MAX,
+            "currency": "USD",
+            "label": "Prepaid credits",
+            "credit_parts": [
+                {"available": big, "expires_at": now - 100},
+                {"available": big, "expires_at": now - 100},
+                {"available": big, "expires_at": now + 900},
+                {"available": big, "expires_at": now + 900},
+            ],
+        },
+    });
+    let (_, snapshot) = jackin_usage::snapshot::build_snapshot(
+        UsageProvider::Claude,
+        org,
+        &serde_json::to_vec(&payload)?,
+        now,
+        None,
+        Some(Uuid::parse_str(org)?),
+    )?;
+    let wallet = &snapshot["resources"]["prepaidCredits"];
+    let expired = wallet["expired_parts"]
+        .as_array()
+        .ok_or("missing expired parts")?;
+    let open = wallet["credit_parts"]
+        .as_array()
+        .ok_or("missing open parts")?;
+    assert_eq!(expired.len(), 1);
+    assert_eq!(open.len(), 1);
+    for part in expired.iter().chain(open) {
+        assert!(part["available"].is_number(), "{part}");
+        assert!(
+            part["available"].as_f64().is_some_and(f64::is_finite),
+            "{part}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn oversized_expired_tranche_list_is_capped_preserving_lost_total() -> Result<()> {
     use jackin_usage::accounts::{AcquisitionMode, ConnectedAccount};
     use jackin_usage::export::snapshot_account;

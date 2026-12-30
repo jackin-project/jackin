@@ -18,6 +18,29 @@ const SETTLED_AT: &str = "dates_settled_at";
 const LINK: &str = "subscription_api_credit";
 const ROUNDING: f64 = 1e-6;
 pub(crate) const MAX_CREDIT_PARTS: usize = 256;
+pub(crate) const MAX_LABEL_BYTES: usize = 256;
+
+pub(crate) fn truncate_label(value: &str) -> &str {
+    if value.len() <= MAX_LABEL_BYTES {
+        return value;
+    }
+    let mut end = MAX_LABEL_BYTES;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+pub(crate) fn add_finite(left: f64, right: f64) -> f64 {
+    let sum = left + right;
+    if sum.is_finite() {
+        sum
+    } else if sum.is_nan() || sum.is_sign_negative() {
+        f64::MIN
+    } else {
+        f64::MAX
+    }
+}
 
 type Parts = BTreeMap<i64, f64>;
 type Dates = BTreeSet<i64>;
@@ -107,7 +130,8 @@ fn amounts(list: &Value) -> Parts {
         if let Some(at) = part["expires_at"].as_i64()
             && let Some(amount) = part["available"].as_f64().filter(|amount| *amount > 0.0)
         {
-            *parts.entry(at).or_default() += amount;
+            let total = parts.entry(at).or_default();
+            *total = add_finite(*total, amount);
         }
     }
     parts
@@ -135,7 +159,7 @@ fn cap_expired(parts: &mut Parts, limit: usize) {
         return;
     };
     for (_, amount) in iter.by_ref().take(coalesce.saturating_sub(1)) {
-        first_amount += amount;
+        first_amount = add_finite(first_amount, amount);
     }
     let mut capped = Parts::new();
     capped.insert(first_at, first_amount);
@@ -158,11 +182,13 @@ pub(crate) fn bound_raw_parts(parts: Vec<Value>, at: i64) -> Vec<Value> {
         };
         match part["available"].as_f64() {
             Some(amount) if amount > 0.0 => {
-                if date <= at {
-                    *expired.entry(date).or_default() += amount;
+                let bucket = if date <= at {
+                    expired.entry(date)
                 } else {
-                    *open.entry(date).or_default() += amount;
-                }
+                    open.entry(date)
+                };
+                let total = bucket.or_default();
+                *total = add_finite(*total, amount);
             }
             None if date > at => {
                 unknown.insert(date);
@@ -251,7 +277,9 @@ pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
         .filter(|(date, _)| **date > at)
         .map(|(date, amount)| (*date, *amount))
         .collect();
-    let sum: f64 = open.values().sum();
+    let sum = open
+        .values()
+        .fold(0.0, |total, amount| add_finite(total, *amount));
     let open_overflow = open.len() > MAX_CREDIT_PARTS;
     if !open_overflow && total > 0.0 && sum < total - ROUNDING {
         let nothing_open = open.is_empty() && unknown.is_empty();
@@ -451,6 +479,38 @@ pub(crate) fn wallets_at(snapshot: &Value, provider: UsageProvider, now: i64) ->
     projected
 }
 
+fn loss_template(resource: &Value) -> Value {
+    let mut template = serde_json::Map::new();
+    for field in [
+        "kind",
+        "unit",
+        "currency",
+        "exponent",
+        "amount",
+        "remaining",
+        "fetched_at",
+        "captured_at",
+        "last_observed_at",
+        "usd",
+        "credit_wallet",
+    ] {
+        if let Some(value) = resource.get(field).filter(|value| match value {
+            Value::String(value) => value.len() <= MAX_LABEL_BYTES,
+            Value::Number(_) => true,
+            _ => false,
+        }) {
+            template.insert(field.to_owned(), value.clone());
+        }
+    }
+    if let Some(label) = resource.get("label").and_then(Value::as_str) {
+        template.insert(
+            "label".to_owned(),
+            Value::String(truncate_label(label).to_owned()),
+        );
+    }
+    Value::Object(template)
+}
+
 pub(crate) fn losses(resource: &Value) -> Vec<Cow<'_, Value>> {
     let mut rows = vec![Cow::Borrowed(resource)];
     let Some(parts) = resource[EXPIRED]
@@ -459,18 +519,7 @@ pub(crate) fn losses(resource: &Value) -> Vec<Cow<'_, Value>> {
     else {
         return rows;
     };
-    let mut template = resource.clone();
-    remove(
-        &mut template,
-        &[
-            PARTS,
-            EXPIRED,
-            UNVERIFIED,
-            "next_expires_at",
-            KNOWN_DATES,
-            SETTLED_AT,
-        ],
-    );
+    let template = loss_template(resource);
     for (at, amount) in parts
         .iter()
         .take(MAX_CREDIT_PARTS)

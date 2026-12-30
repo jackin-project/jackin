@@ -212,16 +212,21 @@ fn openai_grant_remaining(value: &Value) -> Option<f64> {
 fn rounded_openai_parts(known: BTreeMap<i64, f64>, currency: &str) -> Vec<Value> {
     let mut total = 0.0;
     let mut allocated = 0.0;
-    known
-        .into_iter()
-        .map(|(at, remaining)| {
-            total += remaining;
-            let rounded = scale_to_minor(total, currency);
-            let part = json!({"expires_at": at, "available": rounded - allocated});
-            allocated = rounded;
-            part
-        })
-        .collect()
+    let mut parts = Vec::new();
+    for (at, remaining) in known {
+        total = crate::credits::add_finite(total, remaining);
+        let scaled = scale_to_minor(total, currency);
+        let rounded = if scaled.is_finite() { scaled } else { f64::MAX };
+        let available = rounded - allocated;
+        let available = if available.is_finite() {
+            available
+        } else {
+            0.0
+        };
+        parts.push(json!({"expires_at": at, "available": available}));
+        allocated = rounded;
+    }
+    parts
 }
 
 fn openai_credit_parts(grants: &[Value], currency: &str, now: i64) -> Vec<Value> {
@@ -247,11 +252,13 @@ fn openai_credit_parts(grants: &[Value], currency: &str, now: i64) -> Vec<Value>
             continue;
         }
         if let Some(remaining) = remaining {
-            if at <= now {
-                *expired.entry(at).or_default() += remaining;
+            let bucket = if at <= now {
+                expired.entry(at)
             } else {
-                *open.entry(at).or_default() += remaining;
-            }
+                open.entry(at)
+            };
+            let total = bucket.or_default();
+            *total = crate::credits::add_finite(*total, remaining);
         } else {
             parts.push(json!({"expires_at": at, "available": null}));
         }

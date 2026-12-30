@@ -431,13 +431,14 @@ async fn read_listed(
     let mut any_found = false;
     let mut all_not_found = !orgs.is_empty();
     for (index, (org, name)) in orgs.iter().enumerate() {
-        let label = if index == 0 {
+        let raw_label = if index == 0 {
             "Prepaid credits".to_owned()
         } else if name.is_empty() {
             format!("Prepaid · {org}")
         } else {
             format!("Prepaid · {name}")
         };
+        let label = credits::truncate_label(&raw_label).to_owned();
         match fetch_prepaid(ctx, out, &keys[index], *org, index == 0, &label).await? {
             PrepaidOutcome::Found => {
                 any_found = true;
@@ -500,7 +501,7 @@ fn organizations(body: &Value) -> Vec<(uuid::Uuid, String)> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        out.push((id, name));
+        out.push((id, credits::truncate_label(&name).to_owned()));
     }
     out
 }
