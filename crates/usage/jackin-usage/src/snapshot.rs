@@ -109,7 +109,13 @@ fn insert_balance(
     let currency = balance.currency.trim().to_ascii_uppercase();
     let settle = |resource: &mut Value| {
         if let Some(parts) = &balance.credit_parts {
-            resource["credit_parts"] = json!(parts);
+            let raw = serde_json::to_value(parts).unwrap_or(Value::Null);
+            resource["credit_parts"] = match raw {
+                Value::Array(parts) => {
+                    json!(credits::bound_raw_parts(parts, captured_at))
+                }
+                raw => raw,
+            };
         }
         credits::settle(resource, captured_at, grants_verified);
     };

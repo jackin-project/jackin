@@ -639,7 +639,7 @@ fn prepaid(body: &Value, label: &str, now: i64) -> Option<(Value, bool)> {
         resource["expires_at"] = json!(date);
     }
     if has_list {
-        resource["credit_parts"] = json!(parts);
+        resource["credit_parts"] = json!(credits::bound_raw_parts(parts, now));
     }
     credits::settle(&mut resource, now, grants_read);
     if let Some(credit) = subscription_tranche(&tranches, &currency, now) {

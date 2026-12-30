@@ -886,6 +886,115 @@ async fn check(wallet: Wallet) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn oversized_expired_tranche_list_is_capped_preserving_lost_total() -> Result<()> {
+    use jackin_usage::accounts::{AcquisitionMode, ConnectedAccount};
+    use jackin_usage::export::snapshot_account;
+
+    let now = START;
+    let org = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let parts: Vec<Value> = (0..300_i64)
+        .map(|index| json!({"available": 100.0, "expires_at": now - 1 - index}))
+        .collect();
+    let payload = json!({
+        "source": "browser-snapshot",
+        "identity": org,
+        "captured_at": now,
+        "grants_verified": true,
+        "balance": {
+            "available_minor": 30_000.0,
+            "currency": "USD",
+            "label": "Prepaid credits",
+            "credit_parts": parts,
+        },
+    });
+    let (_, snapshot) = jackin_usage::snapshot::build_snapshot(
+        UsageProvider::Claude,
+        org,
+        &serde_json::to_vec(&payload)?,
+        now,
+        None,
+        Some(Uuid::parse_str(org)?),
+    )?;
+    let wallet = &snapshot["resources"]["prepaidCredits"];
+    let expired = wallet["expired_parts"]
+        .as_array()
+        .ok_or("missing expired parts")?;
+    assert_eq!(expired.len(), 256);
+    assert_eq!(expired[0]["expires_at"], now - 300);
+    let total: f64 = expired
+        .iter()
+        .filter_map(|part| part["available"].as_f64())
+        .sum();
+    assert_eq!(total, 30_000.0);
+
+    let account = ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider: UsageProvider::Claude,
+        email: None,
+        email_source: None,
+        label: "Capped".into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::BrowserCapture,
+    };
+    let exported = snapshot_account(&account, Some(now), Some(&snapshot), now);
+    let losses = exported["usage"]["expired_credits"]
+        .as_array()
+        .ok_or("missing losses")?;
+    assert_eq!(losses.len(), 256);
+    let exported_total: f64 = losses
+        .iter()
+        .filter_map(|entry| entry["available"].as_f64())
+        .sum();
+    assert_eq!(exported_total, 30_000.0);
+    Ok(())
+}
+
+#[test]
+fn oversized_open_tranche_list_is_marked_unverified_and_capped() -> Result<()> {
+    let now = START;
+    let org = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let parts: Vec<Value> = (0..300_i64)
+        .map(|index| json!({"available": 100.0, "expires_at": now + 1 + index}))
+        .collect();
+    let payload = json!({
+        "source": "browser-snapshot",
+        "identity": org,
+        "captured_at": now,
+        "grants_verified": true,
+        "balance": {
+            "available_minor": 30_000.0,
+            "currency": "USD",
+            "label": "Prepaid credits",
+            "credit_parts": parts,
+        },
+    });
+    let (_, snapshot) = jackin_usage::snapshot::build_snapshot(
+        UsageProvider::Claude,
+        org,
+        &serde_json::to_vec(&payload)?,
+        now,
+        None,
+        Some(Uuid::parse_str(org)?),
+    )?;
+    let wallet = &snapshot["resources"]["prepaidCredits"];
+    assert_eq!(wallet["amount_at_risk_verified"], false);
+    assert_eq!(wallet["expires_at"], now + 1);
+    let known = wallet["known_dates"]
+        .as_array()
+        .ok_or("missing known dates")?;
+    assert_eq!(known.len(), 256);
+    assert_eq!(known[0], now + 1);
+    assert_eq!(known[255], now + 256);
+    assert!(
+        wallet["credit_parts"]
+            .as_array()
+            .is_none_or(|parts| parts.len() <= 256)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn every_wallet_keeps_its_total_dates_and_losses_through_every_reading() -> Result<()> {
     let mut failures = Vec::new();

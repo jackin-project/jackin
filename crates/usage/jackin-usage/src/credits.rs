@@ -17,6 +17,7 @@ const KNOWN_DATES: &str = "known_dates";
 const SETTLED_AT: &str = "dates_settled_at";
 const LINK: &str = "subscription_api_credit";
 const ROUNDING: f64 = 1e-6;
+pub(crate) const MAX_CREDIT_PARTS: usize = 256;
 
 type Parts = BTreeMap<i64, f64>;
 type Dates = BTreeSet<i64>;
@@ -119,6 +120,76 @@ fn listed(parts: &Parts) -> Value {
         .collect()
 }
 
+fn cap_expired(parts: &mut Parts, limit: usize) {
+    if parts.len() <= limit {
+        return;
+    }
+    if limit == 0 {
+        parts.clear();
+        return;
+    }
+    let keep = limit - 1;
+    let coalesce = parts.len() - keep;
+    let mut iter = std::mem::take(parts).into_iter();
+    let Some((first_at, mut first_amount)) = iter.next() else {
+        return;
+    };
+    for (_, amount) in iter.by_ref().take(coalesce.saturating_sub(1)) {
+        first_amount += amount;
+    }
+    let mut capped = Parts::new();
+    capped.insert(first_at, first_amount);
+    for (at, amount) in iter {
+        capped.insert(at, amount);
+    }
+    *parts = capped;
+}
+
+pub(crate) fn bound_raw_parts(parts: Vec<Value>, at: i64) -> Vec<Value> {
+    if parts.len() <= MAX_CREDIT_PARTS {
+        return parts;
+    }
+    let mut expired = Parts::new();
+    let mut open = Parts::new();
+    let mut unknown = Dates::new();
+    for part in parts {
+        let Some(date) = part["expires_at"].as_i64() else {
+            continue;
+        };
+        match part["available"].as_f64() {
+            Some(amount) if amount > 0.0 => {
+                if date <= at {
+                    *expired.entry(date).or_default() += amount;
+                } else {
+                    *open.entry(date).or_default() += amount;
+                }
+            }
+            None if date > at => {
+                unknown.insert(date);
+            }
+            _ => {}
+        }
+    }
+    cap_expired(&mut expired, MAX_CREDIT_PARTS);
+    let mut bounded: Vec<Value> = listed(&expired).as_array().cloned().unwrap_or_default();
+    let open_len = open.len();
+    let open: Parts = open
+        .into_iter()
+        .take(if open_len > MAX_CREDIT_PARTS {
+            MAX_CREDIT_PARTS + 1
+        } else {
+            MAX_CREDIT_PARTS
+        })
+        .collect();
+    if !open.is_empty() {
+        bounded.extend(listed(&open).as_array().cloned().unwrap_or_default());
+    }
+    for date in unknown.into_iter().take(MAX_CREDIT_PARTS) {
+        bounded.push(json!({"available": null, "expires_at": date}));
+    }
+    bounded
+}
+
 fn remove(balance: &mut Value, fields: &[&str]) {
     if let Some(entries) = balance.as_object_mut() {
         for field in fields {
@@ -135,12 +206,13 @@ fn set_date(balance: &mut Value, at: Option<i64>) {
 
 fn set_unverified(balance: &mut Value, dates: &Dates) {
     remove(balance, &[UNVERIFIED, KNOWN_DATES]);
-    set_date(balance, dates.first().copied());
-    if !dates.is_empty() {
+    let bounded: Dates = dates.iter().copied().take(MAX_CREDIT_PARTS).collect();
+    set_date(balance, bounded.first().copied());
+    if !bounded.is_empty() {
         balance[UNVERIFIED] = json!(false);
     }
-    if dates.len() > 1 {
-        balance[KNOWN_DATES] = json!(dates);
+    if bounded.len() > 1 {
+        balance[KNOWN_DATES] = json!(bounded);
     }
 }
 
@@ -180,12 +252,17 @@ pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
         .map(|(date, amount)| (*date, *amount))
         .collect();
     let sum: f64 = open.values().sum();
-    if total > 0.0 && sum < total - ROUNDING {
+    let open_overflow = open.len() > MAX_CREDIT_PARTS;
+    if !open_overflow && total > 0.0 && sum < total - ROUNDING {
         let nothing_open = open.is_empty() && unknown.is_empty();
         unknown
             .extend(stated.filter(|date| !open.contains_key(date) && (*date > at || nothing_open)));
     }
-    if unknown.is_empty() && sum <= total + ROUNDING {
+    if open_overflow {
+        parts.retain(|date, _| *date <= at);
+        unknown.extend(open.keys().take(MAX_CREDIT_PARTS).copied());
+        set_unverified(balance, &unknown);
+    } else if unknown.is_empty() && sum <= total + ROUNDING {
         set_date(balance, open.keys().next().copied());
     } else {
         parts.retain(|date, _| *date <= at);
@@ -197,6 +274,7 @@ pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
         balance[PARTS] = listed(&current);
     }
     if !parts.is_empty() {
+        cap_expired(&mut parts, MAX_CREDIT_PARTS);
         balance[EXPIRED] = listed(&parts);
     }
 }
@@ -235,6 +313,7 @@ pub(crate) fn join(
                 .filter(|date| settled_at.is_none_or(|settled| **date > settled)),
         );
     }
+    cap_expired(&mut parts, MAX_CREDIT_PARTS);
     remove(balance, &[PARTS]);
     if !parts.is_empty() {
         balance[PARTS] = listed(&parts);
@@ -253,7 +332,18 @@ pub(crate) fn join(
 
 fn split(row: &mut Value, now: i64) {
     let mut expired = amounts(&row[PARTS]);
-    let open = expired.split_off(&now.saturating_add(1));
+    let mut open = expired.split_off(&now.saturating_add(1));
+    if open.len() > MAX_CREDIT_PARTS {
+        let known: Dates = if is_verified(row) {
+            open.keys().take(MAX_CREDIT_PARTS).copied().collect()
+        } else {
+            let mut known = dates(row);
+            known.extend(open.keys().take(MAX_CREDIT_PARTS).copied());
+            known
+        };
+        set_unverified(row, &known);
+        open.clear();
+    }
     if is_verified(row) {
         if row[PARTS].is_array() {
             let whole = expired
@@ -280,6 +370,7 @@ fn split(row: &mut Value, now: i64) {
         }
     }
     expired.append(&mut amounts(&row[EXPIRED]));
+    cap_expired(&mut expired, MAX_CREDIT_PARTS);
     remove(row, &[PARTS, KNOWN_DATES, SETTLED_AT]);
     if !open.is_empty() {
         row[PARTS] = listed(&open);
@@ -362,14 +453,30 @@ pub(crate) fn wallets_at(snapshot: &Value, provider: UsageProvider, now: i64) ->
 
 pub(crate) fn losses(resource: &Value) -> Vec<Cow<'_, Value>> {
     let mut rows = vec![Cow::Borrowed(resource)];
-    for (at, amount) in resource[EXPIRED]
+    let Some(parts) = resource[EXPIRED]
         .as_array()
-        .into_iter()
-        .flatten()
+        .filter(|parts| !parts.is_empty())
+    else {
+        return rows;
+    };
+    let mut template = resource.clone();
+    remove(
+        &mut template,
+        &[
+            PARTS,
+            EXPIRED,
+            UNVERIFIED,
+            "next_expires_at",
+            KNOWN_DATES,
+            SETTLED_AT,
+        ],
+    );
+    for (at, amount) in parts
+        .iter()
+        .take(MAX_CREDIT_PARTS)
         .filter_map(|part| Some((part["expires_at"].as_i64()?, part["available"].as_f64()?)))
     {
-        let mut loss = resource.clone();
-        remove(&mut loss, &[PARTS, EXPIRED, UNVERIFIED, "next_expires_at"]);
+        let mut loss = template.clone();
         loss["available"] = json!(amount);
         loss["expires_at"] = json!(at);
         rows.push(Cow::Owned(loss));

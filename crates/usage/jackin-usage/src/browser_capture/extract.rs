@@ -398,7 +398,10 @@ pub fn extract_openai_platform(
         return parse_error("OpenAI credit grants balance is out of range");
     }
     let grants = value["grants"].as_array();
-    let credit_parts = openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency, now);
+    let credit_parts = crate::credits::bound_raw_parts(
+        openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency, now),
+        now,
+    );
     let expires_at = credit_parts
         .iter()
         .filter_map(|part| part["expires_at"].as_i64())
@@ -690,6 +693,7 @@ pub fn extract_google_cloud_billing(
             (amount > 0.0).then(|| json!({"available": amount, "expires_at": at}))
         })
         .collect();
+    let parts = crate::credits::bound_raw_parts(parts, now);
     let trial_active = snapshot.trial_active.unwrap_or(false);
     let label = snapshot
         .label
