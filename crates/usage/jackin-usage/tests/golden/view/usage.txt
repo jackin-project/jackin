@@ -58,6 +58,8 @@ Claude                                                                2 accounts
     ├─ Fable weekly  ░░░░░░░░   0% used  2d 15h  Fri 14:00
     ├─ Weekly reset  1 ready             16d 6h  11 Dec
     └─ Fable reset   2 ready               104d  9 Mar 2027
+      API credits    200 USD monthly
+                     not known, look at claude.ai Settings > Billing
 
   work2@example.com                                  stale · fetched 13h 57m ago
     Ultra
@@ -67,6 +69,8 @@ Claude                                                                2 accounts
                      0 of 20 SGD used · 20 SGD left
     ├─ Weekly reset  1 ready             16d 6h  11 Dec
     └─ Fable reset   1 ready               104d  9 Mar 2027
+      API credits    200 USD monthly
+                     not known, look at claude.ai Settings > Billing
 
 OpenAI                                                                2 accounts
   work@example.com                                   stale · fetched 13h 57m ago

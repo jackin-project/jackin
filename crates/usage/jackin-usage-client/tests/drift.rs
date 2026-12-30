@@ -17,10 +17,10 @@ use jackin_usage::view::{
     SpendPriorityStep, SpendRoute, StartState, Tone, WindowPoint,
 };
 use jackin_usage_client::{
-    AccountDetails, Acquisition, ClientError, ExpectedMark as ClientExpectedMark,
+    AccountDetails, Acquisition, ClientError, CreditPart, ExpectedMark as ClientExpectedMark,
     ExpectedReset as ClientExpectedReset, FailureKind, Freshness, HintForm,
     HintKind as ClientHintKind, HintStatus as ClientHintStatus, HintTime as ClientHintTime,
-    KeyType, ObservedReset as ClientObservedReset, Outcome, ProviderId, Recovery,
+    KeyType, Number, ObservedReset as ClientObservedReset, Outcome, ProviderId, Recovery,
     ResetCause as ClientResetCause, SUPPORTED_SCHEMA, SkipReason as ClientSkipReason, Snapshot,
     SpendKind, SpendRoute as ClientSpendRoute, StartState as ClientStartState, UnixSeconds,
     decode_details, decode_snapshot,
@@ -1178,5 +1178,264 @@ fn a_later_word_about_a_reset_is_kept_as_unknown() -> Result<(), ClientError> {
         snapshot.expected_resets[0].status,
         ClientHintStatus::Unknown("later".into())
     );
+    Ok(())
+}
+
+#[test]
+fn claude_subscription_credit_and_balance_advice_round_trip() -> Result<(), ClientError> {
+    let account = connected(UsageProvider::Claude, "example");
+    let snapshot = serde_json::json!({
+        "plan":"Ultra · Individual org",
+        "prepaidReadAt": 2_000,
+        "resources":{
+            "prepaidCredits":{"kind":"balance","unit":"usd","exponent":2,"available":2500,
+                "expires_at": 345_600,
+                "subscription_api_credit":{"remaining_minor":2500,"expires_at":345_600}},
+            "prepaidCredits/other":{"kind":"balance","unit":"usd","exponent":2,"available":1000,
+                "expires_at": 5_000, "captured_at": 170_000},
+            "prepaidCredits/uncertain":{"kind":"balance","unit":"usd","exponent":2,"available":500,
+                "expires_at": 260_000, "amount_at_risk_verified":false}
+        }
+    });
+    let exported = jackin_usage::export::export_account(
+        &account,
+        Some(172_800),
+        Some(&snapshot),
+        LastOutcome::Ok,
+        172_800,
+    );
+    let public = exported
+        .usage
+        .as_ref()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing exported usage".into(),
+        })?;
+    assert_eq!(
+        public["resources"]["prepaidCredits/uncertain"]["amount_at_risk_verified"],
+        false
+    );
+    let usage =
+        only_account(report(vec![exported]))?
+            .usage
+            .ok_or_else(|| ClientError::Internal {
+                detail: "missing Claude usage".into(),
+            })?;
+    let credit = usage
+        .subscription_api_credit
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing subscription credit".into(),
+        })?;
+    assert_eq!(credit.linked, Some(true));
+    assert_eq!(credit.monthly_usd, Some(200));
+    assert_eq!(credit.remaining_usd, Some(25.0));
+    assert_eq!(credit.expires_at.map(UnixSeconds::get), Some(345_600));
+    assert_eq!(credit.fetched_at.map(UnixSeconds::get), Some(2_000));
+    assert!(credit.guidance.is_none());
+    let balance = |key: &str| {
+        usage
+            .resources
+            .iter()
+            .find_map(|resource| match &resource.reading {
+                jackin_usage_client::Reading::Balance(balance) if resource.key == key => {
+                    Some(balance)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| ClientError::Internal {
+                detail: format!("missing {key}"),
+            })
+    };
+    let subscription = usage
+        .credit_balances
+        .iter()
+        .find_map(|reading| match reading {
+            jackin_usage_client::Reading::Balance(balance)
+                if balance.label.as_deref() == Some("Subscription API credits") =>
+            {
+                Some(balance)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing subscription credit balance".into(),
+        })?;
+    assert_eq!(subscription.needs_attention, Some(true));
+    assert_eq!(subscription.per_day, Some(12.5));
+    assert_eq!(subscription.age_seconds, Some(170_800));
+    assert!(
+        subscription
+            .renew_command
+            .as_deref()
+            .is_some_and(|cmd| cmd.starts_with("jackin "))
+    );
+    assert_eq!(subscription.lost, None);
+    assert_eq!(
+        balance("prepaidCredits/uncertain")?.amount_at_risk_verified,
+        Some(false)
+    );
+    assert_eq!(balance("prepaidCredits/uncertain")?.per_day, None);
+    assert_eq!(
+        balance("prepaidCredits/other")?.amount_at_risk_verified,
+        None
+    );
+    assert_eq!(balance("prepaidCredits/other")?.lost, Some(true));
+    assert_eq!(balance("prepaidCredits/other")?.age_seconds, None);
+
+    let mut ambiguous = snapshot;
+    ambiguous["resources"]["prepaidCredits/other"]["subscription_api_credit"] =
+        serde_json::json!({"remaining_minor":1000,"expires_at":5000});
+    let exported = jackin_usage::export::export_account(
+        &account,
+        Some(172_800),
+        Some(&ambiguous),
+        LastOutcome::Ok,
+        172_800,
+    );
+    let credit = only_account(report(vec![exported]))?
+        .usage
+        .and_then(|usage| usage.subscription_api_credit)
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing ambiguous credit".into(),
+        })?;
+    assert_eq!(credit.linked, None);
+    assert_eq!(credit.remaining_usd, None);
+    assert_eq!(credit.expires_at, None);
+    assert_eq!(
+        credit.guidance.as_deref(),
+        Some("not known, look at claude.ai Settings > Billing")
+    );
+    Ok(())
+}
+
+#[test]
+fn credit_wallet_expiry_parts_and_expired_credits_round_trip() -> Result<(), ClientError> {
+    use jackin_usage::export::export_account;
+
+    let account = connected(UsageProvider::Claude, "claude-credit");
+    let snapshot = serde_json::json!({
+        "prepaidPrimary": "11111111-1111-4111-8111-111111111111",
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "unit": "usd",
+                "exponent": 2,
+                "available": 1000,
+                "amount_at_risk_verified": false,
+                "known_dates": [1_500, 2_500],
+                "expires_at": 1_500
+            },
+            "prepaidCredits/22222222-2222-4222-8222-222222222222": {
+                "kind": "balance",
+                "unit": "usd",
+                "exponent": 2,
+                "available": 1000,
+                "credit_parts": [{"available": 1000, "expires_at": 2_500}],
+                "expires_at": 2_500
+            },
+            "prepaidCredits/33333333-3333-4333-8333-333333333333": {
+                "kind": "balance",
+                "unit": "usd",
+                "exponent": 2,
+                "available": 500,
+                "credit_parts": [{"available": 500, "expires_at": 1_500}],
+                "expires_at": 1_500
+            }
+        }
+    });
+    let exported = export_account(
+        &account,
+        Some(1_000),
+        Some(&snapshot),
+        LastOutcome::Ok,
+        2_000,
+    );
+    let public = exported
+        .usage
+        .as_ref()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing exported usage".into(),
+        })?;
+    assert_eq!(
+        public["resources"]["prepaidCredits"]["next_expires_at"],
+        2_500
+    );
+    let credit_parts = public["credit_balances"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|reading| reading.get("parts").and_then(serde_json::Value::as_array))
+        .collect::<Vec<_>>();
+    assert_eq!(credit_parts.len(), 1);
+    assert_eq!(credit_parts[0].len(), 1);
+    assert_eq!(credit_parts[0][0]["available"].as_f64(), Some(1_000.0));
+    assert_eq!(credit_parts[0][0]["expires_at"].as_i64(), Some(2_500));
+    let expired = public["expired_credits"]
+        .as_array()
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing expired credits".into(),
+        })?;
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0]["lost"], true);
+    assert_eq!(expired[0]["available"].as_f64(), Some(500.0));
+    assert_eq!(expired[0]["expires_at"].as_i64(), Some(1_500));
+
+    let usage =
+        only_account(report(vec![exported]))?
+            .usage
+            .ok_or_else(|| ClientError::Internal {
+                detail: "missing Claude usage".into(),
+            })?;
+    let primary = usage
+        .resources
+        .iter()
+        .find_map(|resource| match &resource.reading {
+            jackin_usage_client::Reading::Balance(balance) if resource.key == "prepaidCredits" => {
+                Some(balance)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing primary balance".into(),
+        })?;
+    assert_eq!(primary.expires_at, vec![UnixSeconds::new(1_500)]);
+    assert_eq!(primary.next_expires_at, Some(UnixSeconds::new(2_500)));
+    let parts = usage
+        .credit_balances
+        .iter()
+        .find_map(|reading| match reading {
+            jackin_usage_client::Reading::Balance(balance) if !balance.parts.is_empty() => {
+                Some(balance)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| ClientError::Internal {
+            detail: "missing balance parts".into(),
+        })?;
+    assert_eq!(
+        parts.parts,
+        vec![CreditPart {
+            available: Some(Number {
+                value: 1_000.0,
+                exact: None,
+            }),
+            expires_at: UnixSeconds::new(2_500),
+        }]
+    );
+    assert_eq!(usage.expired_credits.len(), 1);
+    match &usage.expired_credits[0] {
+        jackin_usage_client::Reading::Balance(balance) => {
+            assert_eq!(balance.lost, Some(true));
+            assert_eq!(balance.expires_at, vec![UnixSeconds::new(1_500)]);
+            assert_eq!(
+                balance.available.as_ref().map(|number| number.value),
+                Some(500.0)
+            );
+        }
+        other => {
+            return Err(ClientError::Internal {
+                detail: format!("expired credit is not a balance: {other:?}"),
+            });
+        }
+    }
     Ok(())
 }

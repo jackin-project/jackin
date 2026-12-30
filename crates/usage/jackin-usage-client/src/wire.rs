@@ -145,7 +145,30 @@ pub(crate) enum OneOrMany {
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct SubscriptionCredit {
+    pub(crate) linked: Option<bool>,
+    pub(crate) monthly_usd: Option<u16>,
+    pub(crate) remaining_usd: Option<f64>,
+    pub(crate) expires_at: Option<i64>,
+    pub(crate) fetched_at: Option<i64>,
+    pub(crate) guidance: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct CreditPart {
+    pub(crate) available: Option<Num>,
+    pub(crate) expires_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Usage {
+    #[serde(default)]
+    pub(crate) credit_balances: Vec<Reading>,
+    #[serde(default)]
+    pub(crate) expired_credits: Vec<Reading>,
+    pub(crate) subscription_api_credit: Option<SubscriptionCredit>,
     pub(crate) plan: Option<String>,
     #[serde(default)]
     pub(crate) resources: BTreeMap<String, Reading>,
@@ -240,6 +263,12 @@ impl<'de> Deserialize<'de> for Reading {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Fields {
     pub(crate) kind: Kind,
+    pub(crate) amount_at_risk_verified: Option<bool>,
+    pub(crate) needs_attention: Option<bool>,
+    pub(crate) per_day: Option<f64>,
+    pub(crate) age_seconds: Option<i64>,
+    pub(crate) renew_command: Option<String>,
+    pub(crate) lost: Option<bool>,
     pub(crate) unit: Option<String>,
     pub(crate) used: Option<Num>,
     pub(crate) limit: Option<Num>,
@@ -257,6 +286,8 @@ pub(crate) struct Fields {
     pub(crate) resets_at: Option<i64>,
     pub(crate) window_seconds: Option<i64>,
     pub(crate) expires_at: Option<OneOrMany>,
+    pub(crate) next_expires_at: Option<i64>,
+    pub(crate) parts: Option<Vec<CreditPart>>,
     pub(crate) exponent: Option<i32>,
     pub(crate) currency: Option<String>,
     pub(crate) usd: Option<f64>,

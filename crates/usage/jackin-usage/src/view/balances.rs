@@ -8,7 +8,8 @@ use jackin_core::Timestamp;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
-use crate::state::LastOutcome;
+use crate::credits;
+use crate::state::{AcquisitionMode, LastOutcome};
 
 use super::accounts;
 use super::card::{self, card as render_account_card};
@@ -21,6 +22,7 @@ use super::text::{self, DAY, DeadlineKind};
 
 pub const BALANCES_MIN_WIDTH: u16 = 120;
 const MAX_BALANCES_WIDTH: usize = 140;
+pub const MAX_BALANCE_RESOURCES: usize = 256;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BalanceRow {
@@ -40,9 +42,13 @@ pub struct BalanceRow {
     pub in_tone: Tone,
     pub date_text: String,
     pub date_tone: Tone,
+    pub date_spans: Vec<Span>,
     pub updated: String,
     pub updated_tone: Tone,
     pub expires_at: Option<Timestamp>,
+    pub next_expires_at: Option<Timestamp>,
+    pub amount_at_risk_verified: bool,
+    pub parts: Vec<String>,
     pub matched_profiles: Vec<MatchedLocalProfile>,
 }
 
@@ -56,10 +62,77 @@ fn org_id(account: &AccountQuota) -> Option<String> {
 }
 
 type AccountRank = (bool, bool, Option<i64>, Reverse<usize>);
+type RowRank = (bool, Option<i64>, bool, Option<i64>, Reverse<usize>);
+type RowIdentity = (Option<String>, String);
+type RowSlot = (String, RowIdentity, RowRank, BalanceRow);
 
-struct RankedBalance {
-    rank: AccountRank,
+#[derive(Default)]
+struct RowBucket {
+    slots: Vec<RowSlot>,
+    by_identity: BTreeMap<RowIdentity, usize>,
+    by_raw: BTreeMap<String, Vec<usize>>,
+}
+
+impl RowBucket {
+    fn find(&self, key: &str, identity: &RowIdentity) -> Option<usize> {
+        if let Some(&index) = self.by_identity.get(identity) {
+            return Some(index);
+        }
+        self.by_raw
+            .get(key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .find(|&index| {
+                let (_, known, _, _) = &self.slots[index];
+                known.0.is_none() || identity.0.is_none() || known.0 == identity.0
+            })
+    }
+
+    fn insert(&mut self, key: String, identity: RowIdentity, rank: RowRank, row: BalanceRow) {
+        let index = self.slots.len();
+        self.by_identity.insert(identity.clone(), index);
+        self.by_raw.entry(key.clone()).or_default().push(index);
+        self.slots.push((key, identity, rank, row));
+    }
+
+    fn remove_raw(&mut self, raw: &str, index: usize) {
+        if let Some(indices) = self.by_raw.get_mut(raw) {
+            indices.retain(|&slot| slot != index);
+            if indices.is_empty() {
+                self.by_raw.remove(raw);
+            }
+        }
+    }
+}
+
+fn merge_row(
+    bucket: &mut RowBucket,
+    key: String,
+    identity: RowIdentity,
+    rank: RowRank,
     row: BalanceRow,
+) {
+    let Some(index) = bucket.find(&key, &identity) else {
+        bucket.insert(key, identity, rank, row);
+        return;
+    };
+    if bucket.slots[index].1.0.is_none() && identity.0.is_some() {
+        let old_identity = std::mem::replace(&mut bucket.slots[index].1, identity.clone());
+        if bucket.by_identity.get(&old_identity) == Some(&index) {
+            bucket.by_identity.remove(&old_identity);
+        }
+        bucket.by_identity.insert(identity, index);
+    }
+    if rank > bucket.slots[index].2 {
+        let old_raw = std::mem::replace(&mut bucket.slots[index].0, key.clone());
+        if old_raw != key {
+            bucket.remove_raw(&old_raw, index);
+            bucket.by_raw.entry(key).or_default().push(index);
+        }
+        bucket.slots[index].2 = rank;
+        bucket.slots[index].3 = row;
+    }
 }
 
 fn account_rank(account: &AccountQuota, index: usize) -> AccountRank {
@@ -71,7 +144,7 @@ fn account_rank(account: &AccountQuota, index: usize) -> AccountRank {
     )
 }
 
-fn duplicate_cluster(account: &AccountQuota) -> Option<Uuid> {
+pub(super) fn duplicate_cluster(account: &AccountQuota) -> Option<Uuid> {
     account
         .is_duplicate()
         .then(|| {
@@ -107,14 +180,20 @@ fn build_balance_row(
     group: &ProviderGroup,
     account: &AccountQuota,
     note: &Note,
-) -> Option<(String, BalanceRow)> {
+) -> Option<(String, (Option<String>, String), BalanceRow)> {
     let Note::Balance {
+        observed,
         key,
         label,
+        credit_wallet,
         amount,
         unit,
         approx,
         expires_at,
+        next_expires_at,
+        amount_at_risk_verified,
+        parts,
+        ..
     } = note
     else {
         return None;
@@ -132,7 +211,16 @@ fn build_balance_row(
     } else {
         label.clone()
     };
-    let balance_spans = balance_amount_spans(*amount, *unit, balance_tone);
+    let mut balance_spans = balance_amount_spans(*amount, *unit, balance_tone);
+    if !amount_at_risk_verified {
+        balance_spans.push(Span::new(" · amount at risk not verified", Tone::Warn));
+    }
+    if let Some(age) = stale_age(*observed, account, view.now) {
+        balance_spans.push(Span::new(
+            format!(" · stale {}", text::rel(age)),
+            Tone::Warn,
+        ));
+    }
     let balance = balance_spans
         .iter()
         .map(|s| s.text.as_str())
@@ -146,12 +234,22 @@ fn build_balance_row(
     );
     let in_text = in_cell.spans.iter().map(|s| s.text.as_str()).collect();
     let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let mut date_cell = date_cell;
+    if let Some(next) = *next_expires_at {
+        date_cell.spans.push(Span::dim(format!(
+            " · next {}",
+            text::date(next, view.now, view.utc_offset_secs)
+        )));
+    }
     let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
     let date_tone = date_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let date_spans = date_cell.spans.clone();
     let account_spans = text::account_identity_spans(group, account);
     let account_text = account_spans.iter().map(|s| s.text.as_str()).collect();
+    let (wallet_id, kind) = credits::identity_of(key, credit_wallet.as_deref());
     Some((
         key.clone(),
+        (wallet_id.map(str::to_owned), kind.to_owned()),
         BalanceRow {
             provider: group.name.to_owned(),
             account_id: account.id,
@@ -169,9 +267,22 @@ fn build_balance_row(
             in_tone,
             date_text,
             date_tone,
+            date_spans,
             updated,
             updated_tone,
             expires_at: *expires_at,
+            next_expires_at: *next_expires_at,
+            amount_at_risk_verified: *amount_at_risk_verified,
+            parts: parts
+                .iter()
+                .map(|(at, amount)| {
+                    format!(
+                        "Part · {} · {}",
+                        text::amount(*amount, *unit),
+                        text::date(*at, view.now, view.utc_offset_secs)
+                    )
+                })
+                .collect(),
             matched_profiles: account.matched_profiles.clone(),
         },
     ))
@@ -275,6 +386,7 @@ fn build_empty_balance_row(
     let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
     let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
     let date_tone = date_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let date_spans = date_cell.spans;
     let account_spans = text::account_identity_spans(group, account);
     let account_text = account_spans.iter().map(|s| s.text.as_str()).collect();
     BalanceRow {
@@ -294,16 +406,26 @@ fn build_empty_balance_row(
         in_tone,
         date_text,
         date_tone,
+        date_spans,
         updated,
         updated_tone,
         expires_at: None,
+        next_expires_at: None,
+        amount_at_risk_verified: true,
+        parts: Vec::new(),
         matched_profiles: account.matched_profiles.clone(),
     }
 }
 
 pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
-    let mut rows = Vec::new();
-    let mut deduplicated: BTreeMap<(&'static str, Uuid, String), RankedBalance> = BTreeMap::new();
+    selected_rows(view, false)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
+}
+
+pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(String, BalanceRow)> {
+    let mut deduplicated: BTreeMap<(&str, Uuid), RowBucket> = BTreeMap::new();
     for group in &view.groups {
         for (index, account) in group.accounts.iter().enumerate() {
             let is_sub = account.is_subscription_account(group.provider);
@@ -311,39 +433,46 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
             let rank = account_rank(account, index);
             let mut account_rows = Vec::new();
             for note in &account.notes {
-                if is_sub
+                if !include_inline
+                    && is_sub
                     && let Note::Balance { key, .. } = note
                     && accounts::is_subscription_extra_balance(key)
                 {
                     continue;
                 }
-                if let Some((key, row)) = build_balance_row(view, group, account, note) {
-                    account_rows.push((key, row));
+                if let Some((key, identity, row)) = build_balance_row(view, group, account, note) {
+                    let read_at = match note {
+                        Note::Balance { observed, .. } => observed.map(|(at, _)| at.0),
+                        _ => None,
+                    };
+                    account_rows.push((key, identity, read_at, row));
                 }
             }
             if account_rows.is_empty() && !is_sub {
                 account_rows.push((
                     "empty".to_owned(),
+                    (None, "empty".to_owned()),
+                    None,
                     build_empty_balance_row(view, group, account),
                 ));
             }
-            for (key, row) in account_rows {
-                let Some(cluster_id) = cluster else {
-                    rows.push(row);
-                    continue;
-                };
-                let dedup_key = (group.provider.as_str(), cluster_id, key);
-                if deduplicated
-                    .get(&dedup_key)
-                    .is_none_or(|existing| rank > existing.rank)
-                {
-                    deduplicated.insert(dedup_key, RankedBalance { rank, row });
-                }
+            let holder = cluster.unwrap_or(account.id);
+            for (key, identity, read_at, row) in account_rows {
+                let (healthy, live, polled, order) = rank;
+                let rank = (healthy, read_at.or(polled), live, polled, order);
+                let bucket = deduplicated
+                    .entry((group.provider.as_str(), holder))
+                    .or_default();
+                merge_row(bucket, key, identity, rank, row);
             }
         }
     }
-    rows.extend(deduplicated.into_values().map(|entry| entry.row));
-    rows.sort_by(|left, right| {
+    let mut rows: Vec<(String, BalanceRow)> = deduplicated
+        .into_values()
+        .flat_map(|bucket| bucket.slots)
+        .map(|(key, _, _, row)| (key, row))
+        .collect();
+    rows.sort_by(|(_, left), (_, right)| {
         match (left.expires_at, right.expires_at) {
             (Some(a), Some(b)) => a.0.cmp(&b.0),
             (Some(_), None) => std::cmp::Ordering::Less,
@@ -387,11 +516,132 @@ pub(super) fn expiry_text(expires_at: Option<Timestamp>, view: &UsageView) -> St
     }
 }
 
+fn expiry_phrase_with(
+    at: Timestamp,
+    next: Option<Timestamp>,
+    now: Timestamp,
+    utc_offset_secs: i32,
+    full: bool,
+) -> String {
+    let date = |at: Timestamp| {
+        if full {
+            text::full_date(at, now, utc_offset_secs, true)
+        } else {
+            text::date(at, now, utc_offset_secs)
+        }
+    };
+    let (verb, relative) = if at <= now {
+        ("deadline", "passed, check balance".to_owned())
+    } else {
+        let days = at.0.saturating_sub(now.0) / DAY;
+        let relative = if days >= 1 {
+            format!("in {days}d")
+        } else {
+            "in <1d".to_owned()
+        };
+        ("expires", relative)
+    };
+    let mut phrase = format!("{verb} {} ({relative})", date(at));
+    if let Some(next) = next {
+        phrase.push_str(&format!(" · next {}", date(next)));
+    }
+    phrase
+}
+
+pub fn expiry_phrase(
+    at: Timestamp,
+    next: Option<Timestamp>,
+    now: Timestamp,
+    utc_offset_secs: i32,
+) -> String {
+    expiry_phrase_with(at, next, now, utc_offset_secs, false)
+}
+
+pub fn expiry_full_phrase(
+    at: Timestamp,
+    next: Option<Timestamp>,
+    now: Timestamp,
+    utc_offset_secs: i32,
+) -> String {
+    expiry_phrase_with(at, next, now, utc_offset_secs, true)
+}
+
+fn active_rows(view: &UsageView) -> Vec<BalanceRow> {
+    balance_rows(view)
+        .into_iter()
+        .filter(|row| !row.amount_at_risk_verified || row.expires_at.is_none_or(|at| at > view.now))
+        .collect()
+}
+
+pub(crate) fn daily_rate(amount: f64, seconds: i64) -> Option<f64> {
+    if seconds <= 0 || amount <= 0.0 || !amount.is_finite() {
+        return None;
+    }
+    let rate = amount * DAY as f64 / seconds as f64;
+    let cents = rate * 100.0;
+    let rounded = if (cents - cents.round()).abs() <= cents.abs() * f64::EPSILON * 4.0 {
+        cents.round()
+    } else {
+        cents.ceil()
+    };
+    (rounded.is_finite() && rounded > 0.0).then_some(rounded / 100.0)
+}
+
+pub(super) fn stale_age(
+    observed: Option<(Timestamp, AcquisitionMode)>,
+    account: &AccountQuota,
+    now: Timestamp,
+) -> Option<i64> {
+    observed
+        .map(|(at, _)| at)
+        .or_else(|| account.fetched_at())
+        .map(|at| now.0.saturating_sub(at.0))
+        .filter(|age| *age > DAY)
+}
+
+pub(crate) fn renew_command(
+    mode: AcquisitionMode,
+    id: Uuid,
+    acquisition: AcquisitionMode,
+    organization: Option<&str>,
+) -> Option<String> {
+    match mode {
+        AcquisitionMode::BrowserCapture if acquisition == AcquisitionMode::PolledApi => {
+            Some(format!(
+                "{} < capture.json",
+                text::capture_command(id, text::IdForm::Hyphenated)
+            ))
+        }
+        AcquisitionMode::BrowserCapture => {
+            Some(text::capture_command(id, text::IdForm::Hyphenated))
+        }
+        AcquisitionMode::PolledApi => {
+            Some(text::scoped_command("jackin usage refresh", organization))
+        }
+        AcquisitionMode::PushStatusLine => None,
+    }
+}
+
+pub(super) fn loss_text(amount: f64, unit: Unit, at: Timestamp, view: &UsageView) -> String {
+    format!(
+        "lost: {} on {}",
+        text::amount(amount, unit),
+        text::date(at, view.now, view.utc_offset_secs)
+    )
+}
+
 pub fn balances_lines(view: &UsageView, ctx: &Ctx) -> Vec<Line> {
+    render_rows(view, *ctx, balance_rows(view))
+}
+
+pub(super) fn active_balance_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
+    render_rows(view, ctx, active_rows(view))
+}
+
+fn render_rows(view: &UsageView, ctx: Ctx, rows: Vec<BalanceRow>) -> Vec<Line> {
     if ctx.width < BALANCES_MIN_WIDTH {
         return Vec::new();
     }
-    let rows = balance_rows(view);
     if rows.is_empty() {
         return Vec::new();
     }
@@ -415,6 +665,15 @@ fn build_balances_table_rows(
     let mut seen_accounts = std::collections::HashSet::new();
     for row in rows {
         table_rows.push(balance_table_row(row, show_approx, account_width));
+        for part in &row.parts {
+            push_detail_row(
+                &mut table_rows,
+                "",
+                "",
+                part.clone(),
+                if show_approx { 6 } else { 5 },
+            );
+        }
         if seen_accounts.insert(row.account_id) {
             if let Some((_, account)) = view.account(row.account_id)
                 && is_metered_balance_card(account)
@@ -476,7 +735,7 @@ fn balance_table_row(row: &BalanceRow, show_approx: bool, account_width: Option<
         Segment {
             span: 1,
             align: Align::Left,
-            cell: Cell::styled(&row.date_text, row.date_tone),
+            cell: Cell::from_spans(row.date_spans.clone()),
         },
         Segment {
             span: 1,
@@ -894,7 +1153,7 @@ fn is_metered_balance_card(account: &AccountQuota) -> bool {
 }
 
 pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
-    let rows = balance_rows(view);
+    let rows = active_rows(view);
     if rows.is_empty() {
         return Vec::new();
     }
@@ -931,6 +1190,12 @@ pub(super) fn balances_card_lines(view: &UsageView, ctx: Ctx) -> Vec<Line> {
                 push_balance_card_header(&mut lines, row, columns);
             }
             push_balance_card_detail(&mut lines, row, columns);
+            for part in &row.parts {
+                lines.push(Line::of(render::truncate_spans(
+                    vec![Span::plain("      "), Span::dim(part)],
+                    columns,
+                )));
+            }
         }
     }
     lines
@@ -987,7 +1252,7 @@ fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: us
         detail.push(Span::plain("  "));
         detail.push(Span::new(&row.in_text, row.in_tone));
         detail.push(Span::dim(" · "));
-        detail.push(Span::new(&row.date_text, row.date_tone));
+        detail.extend(row.date_spans.clone());
     }
     let line = Line::of(detail);
     if line.width() <= columns {
@@ -1006,11 +1271,157 @@ fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: us
     }
     lines.push(Line::of(render::truncate_spans(line1, columns)));
     if has_expiry {
-        lines.push(Line::of(vec![
+        let mut line = vec![
             Span::plain("    "),
             Span::new(&row.in_text, row.in_tone),
             Span::dim(" · "),
-            Span::new(&row.date_text, row.date_tone),
-        ]));
+        ];
+        line.extend(row.date_spans.clone());
+        lines.push(Line::of(line));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(wallet: &str) -> BalanceRow {
+        BalanceRow {
+            provider: "OpenAI API".to_owned(),
+            account_id: Uuid::nil(),
+            account: String::new(),
+            account_spans: Vec::new(),
+            is_duplicate: false,
+            wallet: wallet.to_owned(),
+            balance: String::new(),
+            balance_spans: Vec::new(),
+            balance_tone: Tone::Plain,
+            approx_usd: String::new(),
+            approx_tone: Tone::Dim,
+            has_approx: false,
+            in_text: String::new(),
+            in_tone: Tone::Dim,
+            date_text: String::new(),
+            date_tone: Tone::Dim,
+            date_spans: Vec::new(),
+            updated: String::new(),
+            updated_tone: Tone::Dim,
+            expires_at: None,
+            next_expires_at: None,
+            amount_at_risk_verified: true,
+            parts: Vec::new(),
+            matched_profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn row_bucket_deduplicates_by_identity_and_raw_key_with_higher_rank_replacement() {
+        let low = (false, None, false, None, Reverse(2));
+        let middle = (false, None, false, None, Reverse(1));
+        let high = (true, Some(20), false, None, Reverse(1));
+        let highest = (true, Some(30), false, None, Reverse(0));
+        let mut bucket = RowBucket::default();
+
+        merge_row(
+            &mut bucket,
+            "old".to_owned(),
+            (None, "kind".to_owned()),
+            low,
+            row("old"),
+        );
+        merge_row(
+            &mut bucket,
+            "new".to_owned(),
+            (None, "kind".to_owned()),
+            middle,
+            row("new"),
+        );
+        assert_eq!(bucket.slots.len(), 1);
+        assert_eq!(bucket.slots[0].0, "new");
+        assert_eq!(bucket.slots[0].3.wallet, "new");
+        assert!(!bucket.by_raw.contains_key("old"));
+        assert!(
+            bucket
+                .by_raw
+                .get("new")
+                .is_some_and(|indices| indices == &[0])
+        );
+
+        merge_row(
+            &mut bucket,
+            "new".to_owned(),
+            (Some("wallet".to_owned()), "kind".to_owned()),
+            low,
+            row("promoted"),
+        );
+        assert_eq!(bucket.slots.len(), 1);
+        assert_eq!(
+            bucket.slots[0].1,
+            (Some("wallet".to_owned()), "kind".to_owned())
+        );
+        assert!(!bucket.by_identity.contains_key(&(None, "kind".to_owned())));
+        assert_eq!(
+            bucket
+                .by_identity
+                .get(&(Some("wallet".to_owned()), "kind".to_owned())),
+            Some(&0)
+        );
+
+        merge_row(
+            &mut bucket,
+            "other".to_owned(),
+            (Some("wallet".to_owned()), "kind".to_owned()),
+            high,
+            row("identity"),
+        );
+        assert_eq!(bucket.slots.len(), 1);
+        assert_eq!(bucket.slots[0].0, "other");
+        assert_eq!(bucket.slots[0].3.wallet, "identity");
+        assert!(!bucket.by_raw.contains_key("new"));
+        assert!(
+            bucket
+                .by_raw
+                .get("other")
+                .is_some_and(|indices| indices == &[0])
+        );
+
+        merge_row(
+            &mut bucket,
+            "other".to_owned(),
+            (Some("different".to_owned()), "kind".to_owned()),
+            highest,
+            row("distinct"),
+        );
+        assert_eq!(bucket.slots.len(), 2);
+        assert!(
+            bucket
+                .by_raw
+                .get("other")
+                .is_some_and(|indices| indices == &[0, 1])
+        );
+        assert_eq!(
+            bucket
+                .by_identity
+                .get(&(Some("different".to_owned()), "kind".to_owned())),
+            Some(&1)
+        );
+        assert_eq!(bucket.slots[0].3.wallet, "identity");
+
+        merge_row(
+            &mut bucket,
+            "other".to_owned(),
+            (None, "otherKind".to_owned()),
+            highest,
+            row("fallback"),
+        );
+        assert_eq!(bucket.slots.len(), 2);
+        assert_eq!(bucket.slots[0].0, "other");
+        assert_eq!(bucket.slots[0].3.wallet, "fallback");
+        assert!(
+            bucket
+                .by_raw
+                .get("other")
+                .is_some_and(|indices| indices == &[0, 1])
+        );
     }
 }

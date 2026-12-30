@@ -7,8 +7,8 @@ use crate::{app::App, error::CommandError};
 use jackin_usage::accounts::AccountRegistry;
 use jackin_usage::export::{EXPORT_SCHEMA, ExpectedResetExport, UsageExportReport};
 use jackin_usage::view::{
-    Depth, Line, Report, ViewFilter, build, build_from_bundle, card, expected_lines,
-    local as local_view,
+    Depth, Line, Report, ViewFilter, build_from_bundle, card, expected_lines, local as local_view,
+    report::{expired_balances, historical_credit_lines},
 };
 use std::sync::Arc;
 
@@ -46,6 +46,7 @@ pub(super) async fn show(
                 ));
             }
         }
+        super::overview::scope_balance_commands(filter, &mut accounts);
         matched = !accounts.is_empty();
         fetched = accounts.iter().any(|a| a.usage.is_some());
         if !matched && filter.narrows() {
@@ -65,8 +66,8 @@ pub(super) async fn show(
             },
         ))?;
     } else if let Some(db) = &db {
-        let view =
-            build(db, filter, now, app.deps.host.clock.utc_offset_secs()).map_err(failure)?;
+        let bundle = db.snapshot_bundle().map_err(failure)?;
+        let view = build_from_bundle(&bundle, filter, now, app.deps.host.clock.utc_offset_secs());
         matched = view.account_count() > 0;
         fetched = view
             .accounts()
@@ -75,7 +76,8 @@ pub(super) async fn show(
             return Err(CommandError::Argument("no matching usage account".into()));
         }
         let ctx = context(app);
-        let conceal_names = db.dashboard_settings().is_ok_and(|s| s.conceal_names);
+        let conceal_names = bundle.settings.conceal_names;
+        let losses = expired_balances(&view, &bundle, filter);
         let inventory = local::scan(app, Some(db), conceal_names, filter).await;
         let mut lines = jackin_usage::view::report::title(&view, Report::Details, &ctx);
         let stale = jackin_usage::view::report::stale_lines(&view, &ctx);
@@ -91,6 +93,7 @@ pub(super) async fn show(
                     lines.push(Line::blank());
                 }
                 lines.extend(card(account, &view, &ctx, Depth::Full));
+                lines.extend(historical_credit_lines(&view, &ctx, account, &losses));
                 lines.extend(local_view::linked_profiles_footer_lines(
                     &inventory, account.id, &ctx,
                 ));

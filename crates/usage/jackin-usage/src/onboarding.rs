@@ -31,6 +31,7 @@ use crate::accounts::{
 use crate::browser::{BrowserError, BrowserLogin, BrowserProvider};
 use crate::browser_bridge::BridgeFailureCode;
 use crate::connected::KeyConnection;
+use crate::credits;
 use crate::device_login::{ChatGptLogin, DeviceLogin, DeviceLoginError, DeviceProvider};
 use crate::grants::{self, GrantError, SignedIn, Tokens};
 use crate::state::{AcquisitionMode, SkipReason};
@@ -234,20 +235,12 @@ fn prepaid_capture_is_stale(
         let Some(captured_at) = value["captured_at"].as_i64() else {
             continue;
         };
-        let mut keys = vec![key.clone()];
-        if key == "prepaidCredits" {
-            if let Some(primary) = primary {
-                keys.push(format!("prepaidCredits/{primary}"));
-            }
-        } else if primary.is_some_and(|primary| key == &format!("prepaidCredits/{primary}")) {
-            keys.push("prepaidCredits".to_owned());
-        }
-        let stale = keys.iter().any(|candidate| {
-            existing["resources"][candidate]["captured_at"]
-                .as_i64()
-                .is_some_and(|stored| stored > captured_at)
-        });
-        if stale {
+        let primary_text = primary.map(|org| org.to_string());
+        let previous = credits::prepaid_previous(existing, key, primary_text.as_deref());
+        if previous
+            .and_then(|previous| previous["captured_at"].as_i64())
+            .is_some_and(|stored| stored > captured_at)
+        {
             return true;
         }
     }
@@ -271,7 +264,21 @@ fn merged_capture(existing: Option<Value>, capture: &Value) -> Value {
 }
 
 fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Option<Uuid>) -> Value {
-    let mut merged = merged_capture(existing, capture);
+    let mut capture = capture.clone();
+    let grants_read = capture["grants_verified"] == true;
+    if let Some(snapshot) = &existing {
+        let primary_text = primary.map(|org| org.to_string());
+        for (key, balance) in capture["resources"].as_object_mut().into_iter().flatten() {
+            let previous = credits::prepaid_previous(snapshot, key, primary_text.as_deref());
+            if let Some(previous) = previous
+                && let Some(at) = balance["captured_at"].as_i64()
+            {
+                let previous_at = credits::prepaid_fetched_at(previous, snapshot);
+                credits::join(previous, previous_at, balance, at, grants_read);
+            }
+        }
+    }
+    let mut merged = merged_capture(existing, &capture);
     if capture["resources"].get("prepaidCredits").is_some()
         && let Some(primary) = primary
     {
@@ -309,7 +316,14 @@ fn store_capture(
             }
             return Err(ConnectionError::Invalid);
         }
-        return db.put_snapshot(write.id, write.version, write.captured_at, snapshot);
+        let merged = crate::snapshot::merge_browser_snapshot(
+            existing.as_ref(),
+            snapshot,
+            write.captured_at,
+            snapshot["grants_verified"] == true,
+            false,
+        );
+        return db.put_snapshot(write.id, write.version, write.captured_at, &merged);
     }
     if prepaid_capture_is_stale(existing.as_ref(), snapshot, write.primary) {
         if let Ok(mut slot) = slot.lock() {

@@ -77,6 +77,11 @@ pub(super) fn s_balance(
     expires_at: Option<Timestamp>,
 ) -> Note {
     Note::Balance {
+        amount_at_risk_verified: true,
+        next_expires_at: None,
+        credit_wallet: None,
+        parts: Vec::new(),
+        observed: None,
         key: key.to_owned(),
         label: label.to_owned(),
         amount,

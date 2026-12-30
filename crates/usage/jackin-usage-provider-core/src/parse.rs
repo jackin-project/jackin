@@ -14,6 +14,7 @@ pub fn json_number(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .filter(|value| value.is_finite())
 }
 
 pub fn json_integer(value: &Value) -> Option<i64> {
@@ -89,4 +90,31 @@ pub fn title_words(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::json_number;
+
+    #[test]
+    fn json_number_rejects_non_finite_numbers_and_strings() {
+        for value in [
+            json!("NaN"),
+            json!("inf"),
+            json!("-inf"),
+            json!("Infinity"),
+            json!("-Infinity"),
+        ] {
+            assert_eq!(json_number(&value), None, "{value}");
+        }
+        for (value, expected) in [
+            (json!(1.5), 1.5),
+            (json!(" 2.5 "), 2.5),
+            (json!("1e3"), 1000.0),
+        ] {
+            assert_eq!(json_number(&value), Some(expected), "{value}");
+        }
+    }
 }

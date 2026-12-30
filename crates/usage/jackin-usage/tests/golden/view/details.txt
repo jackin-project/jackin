@@ -14,6 +14,8 @@ Claude                                                                2 accounts
        1  weekly ready       expires Fri 11 Dec 2026 05:00
        2  fable  ready       expires Tue 9 Mar 2027 14:59
        3  fable  ready       expires Tue 9 Mar 2027 14:59
+      API credits    200 USD monthly
+                     not known, look at claude.ai Settings > Billing
     id a0000002-0000-4000-8000-000000000002
     source live API
     fetched Tue 24 Nov 08:39 · stale
@@ -32,6 +34,8 @@ Claude                                                                2 accounts
     └─ Fable reset   1 ready               104d  9 Mar 2027
        1  weekly ready       expires Fri 11 Dec 2026 05:00
        2  fable  ready       expires Tue 9 Mar 2027 14:59
+      API credits    200 USD monthly
+                     not known, look at claude.ai Settings > Billing
     id a0000003-0000-4000-8000-000000000003
     source live API
     fetched Tue 24 Nov 08:39 · stale

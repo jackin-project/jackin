@@ -49,16 +49,16 @@ Spend first (20)
          2. Claim at cap before 3 Dec, then burn again (~24h)
   13  Claude · no email · c1 · 100 USD API credit
       Start by 12 Dec 01:37 · until 13 Dec · 18d 3h left
-      [API key] Spend before 13 Dec
+      [API key] Spend before 13 Dec · 5.52 USD/day
   13  Claude · no email · c2 · 100 USD API credit
       Start by 12 Dec 02:37 · until 13 Dec · 18d 4h left
-      [API key] Spend before 13 Dec
+      [API key] Spend before 13 Dec · 5.51 USD/day
   14  Claude · no email · c3 · 100 USD API credit
       Start by 13 Dec 02:37 · until 14 Dec · 19d 4h left
-      [API key] Spend before 14 Dec
+      [API key] Spend before 14 Dec · 5.22 USD/day
   15  Claude · no email · c4 · 100 USD API credit
       Start by 15 Dec 15:37 · until 16 Dec · 21d 17h left
-      [API key] Spend before 16 Dec
+      [API key] Spend before 16 Dec · 4.61 USD/day
   Ordered by latest safe start · Equal ranks can run in parallel
   Needs: burn time if a full weekly window takes 24h
   Pace: %/h that uses the window up in time

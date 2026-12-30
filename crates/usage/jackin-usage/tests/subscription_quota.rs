@@ -215,7 +215,7 @@ async fn claude_prepaid_credits_canonical_shape_and_cache_throttles() -> Result<
     .await?;
     assert_eq!(
         first["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":20000.0,"expires_at":1799107200})
+        json!({"fetched_at":0,"subscription_api_credit":{"remaining_minor":20000,"expires_at":1799107200},"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":20000.0,"expires_at":1799107200,"credit_parts":[{"available":20000.0,"expires_at":1799107200}]})
     );
     assert!(first.get("prepaid").is_none());
     assert!(first.get("prepaidOrg").is_none());
@@ -409,7 +409,7 @@ async fn claude_prepaid_uses_only_context_org_and_currency_exponents() -> Result
     .await?;
     assert_eq!(
         jpy["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"jpy","exponent":0,"available":500.0,"expires_at":1798761600})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid credits","unit":"jpy","exponent":0,"available":500.0,"expires_at":1798761600,"credit_parts":[{"available":200.0,"expires_at":1798761600}]})
     );
     server.replace(
         p,
@@ -486,7 +486,7 @@ async fn claude_prepaid_expiry_ignores_exhausted_tranches() -> Result<()> {
     .await?;
     assert_eq!(
         first["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600,"credit_parts":[{"available":500.0,"expires_at":1830297600}]})
     );
     server.replace(
         p,
@@ -505,8 +505,119 @@ async fn claude_prepaid_expiry_ignores_exhausted_tranches() -> Result<()> {
     .await?;
     assert_eq!(
         second["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+        json!({"fetched_at":7300,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600,"amount_at_risk_verified":false,"credit_parts":[]})
     );
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_wallet_deadlines_survive_missing_amounts_and_expired_tranches() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let path = format!("/api/oauth/organizations/{org}/prepaid/credits");
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([{"uuid":org}])),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    let account = jackin_usage::accounts::ConnectedAccount {
+        id: uuid::Uuid::from_u128(1),
+        provider: UsageProvider::Claude,
+        email: None,
+        email_source: None,
+        label: "Example".to_owned(),
+        position: 0,
+        preferences: jackin_usage::accounts::AccountPreferences::default(),
+        acquisition: jackin_usage::AcquisitionMode::PolledApi,
+    };
+    let now = 1_798_500_000;
+    let expiry = now + 3 * 86_400;
+    let export = |snapshot: &Value, at| {
+        jackin_usage::export::snapshot_account(&account, Some(now), Some(snapshot), at)
+    };
+    for body in [
+        json!({"amount":500,"currency":"USD","next_expires_at":expiry,"tranches":[{"expires_at":expiry}]}),
+        json!({"amount":500,"currency":"USD","expires_at":expiry,"grants":[{"amount":500}]}),
+        json!({"amount":500,"currency":"USD","tranches":[{"remaining_amount_minor_units":700,"expires_at":expiry}]}),
+    ] {
+        server.replace(p, Method::Get, &path, ok(body));
+        let snapshot = read(
+            UsageProvider::Claude,
+            &http,
+            &key(),
+            Some(org),
+            Timestamp(now),
+            None,
+        )
+        .await?;
+        let current = export(&snapshot, now);
+        let wallet = &current["usage"]["resources"]["prepaidCredits"];
+        assert_eq!(wallet["expires_at"], expiry);
+        assert_eq!(wallet["needs_attention"], true);
+        assert_eq!(wallet["amount_at_risk_verified"], false);
+        assert!(wallet.get("per_day").is_none());
+        let expired = export(&snapshot, expiry);
+        assert!(
+            expired["usage"]["resources"]["prepaidCredits"]
+                .get("lost")
+                .is_none()
+        );
+    }
+
+    let past = now - 86_400;
+    server.replace(
+        p,
+        Method::Get,
+        &path,
+        ok(json!({
+            "amount":500,"currency":"USD","tranches":[
+                {"remaining_amount_minor_units":200,"expires_at":past},
+                {"remaining_amount_minor_units":500,"expires_at":expiry}
+            ]
+        })),
+    );
+    let snapshot = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(now),
+        None,
+    )
+    .await?;
+    let current = export(&snapshot, now);
+    let parts = current["usage"]["credit_balances"]
+        .as_array()
+        .ok_or("missing credit parts")?;
+    assert_eq!(parts.len(), 1);
+    let lost = current["usage"]["expired_credits"]
+        .as_array()
+        .ok_or("missing losses")?
+        .iter()
+        .find(|part| part["expires_at"] == past)
+        .ok_or("missing expired tranche")?;
+    assert_eq!(lost["available"], 200.0);
+    assert_eq!(lost["lost"], true);
+    let future = parts
+        .iter()
+        .find(|part| part["expires_at"] == expiry)
+        .ok_or("missing future tranche")?;
+    assert_eq!(future["available"], 500.0);
+    assert_eq!(future["needs_attention"], true);
+    assert!(future["per_day"].as_f64().is_some_and(|rate| rate > 0.0));
+    assert!(future.get("lost").is_none());
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
@@ -554,7 +665,7 @@ async fn claude_prepaid_resolves_organization_from_profile_when_context_has_none
     .await?;
     assert_eq!(
         out["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600,"credit_parts":[{"available":500.0,"expires_at":1830297600}]})
     );
     assert_eq!(out["prepaidReadAt"], 0);
     assert_eq!(out["profileOrg"], org);
@@ -582,7 +693,7 @@ async fn claude_prepaid_resolves_organization_from_profile_when_context_has_none
     .await?;
     assert_eq!(
         refreshed["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":420.0,"expires_at":1830297600})
+        json!({"fetched_at":7200,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":420.0,"expires_at":1830297600,"credit_parts":[{"available":420.0,"expires_at":1830297600}]})
     );
     assert_eq!(refreshed["prepaidReadAt"], 7200);
     assert_eq!(refreshed["profileOrg"], org);
@@ -662,7 +773,7 @@ async fn claude_prepaid_via_hub_resolves_organization_from_profile() -> Result<(
     .await?;
     assert_eq!(
         out["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600,"credit_parts":[{"available":500.0,"expires_at":1830297600}]})
     );
     assert_eq!(out["prepaidReadAt"], 0);
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
@@ -698,11 +809,11 @@ async fn claude_prepaid_per_org_primary_and_additional_with_sanitized_labels() -
     .await?;
     assert_eq!(
         first["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600,"credit_parts":[{"available":500.0,"expires_at":1830297600}]})
     );
     assert_eq!(
         first["resources"][format!("prepaidCredits/{other}")],
-        json!({"kind":"balance","label":"Prepaid · Acme Labs","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid · Acme Labs","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600,"amount_at_risk_verified":false,"credit_parts":[]})
     );
     assert_eq!(first["prepaidReadAt"], 0);
     server.replace(
@@ -788,7 +899,7 @@ async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() ->
     let org = "00000000-0000-4000-8000-0000000000a1";
     let imported = "00000000-0000-4000-8000-0000000000b2";
     let imported_key = format!("prepaidCredits/{imported}");
-    let imported_prior = json!({"kind":"balance","label":"Prepaid · abcdef00","unit":"usd","exponent":2,"available":12345.0,"expires_at":1830297600});
+    let mut imported_prior = json!({"kind":"balance","label":"Prepaid · abcdef00","unit":"usd","exponent":2,"available":12345.0,"expires_at":1830297600});
     server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
     server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
     server.serve(
@@ -810,6 +921,7 @@ async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() ->
         ok(json!({"amount":700,"currency":"USD"})),
     );
     let mut prior = json!({"resources":{"prepaidCredits":{"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0},"prepaidCredits/00000000-0000-4000-8000-0000000000b2":imported_prior.clone()},"prepaidReadAt":0});
+    imported_prior["fetched_at"] = json!(0);
     let absent = read(
         UsageProvider::Claude,
         &http,
@@ -879,7 +991,66 @@ async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() ->
     .await?;
     assert_eq!(
         replaced["resources"][&imported_key],
-        json!({"kind":"balance","label":"Prepaid · Imported","unit":"eur","exponent":2,"available":999.0})
+        json!({"fetched_at":29500,"kind":"balance","label":"Prepaid · Imported","unit":"eur","exponent":2,"available":999.0})
+    );
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_prepaid_does_not_join_a_previous_wallet_of_another_org() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let now = 7300;
+    let deadline = now + 86_400;
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        ok(json!({"amount":300,"currency":"USD"})),
+    );
+    let prior = json!({
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "exponent": 2,
+                "available": 500.0,
+                "expires_at": deadline,
+                "fetched_at": 0
+            }
+        },
+        "prepaidReadAt": 0
+    });
+    let out = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(now),
+        Some(&prior),
+    )
+    .await?;
+    assert_eq!(
+        out["resources"]["prepaidCredits"],
+        json!({"fetched_at":7300,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":300.0})
     );
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
@@ -952,7 +1123,7 @@ async fn claude_prepaid_uses_resolved_org_when_organizations_unusable() -> Resul
     assert_eq!(second["resources"]["prepaidCredits"]["available"], 500.0);
     assert_eq!(
         second["resources"][format!("prepaidCredits/{other}")],
-        json!({"kind":"balance","label":format!("Prepaid · {other}"),"unit":"kwd","exponent":3,"available":250.0})
+        json!({"fetched_at":7300,"kind":"balance","label":format!("Prepaid · {other}"),"unit":"kwd","exponent":3,"available":250.0})
     );
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
@@ -1172,11 +1343,11 @@ async fn claude_prepaid_second_candidate_wins_when_first_404s() -> Result<()> {
     .await?;
     assert_eq!(
         out["resources"]["prepaidCredits"],
-        json!({"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":500.0,"expires_at":1830297600,"credit_parts":[{"available":500.0,"expires_at":1830297600}]})
     );
     assert_eq!(
         out["resources"][format!("prepaidCredits/{other}")],
-        json!({"kind":"balance","label":"Prepaid · Acme","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600})
+        json!({"fetched_at":0,"kind":"balance","label":"Prepaid · Acme","unit":"jpy","exponent":0,"available":300.0,"expires_at":1798761600,"amount_at_risk_verified":false,"credit_parts":[]})
     );
     assert_eq!(out["prepaidReadAt"], 0);
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
@@ -2188,5 +2359,187 @@ async fn opencode_and_grok_honor_scheduled_and_manual_cache_ttls() -> Result<()>
     )
     .await?;
     assert_eq!(grok_manual_due["plan"], "Enterprise");
+    Ok(())
+}
+
+fn assert_credit_deadlines(usage: &Value, first_expiry: i64) -> Result<()> {
+    let wallets = usage["credit_balances"]
+        .as_array()
+        .ok_or("missing wallets")?;
+    assert_eq!(wallets.len(), 2);
+    let wallet = wallets
+        .iter()
+        .find(|row| row["available"] == 21000.0)
+        .ok_or("missing wallet")?;
+    assert_eq!(wallet["per_day"], 25.0);
+    assert_eq!(wallet["needs_attention"], true);
+    let parts = wallet["parts"]
+        .as_array()
+        .ok_or("missing credit balances")?;
+    for (amount, expires_at) in [
+        (2500.0, first_expiry),
+        (17500.0, 1_801_440_000),
+        (1000.0, 1_799_107_200),
+    ] {
+        let part = parts
+            .iter()
+            .find(|part| part["available"] == amount && part["expires_at"] == expires_at)
+            .ok_or("missing credit part")?;
+        assert_eq!(part["available"], amount);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_subscription_credit_is_separate_from_prepaid_and_survives_cached_reads()
+-> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let other = "00000000-0000-4000-8000-0000000000b2";
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/profile",
+        ok(json!({"organization":{"organization_type":"claude_max","uuid":org}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        ok(json!([{"uuid":org},{"uuid":other}])),
+    );
+    let path = format!("/api/oauth/organizations/{org}/prepaid/credits");
+    let now = 1_798_500_000;
+    let first_expiry = now + 60 + 86_400;
+    server.serve(p, Method::Get, &path, ok(json!({
+        "amount":21000,"currency":"USD",
+        "tranches":[
+            {"remaining_amount_minor_units":2500,"expires_at":first_expiry},
+            {"remaining_amount_minor_units":17500,"expires_at":"2027-02-01T00:00:00Z"}
+        ],
+        "promo_tranches":[
+            {"program_id":"subscription_api_credit","remaining_amount_minor_units":0,"expires_at":now-86_400},
+            {"program_id":"subscription_api_credit","remaining_amount_minor_units":1000,"expires_at":"2027-01-05T00:00:00Z"}
+        ]
+    })));
+    server.serve(p, Method::Get, &format!("/api/oauth/organizations/{other}/prepaid/credits"), ok(json!({
+        "amount":1200,"currency":"USD","promo_tranches":[{"program_id":"unrelated","remaining_amount_minor_units":1200,"expires_at":"2027-01-01T00:00:00Z"}]
+    })));
+    let first = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(now),
+        None,
+    )
+    .await?;
+    let cached = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(now + 60),
+        Some(&first),
+    )
+    .await?;
+    let account = jackin_usage::accounts::ConnectedAccount {
+        id: uuid::Uuid::from_u128(1),
+        provider: UsageProvider::Claude,
+        email: None,
+        email_source: None,
+        label: "Example".to_owned(),
+        position: 0,
+        preferences: jackin_usage::accounts::AccountPreferences::default(),
+        acquisition: jackin_usage::AcquisitionMode::PolledApi,
+    };
+    let export = |snapshot: &Value| {
+        jackin_usage::export::snapshot_account(&account, Some(now + 60), Some(snapshot), now + 60)
+    };
+    for snapshot in [&first, &cached] {
+        let data = export(snapshot);
+        let usage = &data["usage"];
+        let credit = &usage["subscription_api_credit"];
+        assert_eq!(credit["linked"], true);
+        assert_eq!(credit["monthly_usd"], 100);
+        assert_eq!(credit["remaining_usd"], 10.0);
+        assert_eq!(credit["expires_at"], 1_799_107_200);
+        assert_eq!(credit["fetched_at"], now);
+        let wallet = &usage["resources"]["prepaidCredits"];
+        assert_eq!(wallet["available"], 21000.0);
+        assert_eq!(wallet["expires_at"], first_expiry);
+        assert!(wallet.get("per_day").is_none());
+        assert_credit_deadlines(usage, first_expiry)?;
+        let expired = jackin_usage::export::snapshot_account(
+            &account,
+            Some(now + 60),
+            Some(snapshot),
+            first_expiry,
+        );
+        let parts = expired["usage"]["expired_credits"]
+            .as_array()
+            .ok_or("missing credit balances")?;
+        let losses: Vec<_> = parts
+            .iter()
+            .filter(|part| part["lost"] == true)
+            .map(|part| part["available"].as_f64())
+            .collect();
+        assert_eq!(losses, [Some(2500.0)]);
+        assert_eq!(
+            usage["resources"][format!("prepaidCredits/{other}")]["available"],
+            1200.0
+        );
+    }
+    server.replace(p, Method::Get, &path, ok(json!({"amount":0,"currency":"USD","promo_tranches":[
+        {"program_id":"subscription_api_credit","remaining_amount_minor_units":0,"expires_at":"2027-01-05T00:00:00Z"}
+    ]})));
+    let spent = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(now + 7300),
+        Some(&cached),
+    )
+    .await?;
+    assert_eq!(
+        export(&spent)["usage"]["subscription_api_credit"]["remaining_usd"],
+        0.0
+    );
+    server.replace(
+        p,
+        Method::Get,
+        &path,
+        ok(json!({"amount":5000,"currency":"USD","promo_tranches":[
+            {"program_id":"subscription_api_credit","expires_at":null}
+        ]})),
+    );
+    let unknown = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(now + 14700),
+        Some(&spent),
+    )
+    .await?;
+    let data = export(&unknown);
+    let credit = &data["usage"]["subscription_api_credit"];
+    assert!(credit.get("remaining_usd").is_none());
+    assert!(credit.get("expires_at").is_none());
+    assert_eq!(
+        credit["guidance"],
+        "not known, look at claude.ai Settings > Billing"
+    );
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }

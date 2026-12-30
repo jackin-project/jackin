@@ -40,6 +40,56 @@ pub fn card(account: &AccountQuota, view: &UsageView, ctx: &Ctx, depth: Depth) -
         depth,
     );
     for note in &account.notes {
+        if let Note::Balance {
+            amount,
+            unit,
+            expires_at,
+            amount_at_risk_verified,
+            observed,
+            ..
+        } = note
+        {
+            let expired = expires_at.filter(|at| *at <= view.now);
+            if depth == Depth::Summary && expired.is_some() && *amount_at_risk_verified {
+                continue;
+            }
+            let age = super::balances::stale_age(*observed, account, view.now);
+            if expired.is_some() || age.is_some() {
+                let (name, mut parts) = note_parts(note, view);
+                if let Some(at) = expired
+                    && *amount_at_risk_verified
+                    && *amount > 0.0
+                {
+                    parts = vec![super::balances::loss_text(*amount, *unit, at, view)];
+                }
+                if let Some(age) = age {
+                    parts.push(format!("stale {}", text::rel(age)));
+                    parts.extend(super::balances::renew_command(
+                        observed.map_or(account.acquisition, |(_, mode)| mode),
+                        account.id,
+                        account.acquisition,
+                        view.organization.as_deref(),
+                    ));
+                }
+                let detail = format!("{name} · {}", parts.join(" · "));
+                lines.extend(text::wrap(
+                    Vec::new(),
+                    MAIN_INDENT,
+                    &[Part::new(detail, Tone::Warn)],
+                    ctx.columns(),
+                ));
+                if depth == Depth::Full {
+                    lines.extend(detail::note_lines_at(
+                        account,
+                        note,
+                        view,
+                        MAIN_INDENT + 3,
+                        &ctx,
+                    ));
+                }
+                continue;
+            }
+        }
         if let Note::Resets(_) = note {
             if rendered_resets {
                 continue;
@@ -666,6 +716,26 @@ fn reset_note(credits: &[ResetCredit], view: &UsageView) -> (String, Vec<String>
 
 pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
     match note {
+        Note::SubscriptionCredit {
+            monthly_usd,
+            linked,
+            incomplete,
+        } => {
+            let mut parts = Vec::new();
+            if let Some(amount) = monthly_usd {
+                parts.push(format!(
+                    "{} monthly",
+                    text::money(f64::from(*amount), super::model::Currency::USD)
+                ));
+            }
+            if *linked {
+                parts.push("linked".to_owned());
+            }
+            if *incomplete {
+                parts.push(crate::quota::claude::BILLING_GUIDANCE.to_owned());
+            }
+            ("API credits".to_owned(), parts)
+        }
         Note::RemainingQuota {
             label,
             amount,
@@ -689,19 +759,22 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             unit,
             approx,
             expires_at,
+            next_expires_at,
+            amount_at_risk_verified,
             ..
         } => {
             let mut parts = vec![text::amount(*amount, *unit)];
+            if !amount_at_risk_verified {
+                parts.push("amount at risk not verified".to_owned());
+            }
             parts.extend(
                 approx
                     .iter()
                     .map(|(value, currency)| format!("≈ {}", text::money(*value, *currency))),
             );
-            parts.extend(
-                expires_at.map(|at| {
-                    format!("expires {}", text::date(at, view.now, view.utc_offset_secs))
-                }),
-            );
+            parts.extend(expires_at.map(|at| {
+                super::balances::expiry_phrase(at, *next_expires_at, view.now, view.utc_offset_secs)
+            }));
             (label.clone(), parts)
         }
         Note::Resets(credits) => reset_note(credits, view),

@@ -819,6 +819,42 @@ test("F-A: check accepts values inside the domain of their keys", async () => {
   expect(code).toBe(0);
 });
 
+test("wire credit fields record next expiry, parts and expired credits", async () => {
+  const doc = documentWith(
+    {},
+    {
+      usage: {
+        resources: {},
+        credit_balances: [
+          {
+            kind: "balance",
+            unit: "usd",
+            available: 12.5,
+            expires_at: 1_797_113_965,
+            next_expires_at: 1_798_264_252,
+            parts: [
+              { available: 12.5, expires_at: 1_797_113_965 },
+              { available: null, expires_at: 1_798_264_252 },
+            ],
+          },
+        ],
+        expired_credits: [
+          {
+            kind: "balance",
+            unit: "usd",
+            available: 5,
+            expires_at: 1_797_113_965,
+            lost: true,
+          },
+        ],
+      },
+    },
+  );
+  const { stderr, code } = await checkDoc(doc);
+  expect(stderr).toBe("");
+  expect(code).toBe(0);
+});
+
 const PACE = { required_pct_per_hour: 3.37 };
 
 function paced(fields: Doc): Doc {

@@ -161,6 +161,19 @@ pub(crate) fn export_detail_lines(
         if let Some(plan) = data.get("plan").and_then(Value::as_str) {
             lines.push(format!("Plan · {plan}"));
         }
+        if let Some(credit) = data["subscription_api_credit"].as_object() {
+            let mut parts = Vec::new();
+            if let Some(monthly) = credit.get("monthly_usd").and_then(Value::as_u64) {
+                parts.push(format!("{monthly} USD monthly"));
+            }
+            if credit.get("linked").and_then(Value::as_bool) == Some(true) {
+                parts.push("linked".to_owned());
+            }
+            if let Some(guidance) = credit.get("guidance").and_then(Value::as_str) {
+                parts.push(guidance.to_owned());
+            }
+            lines.push(format!("API credits · {}", parts.join(" · ")));
+        }
         let measurements =
             crate::dashboard::account_detail_lines(account.provider, &data, settings, now.0);
         if let Some(notice) = data["notice"].as_str() {
@@ -516,6 +529,7 @@ pub fn note_key(note: &Note) -> &str {
         | Note::Balance { key, .. }
         | Note::Daily { key, .. }
         | Note::Offer { key, .. } => key,
+        Note::SubscriptionCredit { .. } => "subscriptionApiCredits",
         Note::Resets(_) => "rateLimitResets",
         Note::Tokens { .. } => "history",
         Note::Spend { .. } => "spend",
@@ -526,7 +540,7 @@ pub fn covered_keys(account: &AccountQuota) -> Vec<&str> {
     let mut keys: Vec<&str> = account.meters().map(|meter| meter.key.as_str()).collect();
     for note in &account.notes {
         match note {
-            Note::RemainingQuota { .. } => {}
+            Note::RemainingQuota { .. } | Note::SubscriptionCredit { .. } => {}
             Note::Balance { .. } | Note::Resets(_) | Note::Daily { .. } | Note::Offer { .. } => {
                 keys.push(note_key(note));
             }
@@ -572,17 +586,9 @@ fn enrich_attention_reading(
     detail: &str,
     reading: &mut ReadingText,
 ) {
-    let expiry_in = |at: jackin_core::Timestamp| {
-        let days = at.0.saturating_sub(view.now.0) / 86_400;
-        if days >= 1 {
-            format!("in {days}d")
-        } else {
-            "in <1d".to_owned()
-        }
-    };
     match item {
         Attention::ExpiringBalance { key, .. } => {
-            if let Some((label, amount, unit, at)) =
+            if let Some((label, amount, unit, at, next, verified)) =
                 quota.notes.iter().find_map(|note| match note {
                     Note::Balance {
                         key: known,
@@ -590,22 +596,32 @@ fn enrich_attention_reading(
                         amount,
                         unit,
                         expires_at: Some(at),
+                        next_expires_at,
+                        amount_at_risk_verified,
+                        parts,
                         ..
-                    } if known == key => Some((label.clone(), *amount, *unit, *at)),
+                    } if known == key => Some((
+                        label.clone(),
+                        crate::credits::due(*amount, None, parts).0,
+                        *unit,
+                        *at,
+                        *next_expires_at,
+                        *amount_at_risk_verified,
+                    )),
                     _ => None,
                 })
             {
-                let amount_text = text::amount(amount, unit);
-                let date_text = text::date(at, view.now, view.utc_offset_secs);
-                let relative = expiry_in(at);
-                reading.value = format!("{amount_text} · expires {date_text} ({relative})");
+                let mut amount_text = text::amount(amount, unit);
+                if !verified {
+                    amount_text.push_str(" · amount at risk not verified");
+                }
+                let expiry =
+                    view::balances::expiry_phrase(at, next, view.now, view.utc_offset_secs);
+                reading.value = format!("{amount_text} · {expiry}");
                 reading.details = vec![
                     detail.to_owned(),
                     format!("{label} · {amount_text}"),
-                    format!(
-                        "expires {} ({relative})",
-                        text::full_date(at, view.now, view.utc_offset_secs, true)
-                    ),
+                    view::balances::expiry_full_phrase(at, next, view.now, view.utc_offset_secs),
                 ];
             }
         }

@@ -195,7 +195,7 @@ test("projects only typed OpenAI grant and offer fields into the URL-only millis
     org_id: identity,
     total_available: "5.20",
     currency: "USD",
-    grants: { data: [{ grant_amount: 10, used_amount: 4.8, expires_at: 1900000000, note: confidential }] },
+    grants: { data: [{ grant_amount: 10, used_amount: 4.8, currency: "EUR", expires_at: 1900000000, note: confidential }] },
     nextPageToken: confidential,
     [confidential]: confidential,
   });
@@ -215,7 +215,7 @@ test("projects only typed OpenAI grant and offer fields into the URL-only millis
   expect(capture?.responses).toHaveLength(2);
   expect(JSON.parse(grants.body)).toEqual({
     org_id: identity, total_available: 5.2, currency: "USD",
-    grants: [{ grant_amount: 10, used_amount: 4.8, expires_at: 1900000000 }],
+    grants: [{ grant_amount: 10, used_amount: 4.8, currency: "EUR", expires_at: 1900000000 }],
   });
   expect(JSON.parse(offer.body)).toEqual({ state: "enrolled", value: 1000, unit: "tokens/day" });
   expect(JSON.stringify(capture)).not.toContain(confidential);

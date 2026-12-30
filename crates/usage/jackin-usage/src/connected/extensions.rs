@@ -5,6 +5,8 @@ use jackin_usage_provider_core::{Http, ProviderError};
 use jackin_usage_provider_kimi as kimi_api;
 use serde_json::{Map, Value, json};
 
+use crate::view::balances::MAX_BALANCE_RESOURCES;
+
 pub(crate) async fn kimi(
     http: &Http,
     region: kimi_api::Region,
@@ -45,6 +47,9 @@ pub(super) async fn balance(http: &Http, key: &str) -> Result<Value, ProviderErr
     let balance = jackin_usage_provider_mimo::fetch_balance(http, key).await?;
     let mut resources = Map::new();
     for item in balance.balances {
+        if resources.len() >= MAX_BALANCE_RESOURCES {
+            break;
+        }
         for (id, amount) in [
             ("cash", item.cash_cents),
             ("gift", item.gift_cents),

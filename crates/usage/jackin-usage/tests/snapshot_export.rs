@@ -204,7 +204,9 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
                 "currency": "USD",
                 "available": 20000.0,
                 "exponent": 2,
-                "expires_at": 1_802_592_000
+                "expires_at": 1_802_592_000,
+                "needs_attention": false,
+                "per_day": 6.67
             },
             "dataSharing": {
                 "kind": "offer",

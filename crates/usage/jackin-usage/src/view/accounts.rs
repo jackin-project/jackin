@@ -55,6 +55,7 @@ enum Content<'a> {
         unit: Unit,
         approx: Option<(f64, Currency)>,
         expires_at: Option<Timestamp>,
+        next_expires_at: Option<Timestamp>,
     },
     Note(&'a Note),
     Wide(Vec<Part>),
@@ -263,7 +264,11 @@ fn reserve_command_room(
     }
 }
 
-fn collect_inline_notes(account: &AccountQuota, now: Timestamp) -> Vec<Content<'_>> {
+fn collect_inline_notes(
+    account: &AccountQuota,
+    now: Timestamp,
+    utc_offset_secs: i32,
+) -> Vec<Content<'_>> {
     let mut inline_notes = Vec::new();
     let mut seen_resets = false;
     for note in &account.notes {
@@ -290,16 +295,56 @@ fn collect_inline_notes(account: &AccountQuota, now: Timestamp) -> Vec<Content<'
                 unit,
                 approx,
                 expires_at,
+                next_expires_at,
+                observed,
+                amount_at_risk_verified,
+                ..
             } => {
-                if is_subscription_extra_balance(key) {
-                    inline_notes.push(Content::InlineBalance {
-                        label,
-                        amount: *amount,
-                        unit: *unit,
-                        approx: *approx,
-                        expires_at: *expires_at,
-                    });
+                if !is_subscription_extra_balance(key)
+                    || (*amount_at_risk_verified && expires_at.is_some_and(|at| at <= now))
+                {
+                    continue;
                 }
+                if let Some(age) = super::balances::stale_age(*observed, account, now) {
+                    let mut parts = vec![Part::new(
+                        format!(
+                            "{label} {} · stale {}",
+                            text::amount(*amount, *unit),
+                            text::rel(age)
+                        ),
+                        Tone::Warn,
+                    )];
+                    if let Some(at) = expires_at {
+                        parts.push(Part::new(
+                            format!(
+                                " · {}",
+                                super::balances::expiry_phrase(
+                                    *at,
+                                    *next_expires_at,
+                                    now,
+                                    utc_offset_secs
+                                )
+                            ),
+                            Tone::Dim,
+                        ));
+                    }
+                    if let Some((value, currency)) = approx {
+                        parts.push(Part::new(
+                            format!(" · ≈ {}", text::money(*value, *currency)),
+                            Tone::Dim,
+                        ));
+                    }
+                    inline_notes.push(Content::Wide(parts));
+                    continue;
+                }
+                inline_notes.push(Content::InlineBalance {
+                    label,
+                    amount: *amount,
+                    unit: *unit,
+                    approx: *approx,
+                    expires_at: *expires_at,
+                    next_expires_at: *next_expires_at,
+                });
             }
             _ => inline_notes.push(Content::Note(note)),
         }
@@ -339,7 +384,7 @@ fn push_unmetered_rows(
 ) {
     let mut tail = inline_notes;
     tail.extend(alerts.into_iter().map(Content::Wide));
-    let first = if first_note {
+    let first = if first_note && !matches!(tail.first(), Some(Content::Wide(_))) {
         Some(tail.remove(0))
     } else {
         None
@@ -381,6 +426,7 @@ fn push_unmetered_rows(
             unit,
             approx,
             expires_at,
+            next_expires_at,
         }) => {
             let mut root = vec![provider_cell, single(label)];
             root.extend(inline_balance_cells(
@@ -388,6 +434,7 @@ fn push_unmetered_rows(
                 amount,
                 unit,
                 expires_at,
+                next_expires_at,
                 Branch::Main,
                 view,
             ));
@@ -430,7 +477,7 @@ impl AccountBlock<'_> {
     fn push_rows(&self, rows: &mut Vec<RowKind>, view: &UsageView, geometry: Option<&Geometry>) {
         let account = self.account;
         let has_meters = !account.meter_trees.is_empty();
-        let inline_notes = collect_inline_notes(account, view.now);
+        let inline_notes = collect_inline_notes(account, view.now, view.utc_offset_secs);
         let first_note = !has_meters && !inline_notes.is_empty();
         let failure = match &account.outcome {
             LastOutcome::Failed { message, .. } if !has_meters && !first_note => {
@@ -729,8 +776,17 @@ fn push_children_list(
                 unit,
                 approx,
                 expires_at,
+                next_expires_at,
             } => {
-                let mut cells = inline_balance_cells(label, amount, unit, expires_at, branch, view);
+                let mut cells = inline_balance_cells(
+                    label,
+                    amount,
+                    unit,
+                    expires_at,
+                    next_expires_at,
+                    branch,
+                    view,
+                );
                 cells.push(single(Cell::plain("")));
                 push_child(rows, account_cell, cells);
                 if let Some((usd, Currency::USD)) = approx {
@@ -807,6 +863,7 @@ fn inline_balance_cells(
     amount: f64,
     unit: Unit,
     expires_at: Option<Timestamp>,
+    next_expires_at: Option<Timestamp>,
     branch: Branch,
     view: &UsageView,
 ) -> Vec<Segment> {
@@ -817,12 +874,18 @@ fn inline_balance_cells(
         ]),
         _ => Cell::plain(text::amount(amount, unit)),
     };
-    let (in_cell, date_cell) = text::deadline_cells(
+    let (in_cell, mut date_cell) = text::deadline_cells(
         expires_at,
         view.now,
         view.utc_offset_secs,
         DeadlineKind::Balance,
     );
+    if let Some(next) = next_expires_at {
+        date_cell.spans.push(Span::dim(format!(
+            " · next {}",
+            text::date(next, view.now, view.utc_offset_secs)
+        )));
+    }
     vec![
         single(Cell::from_spans(vec![
             Span::dim(branch.connector()),

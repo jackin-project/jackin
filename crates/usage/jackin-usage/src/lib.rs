@@ -11,6 +11,7 @@ mod cache;
 pub mod catalog;
 pub mod connected;
 mod credential;
+mod credits;
 pub mod dashboard;
 mod deps;
 pub mod device_login;

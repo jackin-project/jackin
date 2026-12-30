@@ -5,10 +5,10 @@
  │   Priority    Connect…    Providers    Refresh    Attention…    Manage    Readings                                 │ 
  │     Account              Reading   Value                          Claude · work@example.com               Claude   │ 
  │     Claude                                                        ──────────────────────────────────────────────   │ 
- │   ▎ Claude ·             Weekly    9% used · 2d 15h               Weekly           9% used · 2d 15h                │ 
- │     work@example.com                                              Fable weekly     0% used · 2d 15h                │ 
- │     Claude ·             Weekly    2% used · 5d 3h                Limit resets     3 ready · next expires 11 Dec   │ 
- │     work2@example.com                                                                                              │ 
+ │   ▎ Claude ·             Weekly    9% used · 2d 15h               Weekly        9% used · 2d 15h                   │ 
+ │     work@example.com                                              Fable weekly  0% used · 2d 15h                   │ 
+ │     Claude ·             Weekly    2% used · 5d 3h                API credits   200 USD monthly · not known, lo…   │ 
+ │     work2@example.com                                             Limit resets  3 ready · next expires 11 Dec      │ 
  │     OpenAI                                                                                                         │ 
  │     OpenAI ·             Weekly    1% used · 4d 6h                                                                 │ 
  │     work@example.com                                                                                               │ 

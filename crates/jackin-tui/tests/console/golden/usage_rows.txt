@@ -11,10 +11,12 @@ notice | MiMo has no email · jackin account usage set-email a0000011-0000-4000-
 notice | OpenRouter has no email · jackin account usage set-email a0000012-0000-4000-8000-000000000012 <email>
 Claude | work@example.com · Weekly | 9% used · 2d 15h | resets in 2d 15h · Fri 13:59 | Normal
 Claude | work@example.com · Fable weekly | 0% used · 2d 15h | resets in 2d 15h · Fri 14:00 | Normal
+Claude | work@example.com · API credits | 200 USD monthly · not known, look at claude.ai Settings > Billing | - | Normal
 Claude | work@example.com · Limit resets | 3 ready · next expires 11 Dec | - | Normal
 Claude | work2@example.com · Weekly | 2% used · 5d 3h | resets in 5d 3h · Mon 02:00 | Normal
 Claude | work2@example.com · Fable weekly | 4% used · 5d 3h | resets in 5d 3h · Mon 02:00 | Normal
 Claude | work2@example.com · Extra usage | 0% used | reset not reported | Normal
+Claude | work2@example.com · API credits | 200 USD monthly · not known, look at claude.ai Settings > Billing | - | Normal
 Claude | work2@example.com · Limit resets | 2 ready · next expires 11 Dec | - | Normal
 OpenAI | work@example.com · Weekly | 1% used · 4d 6h | resets in 4d 6h · Sun 05:12 | Normal
 OpenAI | work@example.com · Credits | 19,290 credits · ≈ 771.60 USD | - | Normal

@@ -261,6 +261,11 @@ fn long_note_labels_are_never_ellipsis_truncated_in_cards() -> Result<()> {
     let mut view = seeded.view(&ViewFilter::default(), NOW)?;
     let account = &mut view.groups[0].accounts[0];
     account.notes.push(Note::Balance {
+        amount_at_risk_verified: true,
+        next_expires_at: None,
+        credit_wallet: None,
+        parts: Vec::new(),
+        observed: None,
         key: "prepaid".to_owned(),
         label: "Prepaid · Acme Labs International".to_owned(),
         amount: 12.0,
@@ -569,6 +574,11 @@ fn wide_cards_keep_prepaid_and_api_credit_labels_on_one_line_and_show_capture_hi
         fetched_at: NOW.0 - 50_000,
     };
     account.notes.push(Note::Balance {
+        amount_at_risk_verified: true,
+        next_expires_at: None,
+        credit_wallet: None,
+        parts: Vec::new(),
+        observed: None,
         key: "prepaid".to_owned(),
         label: "API credit balance".to_owned(),
         amount: 11.83,
