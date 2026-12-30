@@ -257,6 +257,7 @@ const FIELD_DOMAINS: Readonly<Record<string, DomainName>> = {
   generated_at: "timestamp",
   fetched_at: "timestamp",
   expires_at: "timestamp",
+  next_expires_at: "timestamp",
   expiresAt: "timestamp",
   retry_at: "timestamp",
   starts_at: "timestamp",

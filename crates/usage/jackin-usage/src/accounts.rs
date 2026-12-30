@@ -1207,84 +1207,174 @@ pub(crate) fn credit_history(snapshot: &Value) -> impl Iterator<Item = (&str, &V
         .filter_map(|row| Some((row["key"].as_str()?, row.get("resource")?)))
 }
 
-fn carry_credit_history(provider: UsageProvider, prior: &StoredReading, at: i64, next: &mut Value) {
-    let latest_observation = next["resources"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .flat_map(|(_, resource)| {
-            [
-                resource["captured_at"].as_i64(),
-                resource["fetched_at"].as_i64(),
-            ]
+#[derive(Clone, Copy)]
+struct WalletObservation {
+    at: i64,
+    empty: bool,
+}
+
+fn note_observation(
+    observed: &mut BTreeMap<(Option<String>, String), WalletObservation>,
+    snapshot: &Value,
+    key: &str,
+    resource: &Value,
+    fallback: i64,
+) {
+    if balance(key, resource).is_none() {
+        return;
+    }
+    let (wallet, kind) = credits::wallet_identity(snapshot, key);
+    let id = (wallet.map(str::to_owned), kind.to_owned());
+    let at = credits::observed_at(resource)
+        .or_else(|| {
+            credits::is_prepaid_key(key)
+                .then(|| credits::prepaid_fetched_at(resource, snapshot))
+                .flatten()
         })
-        .flatten()
-        .max()
-        .unwrap_or(at)
-        .max(at);
-    let mut history = BTreeMap::new();
-    let previous = credits::wallets_at(&prior.snapshot, provider, latest_observation);
-    let current = previous["resources"]
+        .unwrap_or(fallback);
+    let next = WalletObservation {
+        at,
+        empty: credits::total(resource) <= 0.0,
+    };
+    match observed.get_mut(&id) {
+        Some(current) if current.at < next.at => *current = next,
+        Some(current) if current.at == next.at && next.empty => current.empty = true,
+        Some(_) => {}
+        None => {
+            observed.insert(id, next);
+        }
+    }
+}
+
+fn loss_entry(
+    key: &str,
+    resource: &Value,
+    last_observed_at: i64,
+) -> Option<(Option<String>, String, i64, Value)> {
+    let Some(Note::Balance {
+        amount,
+        amount_at_risk_verified: true,
+        expires_at: Some(deadline),
+        ..
+    }) = balance(key, resource)
+    else {
+        return None;
+    };
+    if !amount.is_finite() || amount <= 0.0 || key.len() > 256 {
+        return None;
+    }
+    let (wallet, kind) = credits::identity(key, resource);
+    let mut entry = json!({"last_observed_at": resource["last_observed_at"].as_i64().unwrap_or(last_observed_at)});
+    for field in [
+        "kind",
+        "label",
+        "available",
+        "amount",
+        "remaining",
+        "unit",
+        "currency",
+        "exponent",
+        "expires_at",
+        "expiresAt",
+        "fetched_at",
+        "captured_at",
+        "usd",
+        "credit_wallet",
+    ] {
+        if let Some(value) = resource.get(field).filter(|value| match value {
+            Value::String(value) => value.len() <= 256,
+            Value::Number(_) => true,
+            _ => false,
+        }) {
+            entry[field] = value.clone();
+        }
+    }
+    Some((
+        wallet.map(str::to_owned),
+        kind.to_owned(),
+        deadline.0,
+        json!({"key": key, "resource": entry}),
+    ))
+}
+
+fn insert_history(
+    history: &mut BTreeMap<(i64, Option<String>, String), Value>,
+    observed: &BTreeMap<(Option<String>, String), WalletObservation>,
+    at: i64,
+    key: &str,
+    resource: &Value,
+    last_observed_at: i64,
+) {
+    let Some((wallet, kind, deadline, entry)) = loss_entry(key, resource, last_observed_at) else {
+        return;
+    };
+    let state = observed.get(&(wallet.clone(), kind.clone()));
+    if state.is_some_and(|state| state.empty && state.at < deadline) {
+        return;
+    }
+    let limit = state.map_or(at, |state| state.at);
+    if deadline > limit {
+        return;
+    }
+    history.insert((deadline, wallet, kind), entry);
+}
+
+fn carry_credit_history(provider: UsageProvider, prior: &StoredReading, at: i64, next: &mut Value) {
+    let mut observed = BTreeMap::new();
+    for (key, resource) in prior.snapshot["resources"]
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(key, resource)| (key.as_str(), resource));
-    for (key, resource) in
-        credit_history(&prior.snapshot)
-            .chain(current)
-            .flat_map(|(key, resource)| {
-                credits::losses(resource)
-                    .into_iter()
-                    .map(move |loss| (key, loss))
-            })
     {
-        let resource = resource.as_ref();
-        let Some(Note::Balance {
-            amount,
-            amount_at_risk_verified: true,
-            expires_at: Some(deadline),
-            ..
-        }) = balance(key, resource)
-        else {
+        note_observation(
+            &mut observed,
+            &prior.snapshot,
+            key,
+            resource,
+            prior.fetched_at,
+        );
+    }
+    for (key, resource) in next["resources"].as_object().into_iter().flatten() {
+        note_observation(&mut observed, next, key, resource, at);
+    }
+    let mut history = BTreeMap::new();
+    for (key, resource) in credit_history(&prior.snapshot) {
+        for loss in credits::losses(resource) {
+            insert_history(
+                &mut history,
+                &observed,
+                at,
+                key,
+                loss.as_ref(),
+                prior.fetched_at,
+            );
+        }
+    }
+    for (key, resource) in prior.snapshot["resources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if !resource.is_object() {
+            continue;
+        }
+        let (wallet, kind) = credits::wallet_identity(&prior.snapshot, key);
+        let id = (wallet.map(str::to_owned), kind.to_owned());
+        let Some(state) = observed.get(&id) else {
             continue;
         };
-        if !amount.is_finite()
-            || amount <= 0.0
-            || deadline.0 > latest_observation
-            || key.len() > 256
-        {
-            continue;
+        let projected = credits::wallet_at(&prior.snapshot, provider, key, state.at)
+            .unwrap_or_else(|| resource.clone());
+        for loss in credits::losses(&projected) {
+            insert_history(
+                &mut history,
+                &observed,
+                at,
+                key,
+                loss.as_ref(),
+                prior.fetched_at,
+            );
         }
-        let (wallet, kind) = credits::identity(key, resource);
-        let mut entry = json!({"last_observed_at": resource["last_observed_at"].as_i64().unwrap_or(prior.fetched_at)});
-        for field in [
-            "kind",
-            "label",
-            "available",
-            "amount",
-            "remaining",
-            "unit",
-            "currency",
-            "exponent",
-            "expires_at",
-            "expiresAt",
-            "fetched_at",
-            "captured_at",
-            "usd",
-            "credit_wallet",
-        ] {
-            if let Some(value) = resource.get(field).filter(|value| match value {
-                Value::String(value) => value.len() <= 256,
-                Value::Number(_) => true,
-                _ => false,
-            }) {
-                entry[field] = value.clone();
-            }
-        }
-        history.insert(
-            (deadline.0, wallet.map(str::to_owned), kind.to_owned()),
-            json!({"key": key, "resource": entry}),
-        );
     }
     if let Some(fields) = next.as_object_mut() {
         fields.remove(CREDIT_HISTORY);

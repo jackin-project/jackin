@@ -998,6 +998,65 @@ async fn claude_prepaid_imported_org_survives_sweeps_until_that_org_is_read() ->
 }
 
 #[tokio::test]
+async fn claude_prepaid_does_not_join_a_previous_wallet_of_another_org() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let p = Provider::Claude;
+    let http = http(&server, p)?;
+    let org = "00000000-0000-4000-8000-0000000000a1";
+    let now = 7300;
+    let deadline = now + 86_400;
+    server.serve(p, Method::Get, "/api/oauth/usage", ok(json!({})));
+    server.serve(p, Method::Get, "/api/oauth/profile", ok(json!({})));
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/usage?cedar_ember=1&skip_spend=1",
+        ok(json!({"cedar_ember":{"eligible":false,"grants":[]}})),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        "/api/oauth/organizations",
+        Route::status(403),
+    );
+    server.serve(
+        p,
+        Method::Get,
+        &format!("/api/oauth/organizations/{org}/prepaid/credits"),
+        ok(json!({"amount":300,"currency":"USD"})),
+    );
+    let prior = json!({
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "exponent": 2,
+                "available": 500.0,
+                "expires_at": deadline,
+                "fetched_at": 0
+            }
+        },
+        "prepaidReadAt": 0
+    });
+    let out = read(
+        UsageProvider::Claude,
+        &http,
+        &key(),
+        Some(org),
+        Timestamp(now),
+        Some(&prior),
+    )
+    .await?;
+    assert_eq!(
+        out["resources"]["prepaidCredits"],
+        json!({"fetched_at":7300,"kind":"balance","label":"Prepaid credits","unit":"usd","exponent":2,"available":300.0})
+    );
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
 async fn claude_prepaid_uses_resolved_org_when_organizations_unusable() -> Result<()> {
     let server = UsageServer::start().await?;
     let p = Provider::Claude;

@@ -346,9 +346,12 @@ async fn fetch_prepaid(
                 }
                 if let Some((mut resource, grants_read)) = prepaid(&body, label, ctx.now) {
                     resource["fetched_at"] = json!(ctx.now);
-                    let previous = &out["resources"][key];
-                    let previous_at = prepaid_fetched_at(previous, ctx.prior);
-                    credits::join(previous, previous_at, &mut resource, ctx.now, grants_read);
+                    if let Some(previous) =
+                        credits::prepaid_previous(ctx.prior, key, Some(&org_key))
+                    {
+                        let previous_at = prepaid_fetched_at(previous, ctx.prior);
+                        credits::join(previous, previous_at, &mut resource, ctx.now, grants_read);
+                    }
                     out["resources"][key] = resource;
                 } else if let Some(resources) = out["resources"].as_object_mut() {
                     resources.remove(key);

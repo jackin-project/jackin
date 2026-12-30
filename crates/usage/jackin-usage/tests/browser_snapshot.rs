@@ -1072,6 +1072,62 @@ async fn claude_capture_for_primary_org_updates_bare_balance() -> Result<()> {
 }
 
 #[tokio::test]
+async fn claude_capture_does_not_join_deadlines_from_another_orgs_wallet() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.db");
+    let org_a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let org_b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let mut db = registry(&path)?;
+    let write = jackin_core::CriticalWrite::begin();
+    let secret = SecretBytes::new(b"fixture".to_vec());
+    let existing = json!({
+        "plan": "Max",
+        "prepaidPrimary": org_a,
+        "prepaidReadAt": NOW - 100,
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "exponent": 2,
+                "available": 500.0,
+                "expires_at": NOW + 60 * DAY,
+                "captured_at": NOW - 100
+            }
+        }
+    });
+    let id = db.add_with_snapshot(
+        &write,
+        UsageProvider::Claude,
+        None,
+        "Claude",
+        &CandidateIdentity::OAuth(Some(format!(
+            "11111111-1111-4111-8111-111111111111/{org_b}"
+        ))),
+        &secret,
+        (NOW, &existing),
+    )?;
+    drop(db);
+    let service = login(&path);
+    service
+        .import_browser_snapshot(id, &claude_payload(org_b, NOW))
+        .await?;
+    let db = registry(&path)?;
+    let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW + 31 * DAY), 0)?;
+    let (_, account) = view.account(id).ok_or("missing account")?;
+    let next = account.notes.iter().find_map(|note| match note {
+        Note::Balance {
+            key,
+            next_expires_at,
+            ..
+        } if key == "prepaidCredits" => Some(*next_expires_at),
+        _ => None,
+    });
+    assert_eq!(next, Some(None));
+    Ok(())
+}
+
+#[tokio::test]
 async fn claude_capture_out_of_order_is_rejected_without_writing() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");

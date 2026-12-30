@@ -666,6 +666,155 @@ async fn expired_credit_survives_refresh_before_first_display() -> TestResult {
 }
 
 #[tokio::test]
+async fn zero_before_deadline_retires_credit_loss_across_wallets() -> TestResult {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let mut db =
+            AccountRegistry::with_vault(&db_path(&cli)?, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "budget",
+            "org-budget",
+        )?;
+        let deadline = USAGE_VIEW_NOW - HOUR;
+        let prior_at = deadline - 2 * HOUR;
+        let zero_at = deadline - HOUR;
+        let future = USAGE_VIEW_NOW + 30 * 24 * HOUR;
+        let balance = |amount, expires, captured| {
+            json!({
+                "kind": "balance",
+                "unit": "USD",
+                "available": amount,
+                "expiresAt": expires,
+                "captured_at": captured
+            })
+        };
+        db.put_snapshot(
+            id,
+            db.version(id)?,
+            prior_at,
+            &json!({"resources": {
+                "platformCredits": balance(100, deadline, prior_at),
+                "cloudCredits": balance(10, future, prior_at)
+            }}),
+        )?;
+        db.put_snapshot(
+            id,
+            db.version(id)?,
+            USAGE_VIEW_NOW,
+            &json!({"resources": {
+                "platformCredits": balance(0, deadline, zero_at),
+                "cloudCredits": balance(10, future, USAGE_VIEW_NOW)
+            }}),
+        )?;
+
+        let json_report = cli.run(&["usage", "--json"]).await?;
+        json_report.ok()?;
+        let parsed = json_report.value()?;
+        assert!(
+            parsed["accounts"][0]["usage"]
+                .get("expired_credits")
+                .is_none(),
+            "{parsed}"
+        );
+        for args in [&["usage"][..], &["usage", "details"]] {
+            let report = cli.run(args).await?;
+            report.ok()?;
+            assert!(!report.stdout.contains("lost:"), "{}", report.stdout);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn historical_credit_loss_is_retired_by_a_pre_deadline_zero_observation() -> TestResult {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let mut db =
+            AccountRegistry::with_vault(&db_path(&cli)?, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "budget",
+            "org-budget",
+        )?;
+        let deadline = USAGE_VIEW_NOW - HOUR;
+        let prior_at = deadline - 2 * HOUR;
+        let zero_at = deadline - HOUR;
+        let future = USAGE_VIEW_NOW + 30 * 24 * HOUR;
+        let balance = |amount, expires, captured| {
+            json!({
+                "kind": "balance",
+                "unit": "USD",
+                "available": amount,
+                "expiresAt": expires,
+                "captured_at": captured
+            })
+        };
+        db.put_snapshot(
+            id,
+            db.version(id)?,
+            prior_at,
+            &json!({
+                "expiredCreditHistory": [{
+                    "key": "platformCredits",
+                    "resource": {
+                        "kind": "balance",
+                        "unit": "USD",
+                        "available": 100,
+                        "expiresAt": deadline,
+                        "captured_at": prior_at,
+                        "last_observed_at": prior_at
+                    }
+                }],
+                "resources": {
+                    "platformCredits": balance(100, deadline, prior_at),
+                    "cloudCredits": balance(10, future, prior_at)
+                }
+            }),
+        )?;
+        db.put_snapshot(
+            id,
+            db.version(id)?,
+            USAGE_VIEW_NOW,
+            &json!({"resources": {
+                "platformCredits": balance(0, deadline, zero_at),
+                "cloudCredits": balance(10, future, USAGE_VIEW_NOW)
+            }}),
+        )?;
+
+        let json_report = cli.run(&["usage", "--json"]).await?;
+        json_report.ok()?;
+        let parsed = json_report.value()?;
+        assert!(
+            parsed["accounts"][0]["usage"]
+                .get("expired_credits")
+                .is_none(),
+            "{parsed}"
+        );
+        for args in [&["usage"][..], &["usage", "details"]] {
+            let report = cli.run(args).await?;
+            report.ok()?;
+            assert!(!report.stdout.contains("lost:"), "{}", report.stdout);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn corrupt_credit_loss_ledger_leaves_report_available() -> TestResult {
     use jackin_usage::accounts::UsageProvider;
     use serde_json::json;
@@ -690,6 +839,128 @@ async fn corrupt_credit_loss_ledger_leaves_report_available() -> TestResult {
         assert!(report.stderr.contains("Credit loss history could not be marked as reported"));
         assert!(!report.stderr.contains(damaged));
         assert_eq!(std::fs::read_to_string(&ledger)?, damaged);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn oversized_loss_ledger_is_pruned_and_keeps_the_new_loss_reported() -> TestResult {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let database = db_path(&cli)?;
+        let mut db = AccountRegistry::with_vault(&database, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "budget",
+            "org-budget",
+        )?;
+        db.put_snapshot(
+            id,
+            db.version(id)?,
+            USAGE_VIEW_NOW - HOUR,
+            &json!({
+                "resources": {"platformCredits": {
+                    "kind": "balance", "unit": "USD", "available": 200,
+                    "expiresAt": USAGE_VIEW_NOW
+                }},
+            }),
+        )?;
+        let ledger = database.with_file_name("reported-losses.json");
+        let filler: Vec<String> = (0..15_650).map(|index| format!("{index:064}")).collect();
+        let initial = serde_json::to_vec(&filler)?;
+        assert!(initial.len() <= 1024 * 1024);
+        std::fs::write(&ledger, &initial)?;
+
+        let report = cli.run(&["usage", "snapshot"]).await?;
+        report.ok()?;
+        assert!(report.stdout.contains("lost: 200 USD"), "{}", report.stdout);
+        assert!(
+            !report
+                .stderr
+                .contains("Credit loss history could not be marked as reported"),
+            "{}",
+            report.stderr
+        );
+        let stored = std::fs::read(&ledger)?;
+        assert!(stored.len() <= 1024 * 1024);
+        let entries: Vec<String> = serde_json::from_slice(&stored)?;
+        assert!(entries.len() < filler.len() + 1, "{}", entries.len());
+
+        let again = cli.run(&["usage", "snapshot"]).await?;
+        again.ok()?;
+        assert!(!again.stdout.contains("lost:"), "{}", again.stdout);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_loss_ledger_lock_wait_exits_cancelled() -> TestResult {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    guard(async {
+        let world = World::builder().build()?;
+        pin_usage_view_clock(&world.clock);
+        let cli = Harness::new(&world);
+        let database = db_path(&cli)?;
+        let mut db = AccountRegistry::with_vault(&database, jackin_testkit::MemoryVault::shared())?;
+        let id = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "budget",
+            "org-budget",
+        )?;
+        db.put_snapshot(
+            id,
+            db.version(id)?,
+            USAGE_VIEW_NOW - HOUR,
+            &json!({
+                "resources": {"platformCredits": {
+                    "kind": "balance", "unit": "USD", "available": 200,
+                    "expiresAt": USAGE_VIEW_NOW
+                }},
+            }),
+        )?;
+        let lock_path = database.with_file_name("reported-losses.json.lock");
+        let lock_file = std::fs::File::create(&lock_path)?;
+        std::fs::set_permissions(
+            &lock_path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )?;
+        lock_file.lock()?;
+        let already = world.clock.slept().len();
+        let token = CancellationToken::new();
+        let removal = cli
+            .command(&["usage", "snapshot"])
+            .cancel(token.clone())
+            .run();
+        let meanwhile = async {
+            while world.clock.slept().len() <= already {
+                tokio::task::yield_now().await;
+            }
+            token.cancel();
+        };
+        let (ran, ()) = tokio::join!(removal, meanwhile);
+        let ran = ran?;
+        drop(lock_file);
+        assert_eq!(ran.exit, ExitClass::Cancelled, "{}", ran.stderr);
+        assert!(ran.stdout.is_empty(), "{}", ran.stdout);
+        assert!(ran.stderr.contains("cancelled"), "{}", ran.stderr);
+        assert!(
+            !ran.stderr
+                .contains("Credit loss history could not be marked as reported"),
+            "{}",
+            ran.stderr
+        );
         Ok(())
     })
     .await

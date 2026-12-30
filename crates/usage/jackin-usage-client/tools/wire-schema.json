@@ -205,6 +205,28 @@
       ],
       "type": "string"
     },
+    "CreditPart": {
+      "properties": {
+        "available": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Num"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expires_at": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "expires_at"
+      ],
+      "type": "object"
+    },
     "Days": {
       "properties": {
         "days": {
@@ -510,6 +532,22 @@
         "needs_attention": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "next_expires_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/definitions/CreditPart"
+          },
+          "type": [
+            "array",
             "null"
           ]
         },
@@ -1299,6 +1337,12 @@
           ]
         },
         "credit_balances": {
+          "items": {
+            "$ref": "#/definitions/Reading"
+          },
+          "type": "array"
+        },
+        "expired_credits": {
           "items": {
             "$ref": "#/definitions/Reading"
           },

@@ -325,6 +325,51 @@ async fn passive_capture_verifies_identity_and_keeps_only_snapshot_data() -> Tes
 }
 
 #[tokio::test]
+async fn capture_merges_unverified_expiry_at_the_captured_time() -> TestResult {
+    let fixture = BridgeFixture::new()?;
+    let database = fixture.database();
+    let ids = add_accounts(
+        &database,
+        &[(UsageProvider::GoogleCloudBilling, "012345-ABCDEF-678901")],
+    )?;
+    let deadline = OBSERVED_SECOND + 100_000;
+    let db = registry(&database)?;
+    let version = db.version(ids[0])?;
+    db.put_snapshot(
+        ids[0],
+        version,
+        OBSERVED_SECOND - 50,
+        &json!({
+            "identity": "012345-ABCDEF-678901",
+            "captured_at": OBSERVED_SECOND - 50,
+            "resources": {
+                "cloudCredits": {
+                    "kind": "balance",
+                    "unit": "usd",
+                    "exponent": 2,
+                    "available": 1000.0,
+                    "expires_at": deadline,
+                    "captured_at": OBSERVED_SECOND - 50
+                }
+            }
+        }),
+    )?;
+    drop(db);
+    let mut browser = fixture.connect(&database).await?;
+    browser
+        .send(&gcp_capture("012345-ABCDEF-678901", OBSERVED_SECOND * 1000))
+        .await?;
+    browser.finish().await?;
+    let db = registry(&database)?;
+    let snapshots = db.snapshots()?;
+    let saved = snapshots[0].2.as_ref().ok_or("missing snapshot")?;
+    let wallet = &saved["resources"]["cloudCredits"];
+    assert_eq!(wallet["expires_at"], deadline);
+    assert_eq!(wallet["amount_at_risk_verified"], false);
+    Ok(())
+}
+
+#[tokio::test]
 async fn active_refresh_discovers_the_host_for_a_deep_database_path() -> TestResult {
     let mut fixture = BridgeFixture::new()?;
     fixture.config = fixture.root.path().join("nested".repeat(18));

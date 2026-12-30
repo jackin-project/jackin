@@ -6,7 +6,7 @@ use jackin_testkit::assert_golden;
 use jackin_usage::accounts::UsageProvider;
 use jackin_usage::view::render::{self, Ctx, Tone};
 use jackin_usage::view::{
-    AccountQuota, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows,
+    AccountQuota, Attention, Currency, Note, ProviderGroup, Report, Unit, ViewFilter, balance_rows,
     balances_lines, report,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome};
@@ -80,6 +80,7 @@ fn balances_table_does_not_truncate_balance_or_expiry_at_120() -> Result<()> {
     view.groups[0].accounts[0].notes.push(Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "prepaid-org".to_owned(),
@@ -114,6 +115,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     first.notes.push(Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "none".to_owned(),
@@ -126,6 +128,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     first.notes.push(Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "late".to_owned(),
@@ -138,6 +141,7 @@ fn balance_rows_sort_by_expiry_soonest_first_and_no_expiry_last() -> Result<()> 
     first.notes.push(Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "soon".to_owned(),
@@ -179,6 +183,7 @@ fn platform_account(label: &str, org: &str) -> AccountQuota {
         notes: vec![Note::Balance {
             amount_at_risk_verified: true,
             next_expires_at: None,
+            credit_wallet: None,
             parts: Vec::new(),
             observed: None,
             key: "platformCredits".to_owned(),
@@ -230,6 +235,7 @@ fn balance_and_expiry_cells_use_their_own_urgency_tones() -> Result<()> {
         .map(|&(amount, expires, _, _)| Note::Balance {
             amount_at_risk_verified: true,
             next_expires_at: None,
+            credit_wallet: None,
             parts: Vec::new(),
             observed: None,
             key: format!("balance-{amount}"),
@@ -450,6 +456,7 @@ fn balances_table_fits_120_columns_with_long_credits_next_year_expiry_web_and_fa
     row.notes = vec![Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "credits".to_owned(),
@@ -504,6 +511,7 @@ fn balances_deduplicate_duplicate_connections() -> Result<()> {
     b.notes.push(Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "extraWallet".to_owned(),
@@ -517,6 +525,60 @@ fn balances_deduplicate_duplicate_connections() -> Result<()> {
     with_platform(&mut view, vec![a, b]);
     let rows = balance_rows(&view);
     assert_eq!(rows.len(), 2, "{rows:?}");
+    Ok(())
+}
+
+#[test]
+fn duplicate_claude_wallet_identities_across_keys_collapse_to_one_row() -> Result<()> {
+    use super::priority::provider_view;
+    use jackin_usage::view::spend_priority_rows;
+
+    let org = "11111111-1111-4111-8111-111111111111";
+    let account_id = Uuid::from_u128(404);
+    let observed = Timestamp(NOW.0 - 2 * 86_400);
+    let wallet = |key: &str, label: &str, amount: f64| Note::Balance {
+        amount_at_risk_verified: true,
+        next_expires_at: None,
+        credit_wallet: Some(org.to_owned()),
+        parts: Vec::new(),
+        observed: Some((observed, AcquisitionMode::BrowserCapture)),
+        key: key.to_owned(),
+        label: label.to_owned(),
+        amount,
+        unit: Unit::Money(Currency::USD),
+        approx: None,
+        expires_at: Some(Timestamp(NOW.0 + 4 * 86_400)),
+    };
+    let mut account = platform_account("claude", "org-claude");
+    account.id = account_id;
+    account.notes = vec![
+        wallet("prepaidCredits", "Prepaid credits", 10.0),
+        wallet(&format!("prepaidCredits/{org}"), "Prepaid · 11111111", 12.0),
+    ];
+    let mut view = provider_view(UsageProvider::Claude, vec![account]);
+    let rows = balance_rows(&view);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].account_id, account_id);
+    assert_eq!(rows[0].wallet, "Prepaid credits");
+    let spend = spend_priority_rows(&view);
+    assert_eq!(spend.len(), 1, "{spend:?}");
+    let stale = render::plain(&report(&view, &Ctx::new(120), Report::Usage));
+    assert_eq!(stale.matches("STALE").count(), 1, "{stale}");
+    assert!(!stale.contains("Prepaid · 11111111"), "{stale}");
+
+    view.attention = vec![
+        Attention::ExpiringBalance {
+            account: account_id,
+            key: "prepaidCredits".to_owned(),
+        },
+        Attention::ExpiringBalance {
+            account: account_id,
+            key: format!("prepaidCredits/{org}"),
+        },
+    ];
+    let expiring = render::plain(&report(&view, &Ctx::new(120), Report::Usage));
+    assert_eq!(expiring.matches("EXPIRING").count(), 1, "{expiring}");
+    assert!(!expiring.contains("Prepaid · 11111111"), "{expiring}");
     Ok(())
 }
 

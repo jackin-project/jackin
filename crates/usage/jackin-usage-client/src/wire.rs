@@ -156,9 +156,18 @@ pub(crate) struct SubscriptionCredit {
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct CreditPart {
+    pub(crate) available: Option<Num>,
+    pub(crate) expires_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub(crate) struct Usage {
     #[serde(default)]
     pub(crate) credit_balances: Vec<Reading>,
+    #[serde(default)]
+    pub(crate) expired_credits: Vec<Reading>,
     pub(crate) subscription_api_credit: Option<SubscriptionCredit>,
     pub(crate) plan: Option<String>,
     #[serde(default)]
@@ -277,6 +286,8 @@ pub(crate) struct Fields {
     pub(crate) resets_at: Option<i64>,
     pub(crate) window_seconds: Option<i64>,
     pub(crate) expires_at: Option<OneOrMany>,
+    pub(crate) next_expires_at: Option<i64>,
+    pub(crate) parts: Option<Vec<CreditPart>>,
     pub(crate) exponent: Option<i32>,
     pub(crate) currency: Option<String>,
     pub(crate) usd: Option<f64>,

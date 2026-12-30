@@ -759,6 +759,7 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             unit,
             approx,
             expires_at,
+            next_expires_at,
             amount_at_risk_verified,
             ..
         } => {
@@ -771,11 +772,9 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
                     .iter()
                     .map(|(value, currency)| format!("≈ {}", text::money(*value, *currency))),
             );
-            parts.extend(
-                expires_at.map(|at| {
-                    format!("expires {}", text::date(at, view.now, view.utc_offset_secs))
-                }),
-            );
+            parts.extend(expires_at.map(|at| {
+                super::balances::expiry_phrase(at, *next_expires_at, view.now, view.utc_offset_secs)
+            }));
             (label.clone(), parts)
         }
         Note::Resets(credits) => reset_note(credits, view),

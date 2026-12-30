@@ -263,6 +263,7 @@ fn long_note_labels_are_never_ellipsis_truncated_in_cards() -> Result<()> {
     account.notes.push(Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "prepaid".to_owned(),
@@ -575,6 +576,7 @@ fn wide_cards_keep_prepaid_and_api_credit_labels_on_one_line_and_show_capture_hi
     account.notes.push(Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "prepaid".to_owned(),

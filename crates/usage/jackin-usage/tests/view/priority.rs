@@ -62,6 +62,7 @@ pub(super) fn balance_with_key(
     Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: key.to_owned(),
@@ -785,6 +786,7 @@ fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() ->
     view.groups[0].accounts[0].notes.push(Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         observed: None,
         key: "prepaid".to_owned(),

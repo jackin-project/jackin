@@ -418,6 +418,101 @@ fn openai_capture_preserves_verified_amounts_by_deadline() -> TestResult {
 }
 
 #[test]
+fn openai_capture_keeps_expired_positive_grants_and_allows_null_currency() -> TestResult {
+    let balance = openai_balance(json!({
+        "total_available": 100,
+        "currency": "USD",
+        "grants": [
+            {"remaining_amount": 40, "expires_at": NOW - 100, "currency": null},
+            {"remaining_amount": 10, "expires_at": NOW - 50, "currency": "EUR"},
+            {"remaining_amount": 100, "expires_at": NOW + 900, "currency": null},
+        ],
+    }))?;
+    assert_eq!(balance["available"], 10_000.0);
+    assert_eq!(balance["expires_at"], NOW + 900);
+    assert_eq!(
+        balance["credit_parts"],
+        json!([{"expires_at": NOW + 900, "available": 10_000.0}])
+    );
+    assert_eq!(
+        balance["expired_parts"],
+        json!([{"expires_at": NOW - 100, "available": 4_000.0}])
+    );
+    Ok(())
+}
+
+#[test]
+fn google_capture_keeps_expired_positive_credits_and_marks_grants_verified() -> TestResult {
+    let page = page(GCP_PAGE)?;
+    let body = json!({
+        "billingAccountIds": [ACCOUNT],
+        "credits": [
+            {"remainingAmount": 5.32, "currencyCode": "USD", "expires_at": NOW - 300},
+            {"remainingAmount": 1, "currencyCode": "USD", "expires_at": NOW + 900},
+            {"remainingAmount": 0, "currencyCode": "USD", "expires_at": NOW - 100}
+        ],
+    });
+    let bytes = ready(extract_google_cloud_billing(
+        ACCOUNT,
+        &page,
+        &[gcp_response(GCP_POST, "POST", body)?],
+        NOW,
+    ))?;
+    let (_, snapshot) = build_snapshot(
+        UsageProvider::GoogleCloudBilling,
+        ACCOUNT,
+        &bytes,
+        NOW,
+        None,
+        None,
+    )?;
+    assert_eq!(snapshot["grants_verified"], true);
+    let cloud = &snapshot["resources"]["cloudCredits"];
+    assert_eq!(cloud["available"], 632.0);
+    assert_eq!(cloud["expires_at"], NOW + 900);
+    assert_eq!(
+        cloud["credit_parts"],
+        json!([{"available": 100.0, "expires_at": NOW + 900}])
+    );
+    assert_eq!(
+        cloud["expired_parts"],
+        json!([{"available": 532.0, "expires_at": NOW - 300}])
+    );
+    assert_ne!(cloud["amount_at_risk_verified"], json!(false));
+
+    let expired_only = json!({
+        "billingAccountIds": [ACCOUNT],
+        "credits": [
+            {"remainingAmount": 5.32, "currencyCode": "USD", "expires_at": NOW - 300}
+        ],
+    });
+    let bytes = ready(extract_google_cloud_billing(
+        ACCOUNT,
+        &page,
+        &[gcp_response(GCP_POST, "POST", expired_only)?],
+        NOW,
+    ))?;
+    let (_, snapshot) = build_snapshot(
+        UsageProvider::GoogleCloudBilling,
+        ACCOUNT,
+        &bytes,
+        NOW,
+        None,
+        None,
+    )?;
+    assert_eq!(snapshot["grants_verified"], true);
+    let cloud = &snapshot["resources"]["cloudCredits"];
+    assert_eq!(cloud["available"], 532.0);
+    assert_eq!(cloud["credit_parts"], json!([]));
+    assert_eq!(
+        cloud["expired_parts"],
+        json!([{"available": 532.0, "expires_at": NOW - 300}])
+    );
+    assert_ne!(cloud["amount_at_risk_verified"], json!(false));
+    Ok(())
+}
+
+#[test]
 fn openai_capture_reconciles_fractional_cents_across_deadlines() -> TestResult {
     let balance = openai_balance(json!({
         "total_available": 199.992,

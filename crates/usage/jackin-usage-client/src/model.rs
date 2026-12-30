@@ -229,6 +229,12 @@ pub struct Number {
     pub exact: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreditPart {
+    pub available: Option<Number>,
+    pub expires_at: UnixSeconds,
+}
+
 macro_rules! measures {
     ($($name:ident),+) => {$(
         #[derive(Clone, Debug, Default, PartialEq)]
@@ -250,6 +256,8 @@ macro_rules! measures {
             pub resets_at: Option<UnixSeconds>,
             pub window_seconds: Option<i64>,
             pub expires_at: Vec<UnixSeconds>,
+            pub next_expires_at: Option<UnixSeconds>,
+            pub parts: Vec<CreditPart>,
             pub exponent: Option<i32>,
             pub currency: Option<String>,
             pub usd: Option<f64>,
@@ -306,6 +314,7 @@ pub struct SubscriptionCredit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountUsage {
     pub credit_balances: Vec<Reading>,
+    pub expired_credits: Vec<Reading>,
     pub subscription_api_credit: Option<SubscriptionCredit>,
     pub plan: Option<String>,
     pub notice: Option<String>,

@@ -235,20 +235,17 @@ fn prepaid_capture_is_stale(
         let Some(captured_at) = value["captured_at"].as_i64() else {
             continue;
         };
-        let mut keys = vec![key.clone()];
-        if key == "prepaidCredits" {
-            if let Some(primary) = primary {
-                keys.push(format!("prepaidCredits/{primary}"));
-            }
-        } else if primary.is_some_and(|primary| key == &format!("prepaidCredits/{primary}")) {
-            keys.push("prepaidCredits".to_owned());
-        }
-        let stale = keys.iter().any(|candidate| {
-            existing["resources"][candidate]["captured_at"]
-                .as_i64()
-                .is_some_and(|stored| stored > captured_at)
-        });
-        if stale {
+        let primary_text = primary.map(|org| org.to_string());
+        let previous =
+            credits::prepaid_previous(existing, key, primary_text.as_deref()).or_else(|| {
+                (key == "prepaidCredits" && primary.is_none())
+                    .then(|| existing["resources"].get(key))
+                    .flatten()
+            });
+        if previous
+            .and_then(|previous| previous["captured_at"].as_i64())
+            .is_some_and(|stored| stored > captured_at)
+        {
             return true;
         }
     }
@@ -275,17 +272,14 @@ fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Opti
     let mut capture = capture.clone();
     let grants_read = capture["grants_verified"] == true;
     if let Some(snapshot) = &existing {
-        let alias = primary.map(|org| format!("prepaidCredits/{org}"));
+        let primary_text = primary.map(|org| org.to_string());
         for (key, balance) in capture["resources"].as_object_mut().into_iter().flatten() {
-            let previous = snapshot["resources"].get(key).or_else(|| {
-                if key == "prepaidCredits" {
-                    snapshot["resources"].get(alias.as_ref()?)
-                } else if alias.as_ref() == Some(key) {
-                    snapshot["resources"].get("prepaidCredits")
-                } else {
-                    None
-                }
-            });
+            let previous = credits::prepaid_previous(snapshot, key, primary_text.as_deref())
+                .or_else(|| {
+                    (key == "prepaidCredits" && primary.is_none())
+                        .then(|| snapshot["resources"].get(key))
+                        .flatten()
+                });
             if let Some(previous) = previous
                 && let Some(at) = balance["captured_at"].as_i64()
             {

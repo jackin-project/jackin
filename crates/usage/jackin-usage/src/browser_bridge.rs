@@ -852,7 +852,7 @@ impl OwnedLogin {
             let mut merged = snapshot::merge_browser_snapshot(
                 existing.as_ref(),
                 &incoming,
-                now,
+                at,
                 incoming["grants_verified"].as_bool().unwrap_or(false),
                 incoming["offer_probe"].as_str() != Some("confirmed"),
             );

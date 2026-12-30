@@ -209,18 +209,18 @@ fn openai_grant_remaining(value: &Value) -> Option<f64> {
     })
 }
 
-fn openai_credit_parts(grants: &[Value], currency: &str, now: i64) -> Vec<Value> {
+fn openai_credit_parts(grants: &[Value], currency: &str) -> Vec<Value> {
     let mut known = BTreeMap::<i64, f64>::new();
     let mut parts = Vec::new();
     for grant in grants {
-        let Some(at) = grant["expires_at"].as_i64().filter(|at| *at > now) else {
+        let Some(at) = grant["expires_at"].as_i64() else {
             continue;
         };
-        if grant.get("currency").is_some_and(|value| {
-            !value
+        if let Some(value) = grant.get("currency").filter(|value| !value.is_null())
+            && !value
                 .as_str()
                 .is_some_and(|unit| unit.eq_ignore_ascii_case(currency))
-        }) {
+        {
             continue;
         }
         let remaining = openai_grant_remaining(grant);
@@ -384,7 +384,7 @@ pub fn extract_openai_platform(
         return parse_error("OpenAI credit grants balance is out of range");
     }
     let grants = value["grants"].as_array();
-    let credit_parts = openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency, now);
+    let credit_parts = openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency);
     let expires_at = credit_parts
         .iter()
         .filter_map(|part| part["expires_at"].as_i64())
@@ -668,11 +668,11 @@ pub fn extract_google_cloud_billing(
         .credits
         .iter()
         .filter_map(|credit| {
-            let at = credit.expires_at.filter(|at| *at > now)?;
+            let at = credit.expires_at?;
             let (amount, _) = credit
                 .remaining_amount
                 .minor(credit.currency_code.as_deref())?;
-            Some(json!({"available": amount, "expires_at": at}))
+            (amount > 0.0).then(|| json!({"available": amount, "expires_at": at}))
         })
         .collect();
     let trial_active = snapshot.trial_active.unwrap_or(false);
@@ -692,7 +692,7 @@ pub fn extract_google_cloud_billing(
             "label": label,
         },
         "trial_active": trial_active,
-        "grants_verified": expiry.is_some(),
+        "grants_verified": expiry.is_some() || !parts.is_empty(),
         "offer_probe": if snapshot.trial_active.is_some() { "confirmed" } else { "inconclusive" },
     });
     if !parts.is_empty() {

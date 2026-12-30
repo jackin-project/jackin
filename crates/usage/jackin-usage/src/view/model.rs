@@ -165,6 +165,7 @@ pub enum Note {
         observed: Option<(Timestamp, AcquisitionMode)>,
         key: String,
         label: String,
+        credit_wallet: Option<String>,
         amount: f64,
         unit: Unit,
         amount_at_risk_verified: bool,

@@ -1040,30 +1040,14 @@ pub fn attention_text(view: &UsageView, item: &Attention) -> Option<AttentionTex
                 .then(|| account.short())
                 .into_iter()
                 .collect();
-            let days = at.0.saturating_sub(view.now.0) / 86_400;
-            let relative = if at <= view.now {
-                "passed, check balance".to_owned()
-            } else if days >= 1 {
-                format!("in {days}d")
-            } else {
-                "in <1d".to_owned()
-            };
-            let later = next.map_or_else(String::new, |at| {
-                format!(" · next {}", text::date(at, view.now, view.utc_offset_secs))
-            });
+            let expiry = balances::expiry_phrase(at, next, view.now, view.utc_offset_secs);
             Some(AttentionText {
                 tag: "EXPIRING",
                 tone: Tone::Warn,
                 subject: subject(group, account, &shorts),
                 detail: format!(
-                    "{label} {}{stale}{risk} · {} {} ({relative}){later}",
+                    "{label} {}{stale}{risk} · {expiry}",
                     text::amount(amount, unit),
-                    if at <= view.now {
-                        "deadline"
-                    } else {
-                        "expires"
-                    },
-                    text::date(at, view.now, view.utc_offset_secs)
                 ),
                 command: age.and_then(|_| {
                     balances::renew_command(

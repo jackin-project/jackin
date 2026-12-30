@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use crate::label::{display_label, shown};
 use crate::model::{
     Account, AccountDetails, AccountId, AccountUsage, Acquisition, Activity, Amount, Balance,
-    CatalogEntry, CatalogStatus, Consumption, EmailSource, ExpectedMark, ExpectedReset,
+    CatalogEntry, CatalogStatus, Consumption, CreditPart, EmailSource, ExpectedMark, ExpectedReset,
     ExtraUsageCap, FailureKind, Freshness, HintForm, HintKind, HintStatus, HintTime, History,
     KeyType, Number, ObservedReset, Offer, Outcome, PeriodSpend, ProviderId, Quota, Reading,
     Recovery, RefreshSummary, ResetCause, ResetGrant, Resource, SkipReason, Snapshot, SpendKind,
@@ -120,17 +120,7 @@ fn account(wire: wire::Account) -> Decoded<Account> {
     } else {
         display_label(&wire.account.label)
     };
-    let usage = wire.usage.map(|usage| {
-        usage_of(
-            usage.plan,
-            usage.notice,
-            usage.extra_usage_cap,
-            usage.key_type,
-            usage.resources,
-            usage.subscription_api_credit,
-            usage.credit_balances,
-        )
-    });
+    let usage = wire.usage.map(usage_of);
     Ok(Account {
         id: AccountId::new(wire.account.id),
         provider: ProviderId::parse(&wire.account.provider)?,
@@ -237,33 +227,34 @@ fn trimmed_non_empty(value: Option<String>) -> Option<String> {
     })
 }
 
-fn usage_of(
-    plan: Option<String>,
-    notice: Option<String>,
-    extra_usage_cap: Option<wire::ExtraUsageCap>,
-    key_type: Option<String>,
-    resources: BTreeMap<String, wire::Reading>,
-    subscription_api_credit: Option<wire::SubscriptionCredit>,
-    credit_balances: Vec<wire::Reading>,
-) -> Decoded<AccountUsage> {
+fn usage_of(wire: wire::Usage) -> Decoded<AccountUsage> {
     Ok(AccountUsage {
-        credit_balances: credit_balances
+        credit_balances: wire
+            .credit_balances
             .into_iter()
             .map(reading)
             .collect::<Decoded<_>>()?,
-        subscription_api_credit: subscription_api_credit.map(|credit| SubscriptionCredit {
-            linked: credit.linked,
-            monthly_usd: credit.monthly_usd,
-            remaining_usd: credit.remaining_usd,
-            expires_at: credit.expires_at.map(seconds),
-            fetched_at: credit.fetched_at.map(seconds),
-            guidance: trimmed_non_empty(credit.guidance),
-        }),
-        plan,
-        notice: trimmed_non_empty(notice),
-        extra_usage_cap: extra_usage_cap.map(extra_usage_cap_of),
-        key_type: key_type.as_deref().map(KeyType::from_wire),
-        resources: resources
+        expired_credits: wire
+            .expired_credits
+            .into_iter()
+            .map(reading)
+            .collect::<Decoded<_>>()?,
+        subscription_api_credit: wire
+            .subscription_api_credit
+            .map(|credit| SubscriptionCredit {
+                linked: credit.linked,
+                monthly_usd: credit.monthly_usd,
+                remaining_usd: credit.remaining_usd,
+                expires_at: credit.expires_at.map(seconds),
+                fetched_at: credit.fetched_at.map(seconds),
+                guidance: trimmed_non_empty(credit.guidance),
+            }),
+        plan: wire.plan,
+        notice: trimmed_non_empty(wire.notice),
+        extra_usage_cap: wire.extra_usage_cap.map(extra_usage_cap_of),
+        key_type: wire.key_type.as_deref().map(KeyType::from_wire),
+        resources: wire
+            .resources
             .into_iter()
             .map(|(key, reading)| {
                 Ok(Resource {
@@ -300,6 +291,18 @@ fn expiries(wire: Option<wire::OneOrMany>) -> Vec<UnixSeconds> {
     }
 }
 
+fn credit_parts(parts: Vec<wire::CreditPart>) -> Decoded<Vec<CreditPart>> {
+    parts
+        .into_iter()
+        .map(|part| {
+            Ok(CreditPart {
+                available: number_opt(part.available)?,
+                expires_at: seconds(part.expires_at),
+            })
+        })
+        .collect()
+}
+
 macro_rules! measure {
     ($ty:ident, $wire:expr) => {{
         let wire = $wire;
@@ -321,6 +324,8 @@ macro_rules! measure {
             resets_at: wire.resets_at.map(seconds),
             window_seconds: wire.window_seconds,
             expires_at: expiries(wire.expires_at),
+            next_expires_at: wire.next_expires_at.map(seconds),
+            parts: credit_parts(wire.parts.unwrap_or_default())?,
             exponent: wire.exponent,
             currency: wire.currency,
             usd: wire.usd,

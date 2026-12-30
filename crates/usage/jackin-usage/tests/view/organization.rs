@@ -449,6 +449,7 @@ fn recovery_commands_inside_an_organization_view_stay_in_the_organization() -> R
     account.notes.push(jackin_usage::view::Note::Balance {
         amount_at_risk_verified: true,
         next_expires_at: None,
+        credit_wallet: None,
         parts: Vec::new(),
         key: "prepaidCredits".to_owned(),
         label: "Prepaid".to_owned(),

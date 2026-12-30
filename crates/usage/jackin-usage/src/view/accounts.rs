@@ -55,6 +55,7 @@ enum Content<'a> {
         unit: Unit,
         approx: Option<(f64, Currency)>,
         expires_at: Option<Timestamp>,
+        next_expires_at: Option<Timestamp>,
     },
     Note(&'a Note),
     Wide(Vec<Part>),
@@ -294,6 +295,7 @@ fn collect_inline_notes(
                 unit,
                 approx,
                 expires_at,
+                next_expires_at,
                 observed,
                 amount_at_risk_verified,
                 ..
@@ -314,7 +316,15 @@ fn collect_inline_notes(
                     )];
                     if let Some(at) = expires_at {
                         parts.push(Part::new(
-                            format!(" · expires {}", text::date(*at, now, utc_offset_secs)),
+                            format!(
+                                " · {}",
+                                super::balances::expiry_phrase(
+                                    *at,
+                                    *next_expires_at,
+                                    now,
+                                    utc_offset_secs
+                                )
+                            ),
                             Tone::Dim,
                         ));
                     }
@@ -333,6 +343,7 @@ fn collect_inline_notes(
                     unit: *unit,
                     approx: *approx,
                     expires_at: *expires_at,
+                    next_expires_at: *next_expires_at,
                 });
             }
             _ => inline_notes.push(Content::Note(note)),
@@ -415,6 +426,7 @@ fn push_unmetered_rows(
             unit,
             approx,
             expires_at,
+            next_expires_at,
         }) => {
             let mut root = vec![provider_cell, single(label)];
             root.extend(inline_balance_cells(
@@ -422,6 +434,7 @@ fn push_unmetered_rows(
                 amount,
                 unit,
                 expires_at,
+                next_expires_at,
                 Branch::Main,
                 view,
             ));
@@ -763,8 +776,17 @@ fn push_children_list(
                 unit,
                 approx,
                 expires_at,
+                next_expires_at,
             } => {
-                let mut cells = inline_balance_cells(label, amount, unit, expires_at, branch, view);
+                let mut cells = inline_balance_cells(
+                    label,
+                    amount,
+                    unit,
+                    expires_at,
+                    next_expires_at,
+                    branch,
+                    view,
+                );
                 cells.push(single(Cell::plain("")));
                 push_child(rows, account_cell, cells);
                 if let Some((usd, Currency::USD)) = approx {
@@ -841,6 +863,7 @@ fn inline_balance_cells(
     amount: f64,
     unit: Unit,
     expires_at: Option<Timestamp>,
+    next_expires_at: Option<Timestamp>,
     branch: Branch,
     view: &UsageView,
 ) -> Vec<Segment> {
@@ -851,12 +874,18 @@ fn inline_balance_cells(
         ]),
         _ => Cell::plain(text::amount(amount, unit)),
     };
-    let (in_cell, date_cell) = text::deadline_cells(
+    let (in_cell, mut date_cell) = text::deadline_cells(
         expires_at,
         view.now,
         view.utc_offset_secs,
         DeadlineKind::Balance,
     );
+    if let Some(next) = next_expires_at {
+        date_cell.spans.push(Span::dim(format!(
+            " · next {}",
+            text::date(next, view.now, view.utc_offset_secs)
+        )));
+    }
     vec![
         single(Cell::from_spans(vec![
             Span::dim(branch.connector()),

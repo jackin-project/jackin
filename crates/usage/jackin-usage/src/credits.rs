@@ -37,8 +37,7 @@ pub(crate) fn prepaid_fetched_at(resource: &Value, snapshot: &Value) -> Option<i
         .or_else(|| snapshot["prepaidReadAt"].as_i64())
 }
 
-pub(crate) fn identity<'a>(key: &'a str, resource: &'a Value) -> (Option<&'a str>, &'a str) {
-    let wallet = resource["credit_wallet"].as_str();
+pub(crate) fn identity_of<'a>(key: &'a str, wallet: Option<&'a str>) -> (Option<&'a str>, &'a str) {
     let kind = if wallet.is_some() && is_prepaid_key(key) {
         "prepaidCredits"
     } else {
@@ -47,11 +46,47 @@ pub(crate) fn identity<'a>(key: &'a str, resource: &'a Value) -> (Option<&'a str
     (wallet, kind)
 }
 
+pub(crate) fn identity<'a>(key: &'a str, resource: &'a Value) -> (Option<&'a str>, &'a str) {
+    identity_of(key, resource["credit_wallet"].as_str())
+}
+
+pub(crate) fn observed_at(resource: &Value) -> Option<i64> {
+    [
+        resource["captured_at"].as_i64(),
+        resource["fetched_at"].as_i64(),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+}
+
+pub(crate) fn prepaid_previous<'a>(
+    snapshot: &'a Value,
+    key: &str,
+    primary: Option<&str>,
+) -> Option<&'a Value> {
+    if !is_prepaid_key(key) {
+        return None;
+    }
+    let org = if key == "prepaidCredits" {
+        primary
+    } else {
+        key.strip_prefix("prepaidCredits/")
+    }?;
+    let resources = snapshot["resources"].as_object()?;
+    if snapshot["prepaidPrimary"].as_str() == Some(org)
+        && let Some(resource) = resources.get("prepaidCredits")
+    {
+        return Some(resource);
+    }
+    resources.get(&format!("prepaidCredits/{org}"))
+}
+
 fn is_verified(balance: &Value) -> bool {
     balance[UNVERIFIED] != false
 }
 
-fn total(balance: &Value) -> f64 {
+pub(crate) fn total(balance: &Value) -> f64 {
     balance["available"].as_f64().unwrap_or_default()
 }
 
@@ -277,25 +312,50 @@ fn wallet_organization<'a>(snapshot: &'a Value, key: &'a str) -> Option<&'a str>
     Uuid::parse_str(org).ok().map(|_| org)
 }
 
+pub(crate) fn wallet_identity<'a>(snapshot: &'a Value, key: &'a str) -> (Option<&'a str>, &'a str) {
+    identity_of(key, wallet_organization(snapshot, key))
+}
+
+pub(crate) fn wallet_at(
+    snapshot: &Value,
+    provider: UsageProvider,
+    key: &str,
+    now: i64,
+) -> Option<Value> {
+    if !is_wallet(provider, key) {
+        return None;
+    }
+    let resource = snapshot["resources"].get(key)?;
+    if !resource.is_object() {
+        return None;
+    }
+    let mut row = resource.clone();
+    if is_prepaid_key(key) {
+        if let Some(wallet) = wallet_organization(snapshot, key) {
+            row["credit_wallet"] = json!(wallet);
+        }
+        if let Some(at) = prepaid_fetched_at(resource, snapshot)
+            && row["fetched_at"].is_null()
+        {
+            row["fetched_at"] = json!(at);
+        }
+    }
+    split(&mut row, now);
+    Some(row)
+}
+
 pub(crate) fn wallets_at(snapshot: &Value, provider: UsageProvider, now: i64) -> Cow<'_, Value> {
     let mut projected = Cow::Borrowed(snapshot);
-    for (key, resource) in snapshot["resources"].as_object().into_iter().flatten() {
-        if !is_wallet(provider, key) || !resource.is_object() {
-            continue;
+    let keys: Vec<String> = snapshot["resources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in keys {
+        if let Some(row) = wallet_at(snapshot, provider, &key, now) {
+            projected.to_mut()["resources"][key] = row;
         }
-        let mut row = resource.clone();
-        if is_prepaid_key(key) {
-            if let Some(wallet) = wallet_organization(snapshot, key) {
-                row["credit_wallet"] = json!(wallet);
-            }
-            if let Some(at) = prepaid_fetched_at(resource, snapshot)
-                && row["fetched_at"].is_null()
-            {
-                row["fetched_at"] = json!(at);
-            }
-        }
-        split(&mut row, now);
-        projected.to_mut()["resources"][key] = row;
     }
     projected
 }

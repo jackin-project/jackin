@@ -500,10 +500,9 @@ pub(super) fn spend_priority_candidates(view: &UsageView) -> Vec<Candidate> {
         let balances = expiring_balances(account, view.now)
             .into_iter()
             .filter(|balance| {
-                !account.is_duplicate()
-                    || wallets
-                        .iter()
-                        .any(|(key, row)| key == balance.key && row.account_id == account.id)
+                wallets
+                    .iter()
+                    .any(|(key, row)| key == balance.key && row.account_id == account.id)
             })
             .collect::<Vec<_>>();
         if include_quota || !balances.is_empty() {
@@ -1033,6 +1032,7 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
                 next_expires_at,
                 amount_at_risk_verified,
                 parts,
+                ..
             } if key != "payAsYouGo" && amount.is_finite() && *amount > 0.0 => {
                 let at = next_expires_at
                     .or(*expires_at)

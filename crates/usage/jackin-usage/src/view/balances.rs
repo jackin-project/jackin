@@ -8,6 +8,7 @@ use jackin_core::Timestamp;
 use uuid::Uuid;
 
 use crate::accounts::UsageProvider;
+use crate::credits;
 use crate::state::{AcquisitionMode, LastOutcome};
 
 use super::accounts;
@@ -43,6 +44,7 @@ pub struct BalanceRow {
     pub updated: String,
     pub updated_tone: Tone,
     pub expires_at: Option<Timestamp>,
+    pub next_expires_at: Option<Timestamp>,
     pub amount_at_risk_verified: bool,
     pub parts: Vec<String>,
     pub matched_profiles: Vec<MatchedLocalProfile>,
@@ -59,6 +61,30 @@ fn org_id(account: &AccountQuota) -> Option<String> {
 
 type AccountRank = (bool, bool, Option<i64>, Reverse<usize>);
 type RowRank = (bool, Option<i64>, bool, Option<i64>, Reverse<usize>);
+type RowIdentity = (Option<String>, String);
+type RowSlot = (String, RowIdentity, RowRank, BalanceRow);
+type RowBucket = Vec<RowSlot>;
+
+fn merge_row(
+    bucket: &mut RowBucket,
+    key: String,
+    identity: RowIdentity,
+    rank: RowRank,
+    row: BalanceRow,
+) {
+    let Some(existing) = bucket
+        .iter_mut()
+        .find(|(raw, known, _, _)| *raw == key || *known == identity)
+    else {
+        bucket.push((key, identity, rank, row));
+        return;
+    };
+    if rank > existing.2 {
+        existing.0 = key;
+        existing.2 = rank;
+        existing.3 = row;
+    }
+}
 
 fn account_rank(account: &AccountQuota, index: usize) -> AccountRank {
     (
@@ -105,15 +131,17 @@ fn build_balance_row(
     group: &ProviderGroup,
     account: &AccountQuota,
     note: &Note,
-) -> Option<(String, BalanceRow)> {
+) -> Option<(String, (Option<String>, String), BalanceRow)> {
     let Note::Balance {
         observed,
         key,
         label,
+        credit_wallet,
         amount,
         unit,
         approx,
         expires_at,
+        next_expires_at,
         amount_at_risk_verified,
         parts,
         ..
@@ -157,12 +185,21 @@ fn build_balance_row(
     );
     let in_text = in_cell.spans.iter().map(|s| s.text.as_str()).collect();
     let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let mut date_cell = date_cell;
+    if let Some(next) = *next_expires_at {
+        date_cell.spans.push(Span::dim(format!(
+            " · next {}",
+            text::date(next, view.now, view.utc_offset_secs)
+        )));
+    }
     let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
     let date_tone = date_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
     let account_spans = text::account_identity_spans(group, account);
     let account_text = account_spans.iter().map(|s| s.text.as_str()).collect();
+    let (wallet_id, kind) = credits::identity_of(key, credit_wallet.as_deref());
     Some((
         key.clone(),
+        (wallet_id.map(str::to_owned), kind.to_owned()),
         BalanceRow {
             provider: group.name.to_owned(),
             account_id: account.id,
@@ -183,6 +220,7 @@ fn build_balance_row(
             updated,
             updated_tone,
             expires_at: *expires_at,
+            next_expires_at: *next_expires_at,
             amount_at_risk_verified: *amount_at_risk_verified,
             parts: parts
                 .iter()
@@ -319,6 +357,7 @@ fn build_empty_balance_row(
         updated,
         updated_tone,
         expires_at: None,
+        next_expires_at: None,
         amount_at_risk_verified: true,
         parts: Vec::new(),
         matched_profiles: account.matched_profiles.clone(),
@@ -333,8 +372,7 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
 }
 
 pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(String, BalanceRow)> {
-    let mut rows = Vec::new();
-    let mut deduplicated = BTreeMap::<_, (RowRank, BalanceRow)>::new();
+    let mut deduplicated: BTreeMap<(&str, Uuid), RowBucket> = BTreeMap::new();
     for group in &view.groups {
         for (index, account) in group.accounts.iter().enumerate() {
             let is_sub = account.is_subscription_account(group.provider);
@@ -349,43 +387,38 @@ pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(Stri
                 {
                     continue;
                 }
-                if let Some((key, row)) = build_balance_row(view, group, account, note) {
+                if let Some((key, identity, row)) = build_balance_row(view, group, account, note) {
                     let read_at = match note {
                         Note::Balance { observed, .. } => observed.map(|(at, _)| at.0),
                         _ => None,
                     };
-                    account_rows.push((key, read_at, row));
+                    account_rows.push((key, identity, read_at, row));
                 }
             }
             if account_rows.is_empty() && !is_sub {
                 account_rows.push((
                     "empty".to_owned(),
+                    (None, "empty".to_owned()),
                     None,
                     build_empty_balance_row(view, group, account),
                 ));
             }
-            for (key, read_at, row) in account_rows {
-                let Some(cluster_id) = cluster else {
-                    rows.push((key, row));
-                    continue;
-                };
-                let dedup_key = (group.provider.as_str(), cluster_id, key);
+            let holder = cluster.unwrap_or(account.id);
+            for (key, identity, read_at, row) in account_rows {
                 let (healthy, live, polled, order) = rank;
                 let rank = (healthy, read_at.or(polled), live, polled, order);
-                if deduplicated
-                    .get(&dedup_key)
-                    .is_none_or(|(best, _)| rank > *best)
-                {
-                    deduplicated.insert(dedup_key, (rank, row));
-                }
+                let bucket = deduplicated
+                    .entry((group.provider.as_str(), holder))
+                    .or_default();
+                merge_row(bucket, key, identity, rank, row);
             }
         }
     }
-    rows.extend(
-        deduplicated
-            .into_iter()
-            .map(|((_, _, key), (_, row))| (key, row)),
-    );
+    let mut rows: Vec<(String, BalanceRow)> = deduplicated
+        .into_values()
+        .flatten()
+        .map(|(key, _, _, row)| (key, row))
+        .collect();
     rows.sort_by(|(_, left), (_, right)| {
         match (left.expires_at, right.expires_at) {
             (Some(a), Some(b)) => a.0.cmp(&b.0),
@@ -428,6 +461,56 @@ pub(super) fn expiry_text(expires_at: Option<Timestamp>, view: &UsageView) -> St
             text::rel(view.now.0.saturating_sub(at.0))
         )
     }
+}
+
+fn expiry_phrase_with(
+    at: Timestamp,
+    next: Option<Timestamp>,
+    now: Timestamp,
+    utc_offset_secs: i32,
+    full: bool,
+) -> String {
+    let date = |at: Timestamp| {
+        if full {
+            text::full_date(at, now, utc_offset_secs, true)
+        } else {
+            text::date(at, now, utc_offset_secs)
+        }
+    };
+    let (verb, relative) = if at <= now {
+        ("deadline", "passed, check balance".to_owned())
+    } else {
+        let days = at.0.saturating_sub(now.0) / DAY;
+        let relative = if days >= 1 {
+            format!("in {days}d")
+        } else {
+            "in <1d".to_owned()
+        };
+        ("expires", relative)
+    };
+    let mut phrase = format!("{verb} {} ({relative})", date(at));
+    if let Some(next) = next {
+        phrase.push_str(&format!(" · next {}", date(next)));
+    }
+    phrase
+}
+
+pub fn expiry_phrase(
+    at: Timestamp,
+    next: Option<Timestamp>,
+    now: Timestamp,
+    utc_offset_secs: i32,
+) -> String {
+    expiry_phrase_with(at, next, now, utc_offset_secs, false)
+}
+
+pub fn expiry_full_phrase(
+    at: Timestamp,
+    next: Option<Timestamp>,
+    now: Timestamp,
+    utc_offset_secs: i32,
+) -> String {
+    expiry_phrase_with(at, next, now, utc_offset_secs, true)
 }
 
 fn active_rows(view: &UsageView) -> Vec<BalanceRow> {

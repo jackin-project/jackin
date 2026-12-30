@@ -90,6 +90,12 @@ pub(super) fn scope_balance_commands(
             {
                 balances.iter_mut().for_each(scope_command);
             }
+            if let Some(expired) = usage
+                .get_mut("expired_credits")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                expired.iter_mut().for_each(scope_command);
+            }
         }
         if let Some(lines) = &mut account.details {
             for line in lines {
@@ -135,7 +141,8 @@ const LOSS_LEDGER_WARNING: &str =
 struct LossLedger {
     path: HostPath,
     lock: FileLock,
-    reported: BTreeSet<String>,
+    reported: Vec<String>,
+    known: BTreeSet<String>,
 }
 
 impl LossLedger {
@@ -158,26 +165,36 @@ impl LossLedger {
             &app.cancel,
         )
         .await
-        .map_err(failure)?;
-        let reported = match fs
+        .map_err(|error| match error {
+            jackin_core::PollError::Cancelled => super::cancelled(),
+            error => failure(error),
+        })?;
+        let reported: Vec<String> = match fs
             .read_regular(&dir, &RepoPath::parse(LOSS_LEDGER)?, MAX_LOSS_LEDGER_BYTES)
             .await?
         {
             Ok(file) if file.bytes.len() <= MAX_LOSS_LEDGER_BYTES => {
                 serde_json::from_slice(&file.bytes).map_err(CommandError::Json)?
             }
-            Err(RegularFileProblem::Missing) => BTreeSet::new(),
+            Err(RegularFileProblem::Missing) => Vec::new(),
             _ => return Err(failure("invalid reported-losses file")),
         };
+        let known = reported.iter().cloned().collect();
         Ok(Self {
             path,
             lock,
             reported,
+            known,
         })
     }
 
-    async fn write(self, app: &App) -> Result<(), CommandError> {
-        let bytes = serde_json::to_vec(&self.reported).map_err(CommandError::Json)?;
+    async fn write(mut self, app: &App) -> Result<(), CommandError> {
+        let mut bytes = serde_json::to_vec(&self.reported).map_err(CommandError::Json)?;
+        while bytes.len() > MAX_LOSS_LEDGER_BYTES && !self.reported.is_empty() {
+            let remove = (self.reported.len() / 2).max(1);
+            self.reported.drain(..remove);
+            bytes = serde_json::to_vec(&self.reported).map_err(CommandError::Json)?;
+        }
         if bytes.len() > MAX_LOSS_LEDGER_BYTES {
             return Err(failure("reported-losses file is too large"));
         }
@@ -203,17 +220,32 @@ async fn print(
     if losses.is_empty() {
         return app.io.lines(&view::report(view, &ctx, kind));
     }
-    let Ok(mut ledger) = LossLedger::read(app).await else {
-        app.io.note(LOSS_LEDGER_WARNING);
-        return app
-            .io
-            .lines(&view::report::report_with_losses(view, &ctx, kind, &losses));
+    let mut ledger = match LossLedger::read(app).await {
+        Ok(ledger) => ledger,
+        Err(CommandError::Cancelled(message)) => return Err(CommandError::Cancelled(message)),
+        Err(_) => {
+            app.io.note(LOSS_LEDGER_WARNING);
+            return app
+                .io
+                .lines(&view::report::report_with_losses(view, &ctx, kind, &losses));
+        }
     };
-    losses.retain(|loss| ledger.reported.insert(loss.ledger_key().to_owned()));
+    losses.retain(|loss| {
+        let key = loss.ledger_key().to_owned();
+        if !ledger.known.insert(key.clone()) {
+            return false;
+        }
+        ledger.reported.push(key);
+        true
+    });
     app.io
         .lines(&view::report::report_with_losses(view, &ctx, kind, &losses))?;
-    if !losses.is_empty() && ledger.write(app).await.is_err() {
-        app.io.note(LOSS_LEDGER_WARNING);
+    if !losses.is_empty() {
+        match ledger.write(app).await {
+            Ok(()) => {}
+            Err(error @ CommandError::Cancelled(_)) => return Err(error),
+            Err(_) => app.io.note(LOSS_LEDGER_WARNING),
+        }
     }
     Ok(())
 }
