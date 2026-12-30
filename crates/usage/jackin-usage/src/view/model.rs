@@ -149,6 +149,11 @@ pub enum TodayTokens {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
+    SubscriptionCredit {
+        monthly_usd: Option<u16>,
+        linked: bool,
+        incomplete: bool,
+    },
     RemainingQuota {
         key: String,
         label: String,
@@ -157,12 +162,17 @@ pub enum Note {
         rolled_over: bool,
     },
     Balance {
+        observed: Option<(Timestamp, AcquisitionMode)>,
         key: String,
         label: String,
+        credit_wallet: Option<String>,
         amount: f64,
         unit: Unit,
+        amount_at_risk_verified: bool,
+        parts: Vec<(Timestamp, f64)>,
         approx: Option<(f64, Currency)>,
         expires_at: Option<Timestamp>,
+        next_expires_at: Option<Timestamp>,
     },
     Resets(Vec<ResetCredit>),
     Tokens {

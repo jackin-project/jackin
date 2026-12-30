@@ -229,10 +229,17 @@ pub struct Number {
     pub exact: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreditPart {
+    pub available: Option<Number>,
+    pub expires_at: UnixSeconds,
+}
+
 macro_rules! measures {
     ($($name:ident),+) => {$(
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct $name {
+            pub label: Option<String>,
             pub unit: Option<String>,
             pub used: Option<Number>,
             pub limit: Option<Number>,
@@ -249,11 +256,19 @@ macro_rules! measures {
             pub resets_at: Option<UnixSeconds>,
             pub window_seconds: Option<i64>,
             pub expires_at: Vec<UnixSeconds>,
+            pub next_expires_at: Option<UnixSeconds>,
+            pub parts: Vec<CreditPart>,
             pub exponent: Option<i32>,
             pub currency: Option<String>,
             pub usd: Option<f64>,
             pub status: Option<Status>,
             pub rolled_over: bool,
+            pub amount_at_risk_verified: Option<bool>,
+            pub needs_attention: Option<bool>,
+            pub per_day: Option<f64>,
+            pub age_seconds: Option<i64>,
+            pub renew_command: Option<String>,
+            pub lost: Option<bool>,
         }
     )+};
 }
@@ -287,7 +302,20 @@ pub struct Resource {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SubscriptionCredit {
+    pub linked: Option<bool>,
+    pub monthly_usd: Option<u16>,
+    pub remaining_usd: Option<f64>,
+    pub expires_at: Option<UnixSeconds>,
+    pub fetched_at: Option<UnixSeconds>,
+    pub guidance: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct AccountUsage {
+    pub credit_balances: Vec<Reading>,
+    pub expired_credits: Vec<Reading>,
+    pub subscription_api_credit: Option<SubscriptionCredit>,
     pub plan: Option<String>,
     pub notice: Option<String>,
     pub extra_usage_cap: Option<ExtraUsageCap>,

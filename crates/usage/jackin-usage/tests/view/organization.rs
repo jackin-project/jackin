@@ -439,16 +439,41 @@ fn concealed_numbers_do_not_change_when_provider_or_account_narrow_the_view() ->
 #[test]
 fn recovery_commands_inside_an_organization_view_stay_in_the_organization() -> Result<()> {
     let fleet = Fleet::new()?;
-    let scoped = fleet.view(&fleet.filter("alpha")?)?;
+    let mut scoped = fleet.view(&fleet.filter("alpha")?)?;
+    let account = scoped
+        .groups
+        .iter_mut()
+        .flat_map(|group| &mut group.accounts)
+        .find(|account| account.id == fleet.ids["alpha-claude"])
+        .ok_or("missing Claude account")?;
+    account.notes.push(jackin_usage::view::Note::Balance {
+        amount_at_risk_verified: true,
+        next_expires_at: None,
+        credit_wallet: None,
+        parts: Vec::new(),
+        key: "prepaidCredits".to_owned(),
+        label: "Prepaid".to_owned(),
+        amount: 200.0,
+        unit: jackin_usage::view::Unit::Money(jackin_usage::view::Currency::USD),
+        approx: None,
+        expires_at: None,
+        observed: Some((jackin_core::Timestamp(NOW.0 - 2 * DAY), account.acquisition)),
+    });
     let usage = render::plain(&report(&scoped, &Ctx::new(200), Report::Usage));
     assert!(
-        usage.contains("jackin usage refresh --org alpha or"),
+        usage.contains("jackin usage refresh --org alpha"),
         "{usage}"
     );
     assert!(!usage.contains("jackin usage refresh or"), "{usage}");
+    assert!(usage.contains("jackin usage capture"), "{usage}");
+    assert_eq!(
+        usage.matches("jackin usage refresh").count(),
+        usage.matches("jackin usage refresh --org alpha").count()
+    );
     let plain = fleet.view(&ViewFilter::default())?;
     let usage = render::plain(&report(&plain, &Ctx::new(200), Report::Usage));
-    assert!(usage.contains("jackin usage refresh or"), "{usage}");
+    assert!(usage.contains("jackin usage capture"), "{usage}");
+    assert!(!usage.contains("jackin usage refresh or"), "{usage}");
     assert!(!usage.contains("--org"), "{usage}");
     Ok(())
 }

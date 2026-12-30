@@ -143,7 +143,6 @@ pub(super) struct Unlock {
 
 pub(super) struct Step {
     pub(super) kind: SpendKind,
-    pub(super) balance_key: Option<String>,
     remaining: Remaining,
     spendable_spans: Vec<Span>,
     pub(super) plain_label: String,
@@ -151,6 +150,7 @@ pub(super) struct Step {
     deadline_is_clock: bool,
     deadline_tone_override: Option<Tone>,
     pub(super) plan: String,
+    daily_rate: Option<String>,
     plan_tone: Tone,
     pub(super) reset_credits: Vec<(usize, u128)>,
     pace: Option<Pace>,
@@ -257,11 +257,13 @@ impl Step {
 }
 
 struct Balance<'a> {
+    stale_age: Option<i64>,
     key: &'a str,
     label: &'a str,
     amount: String,
     unit: Unit,
     raw_amount: f64,
+    amount_at_risk_verified: bool,
     approx: Option<(f64, Currency)>,
     expires_at: Timestamp,
     remaining: Remaining,
@@ -488,9 +490,31 @@ pub fn spend_priority_rows(view: &UsageView) -> Vec<SpendPriorityRow> {
 }
 
 pub(super) fn spend_priority_candidates(view: &UsageView) -> Vec<Candidate> {
-    let mut candidates: Vec<_> = spend_accounts(view)
-        .flat_map(|(group, account)| account_candidate(view, group, account))
+    let canonical: HashSet<_> = canonical_accounts(view)
+        .map(|(_, account)| account.id)
         .collect();
+    let wallets = super::balances::selected_rows(view, true);
+    let mut candidates = Vec::new();
+    for (group, account) in view.accounts() {
+        let include_quota = canonical.contains(&account.id);
+        let balances = expiring_balances(account, view.now)
+            .into_iter()
+            .filter(|balance| {
+                wallets
+                    .iter()
+                    .any(|(key, row)| key == balance.key && row.account_id == account.id)
+            })
+            .collect::<Vec<_>>();
+        if include_quota || !balances.is_empty() {
+            candidates.extend(account_candidate(
+                view,
+                group,
+                account,
+                balances,
+                include_quota,
+            ));
+        }
+    }
     candidates.sort_by(|left, right| {
         left.sort_key
             .cmp(&right.sort_key)
@@ -534,12 +558,14 @@ fn account_candidate(
     view: &UsageView,
     group: &ProviderGroup,
     account: &AccountQuota,
+    balances: Vec<Balance<'_>>,
+    include_quota: bool,
 ) -> Vec<Candidate> {
-    let failed = matches!(account.outcome, LastOutcome::Failed { .. });
+    let failed = !include_quota || matches!(account.outcome, LastOutcome::Failed { .. });
     let mut running_balances = Vec::new();
     let mut api_key_balances = Vec::new();
     let mut browser_balances = Vec::new();
-    for balance in expiring_balances(account, view.now) {
+    for balance in balances {
         match balance_route(group.provider, account, balance.key, balance.label) {
             SpendRoute::RunningClient => running_balances.push(balance),
             SpendRoute::ApiKey => api_key_balances.push(balance),
@@ -996,26 +1022,33 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
         .iter()
         .filter_map(|note| match note {
             Note::Balance {
+                observed,
                 key,
                 label,
                 amount,
                 unit,
                 approx,
-                expires_at: Some(at),
-            } if key != "payAsYouGo"
-                && amount.is_finite()
-                && *amount > 0.0
-                && in_balance_horizon(*at, now) =>
-            {
+                expires_at,
+                next_expires_at,
+                amount_at_risk_verified,
+                parts,
+                ..
+            } if key != "payAsYouGo" && amount.is_finite() && *amount > 0.0 => {
+                let at = next_expires_at
+                    .or(*expires_at)
+                    .filter(|at| in_balance_horizon(*at, now))?;
+                let (amount, approx) = crate::credits::due(*amount, *approx, parts);
                 Some(Balance {
+                    stale_age: super::balances::stale_age(*observed, account, now),
                     key,
                     label: label.strip_suffix(" balance").unwrap_or(label),
-                    amount: short_amount(*amount, *unit),
+                    amount: short_amount(amount, *unit),
                     unit: *unit,
-                    raw_amount: *amount,
-                    approx: *approx,
-                    expires_at: *at,
-                    remaining: balance_remaining(*amount, *unit, *approx),
+                    raw_amount: amount,
+                    amount_at_risk_verified: *amount_at_risk_verified,
+                    approx,
+                    expires_at: at,
+                    remaining: balance_remaining(amount, *unit, approx),
                 })
             }
             _ => None,
@@ -1030,13 +1063,6 @@ fn expiring_balances(account: &AccountQuota, now: Timestamp) -> Vec<Balance<'_>>
             .then_with(|| left.key.cmp(right.key))
     });
     balances
-}
-
-fn spend_accounts(view: &UsageView) -> impl Iterator<Item = (&ProviderGroup, &AccountQuota)> {
-    canonical_accounts(view).filter(|(_, account)| {
-        !matches!(account.outcome, LastOutcome::Failed { .. })
-            || !expiring_balances(account, view.now).is_empty()
-    })
 }
 
 pub(super) fn canonical_accounts(
@@ -2322,7 +2348,6 @@ fn quota_step(
     };
     Step {
         kind: SpendKind::QuotaWindow,
-        balance_key: None,
         remaining: Remaining::Fraction(quota.left),
         spendable_spans: vec![
             Span::plain(format!("{name}  ")),
@@ -2338,6 +2363,7 @@ fn quota_step(
         deadline_tone_override: None,
         plan,
         plan_tone,
+        daily_rate: None,
         reset_credits: Vec::new(),
         pace: Some(pace),
         work: None,
@@ -2360,6 +2386,11 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
         _ => vec![Span::strong(&balance.amount)],
     };
     let mut plain_label = balance.amount.clone();
+    if let Some(age) = balance.stale_age {
+        let suffix = format!(" (stale {})", text::rel(age));
+        spendable_spans.push(Span::new(&suffix, Tone::Warn));
+        plain_label.push_str(&suffix);
+    }
     if let Some((usd, Currency::USD)) = balance.approx {
         let approx_str = format!(" ≈ {}", text::money(usd, Currency::USD));
         spendable_spans.push(Span::dim(&approx_str));
@@ -2370,20 +2401,30 @@ fn balance_step(view: &UsageView, balance: &Balance<'_>) -> Step {
         spendable_spans.push(Span::dim(&suffix));
         plain_label.push_str(&suffix);
     }
+    let daily_rate = if balance.amount_at_risk_verified {
+        super::balances::daily_rate(balance.raw_amount, seconds_left(view, balance.expires_at))
+            .map(|rate| format!("{}/day", text::amount(rate, balance.unit)))
+    } else {
+        Some("amount at risk not verified".to_owned())
+    };
     Step {
         kind: SpendKind::ExpiringBalance,
-        balance_key: Some(balance.key.to_owned()),
         remaining: balance.remaining,
         spendable_spans,
         plain_label,
         deadline_at: balance.expires_at,
         deadline_is_clock: false,
         deadline_tone_override: Some(tone),
-        plan: format!("Spend before {}", deadline_date(view, balance.expires_at)),
+        plan: if balance.amount_at_risk_verified {
+            format!("Spend before {}", deadline_date(view, balance.expires_at))
+        } else {
+            format!("Check before {}", deadline_date(view, balance.expires_at))
+        },
         plan_tone: tone,
+        daily_rate,
         reset_credits: Vec::new(),
         pace: None,
-        work: Some(Work {
+        work: balance.amount_at_risk_verified.then_some(Work {
             secs: DAY,
             due: balance.expires_at,
             span: 0,
@@ -2415,7 +2456,6 @@ fn reset_step(
     let reset_credits = reset.credits.clone();
     Step {
         kind: SpendKind::ResetCredit,
-        balance_key: None,
         remaining: Remaining::Count(count),
         spendable_spans: vec![Span::new(&plain_label, spendable_tone)],
         plain_label,
@@ -2424,6 +2464,7 @@ fn reset_step(
         deadline_tone_override,
         plan,
         plan_tone,
+        daily_rate: None,
         reset_credits,
         pace: None,
         work: None,
@@ -2680,7 +2721,14 @@ fn dashboard_details(
         lines.extend(text::wrap_hanging(
             prefix(),
             &" ".repeat(indent),
-            &[Part::new(plan, dashboard_plan_tone(first))],
+            &std::iter::once(Part::new(plan, dashboard_plan_tone(first)))
+                .chain(
+                    first
+                        .daily_rate
+                        .iter()
+                        .map(|rate| Part::new(rate, first.plan_tone)),
+                )
+                .collect::<Vec<_>>(),
             columns,
         ));
     }
@@ -2702,6 +2750,9 @@ fn dashboard_details(
             parts.extend(plan_parts(candidate, index));
         } else {
             parts.push(Part::new(&step.plan, tone));
+        }
+        if let Some(rate) = &step.daily_rate {
+            parts.push(Part::new(rate, step.plan_tone));
         }
         lines.extend(text::wrap_hanging(
             head,

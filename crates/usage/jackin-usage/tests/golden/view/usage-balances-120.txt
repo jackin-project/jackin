@@ -25,7 +25,7 @@ Spend first (10)
   1  MiniMax · no email                            Weekly 34% used     now           Wed 07:04     8h 27m   ~16h  7.9%/h
      short by ~7h at full pace
   1  OpenAI API · no email · acct-a                200 USD API credit  now           Wed 22:37      1d 0h      -       -
-     [API key] Spend before Wed 22:37
+     [API key] Spend before Wed 22:37 · 200 USD/day
   2  Claude · work@example.com                     Weekly 9% used      by Thu 16:09  Fri 13:59     2d 15h   ~22h  1.5%/h
   3  Google AI · personal@example.com #a0000013    Weekly <1% used     by Fri 19:09  Sat 19:05     3d 20h   ~24h  1.1%/h
   4  OpenAI · work@example.com                     Weekly 1% used      by Sat 05:26  Sun 05:12      4d 6h   ~24h  1.0%/h
@@ -45,12 +45,16 @@ Subscriptions (13)
 ├───────────┼────────────────────────┼───────────────────┼────────────────┼─────────┼──────────────────┼───────────────┤
 │ Claude    │ work@example.com       │ Weekly            │ █░░░░░░░   9%  │  2d 15h │ Fri 13:59        │ stale 13h 57m │
 │           │ Ultra                  │ ├─ Fable weekly   │ ░░░░░░░░   0%  │  2d 15h │ Fri 14:00        │               │
+│           │                        │ ├─ API credits    │ 200 USD monthly                                             │
+│           │                        │                   │ not known, look at claude.ai Settings > Billing             │
 │           │                        │ ├─ Weekly reset   │ 1 ready        │  16d 6h │ 11 Dec           │               │
 │           │                        │ └─ Fable reset    │ 2 ready        │    104d │ 9 Mar 2027       │               │
 │           │ work2@example.com      │ Weekly            │ █░░░░░░░   2%  │   5d 3h │ Mon 02:00        │ stale 13h 57m │
 │           │ Ultra                  │ ├─ Fable weekly   │ █░░░░░░░   4%  │   5d 3h │ Mon 02:00        │               │
 │           │                        │ ├─ Extra usage    │ ░░░░░░░░   0%  │       - │ not reported     │               │
 │           │                        │ │  └─ 0 of 20 SGD used · 20 SGD left                                            │
+│           │                        │ ├─ API credits    │ 200 USD monthly                                             │
+│           │                        │                   │ not known, look at claude.ai Settings > Billing             │
 │           │                        │ ├─ Weekly reset   │ 1 ready        │  16d 6h │ 11 Dec           │               │
 │           │                        │ └─ Fable reset    │ 1 ready        │    104d │ 9 Mar 2027       │               │
 ├───────────┼────────────────────────┼───────────────────┼────────────────┼─────────┼──────────────────┼───────────────┤

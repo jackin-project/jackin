@@ -60,6 +60,11 @@ pub(super) fn balance_with_key(
     expires_at: Option<Timestamp>,
 ) -> Note {
     Note::Balance {
+        amount_at_risk_verified: true,
+        next_expires_at: None,
+        credit_wallet: None,
+        parts: Vec::new(),
+        observed: None,
         key: key.to_owned(),
         label: label.to_owned(),
         amount,
@@ -169,6 +174,28 @@ pub(super) fn view(accounts: Vec<AccountQuota>) -> UsageView {
         attention: Vec::new(),
         expected_resets: Vec::new(),
     }
+}
+
+#[test]
+fn expiring_balance_approximation_stays_finite_for_huge_non_usd_amounts() -> Result<()> {
+    let eur = Currency::new("EUR").ok_or("EUR")?;
+    let mut note = balance_with_key(
+        "prepaidCredits",
+        "Prepaid",
+        1e306,
+        Unit::Money(eur),
+        Some(at(HOUR)),
+    );
+    if let Note::Balance { approx, parts, .. } = &mut note {
+        *approx = Some((1e306, Currency::USD));
+        *parts = vec![(at(HOUR), 1e306)];
+    }
+    let rows = spend_priority_rows(&view(vec![account(1, "prepaid", vec![note], Vec::new())]));
+    let row = rows.first().ok_or("missing priority row")?;
+    assert!(!row.spendable.contains("inf"), "{}", row.spendable);
+    assert!(!row.spendable.contains("NaN"), "{}", row.spendable);
+    assert!(row.spendable.contains("USD"), "{}", row.spendable);
+    Ok(())
 }
 
 #[test]
@@ -779,6 +806,11 @@ fn spend_priority_appears_between_staleness_and_balances_on_summary_reports() ->
 
     let mut view = Seeded::new()?.view(&ViewFilter::default(), NOW)?;
     view.groups[0].accounts[0].notes.push(Note::Balance {
+        amount_at_risk_verified: true,
+        next_expires_at: None,
+        credit_wallet: None,
+        parts: Vec::new(),
+        observed: None,
         key: "prepaid".to_owned(),
         label: "Prepaid".to_owned(),
         amount: 25.0,

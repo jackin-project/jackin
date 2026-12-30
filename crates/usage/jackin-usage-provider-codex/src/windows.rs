@@ -66,6 +66,19 @@ pub(crate) fn buckets(body: &Value, now: i64) -> Result<Vec<Bucket>, ProviderErr
     Ok(out)
 }
 
+fn json_percent(value: Option<&Value>) -> Result<Option<f64>, ProviderError> {
+    if value.is_some_and(|value| {
+        value.as_str().is_some_and(|text| {
+            text.trim()
+                .parse::<f64>()
+                .is_ok_and(|parsed| !parsed.is_finite())
+        })
+    }) {
+        return Err(ProviderError::OUT_OF_RANGE);
+    }
+    Ok(value.and_then(json_number))
+}
+
 fn pair(
     limit: &Value,
     prefix: Option<&str>,
@@ -100,7 +113,7 @@ fn window_bucket(
     let slot = if seconds.is_some() { None } else { slot };
     Ok(
         Bucket::timed(prefix, seconds, slot, prefix.unwrap_or("Codex"))
-            .used(window.get("used_percent").and_then(json_number))
+            .used(json_percent(window.get("used_percent"))?)
             .resets(reset_at(window, now)?),
     )
 }
@@ -151,14 +164,11 @@ fn individual(limit: Option<&Value>, now: i64) -> Result<Option<Bucket>, Provide
                 .ok_or(ProviderError::OUT_OF_RANGE)?
                 .clamped_at_zero(),
         )),
-        _ => limit
-            .get("remaining_percent")
-            .and_then(json_number)
-            .map(Remaining::Percent),
+        _ => json_percent(limit.get("remaining_percent"))?.map(Remaining::Percent),
     };
     Ok(Some(
         Bucket::named(BucketKind::Spend, "Individual limit")
-            .used(limit.get("used_percent").and_then(json_number))
+            .used(json_percent(limit.get("used_percent"))?)
             .left(remaining)
             .resets(reset_at(limit, now)?),
     ))

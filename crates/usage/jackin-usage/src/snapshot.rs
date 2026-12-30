@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_core::plain;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::accounts::{FailureKind, UsageProvider};
+use crate::credits;
 
 #[derive(Debug, Error)]
 #[error("{}", plain(.message))]
@@ -52,6 +53,13 @@ struct CaptureBalance {
     currency: String,
     expires_at: Option<i64>,
     label: Option<String>,
+    credit_parts: Option<Vec<CaptureCreditPart>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CaptureCreditPart {
+    available: Option<f64>,
+    expires_at: i64,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +93,7 @@ fn insert_balance(
     claude_org: Option<uuid::Uuid>,
     primary_org: Option<uuid::Uuid>,
     captured_at: i64,
+    grants_verified: bool,
     balance: &CaptureBalance,
 ) -> Result<(), SnapshotImportError> {
     if !balance.available_minor.is_finite() || balance.available_minor < 0.0 {
@@ -98,7 +107,26 @@ fn insert_balance(
         ));
     };
     let currency = balance.currency.trim().to_ascii_uppercase();
-    let label = balance.label.as_deref().filter(|l| !l.trim().is_empty());
+    let settle = |resource: &mut Value| -> Result<(), SnapshotImportError> {
+        if let Some(parts) = &balance.credit_parts {
+            let raw = serde_json::to_value(parts).map_err(|_| {
+                SnapshotImportError::parse("capture payload credit parts are invalid")
+            })?;
+            let Value::Array(parts) = raw else {
+                return Err(SnapshotImportError::parse(
+                    "capture payload credit parts are invalid",
+                ));
+            };
+            resource["credit_parts"] = json!(credits::bound_raw_parts(parts, captured_at));
+        }
+        credits::settle(resource, captured_at, grants_verified);
+        Ok(())
+    };
+    let label = balance
+        .label
+        .as_deref()
+        .filter(|label| !label.trim().is_empty())
+        .map(credits::truncate_label);
     if let Some(org) = claude_org {
         let is_primary = primary_org == Some(org);
         let default_label = if is_primary {
@@ -117,6 +145,7 @@ fn insert_balance(
         if let Some(at) = balance.expires_at {
             resource["expires_at"] = json!(at);
         }
+        settle(&mut resource)?;
         if is_primary {
             resources.insert("prepaidCredits".to_owned(), resource);
         } else {
@@ -139,6 +168,7 @@ fn insert_balance(
             Some(at) => json!(at),
             None => Value::Null,
         };
+        settle(&mut resource)?;
         resources.insert(key.to_owned(), resource);
     }
     Ok(())
@@ -206,6 +236,7 @@ pub fn build_snapshot(
             claude_org,
             primary_org,
             parsed.captured_at,
+            parsed.grants_verified.unwrap_or(false),
             balance,
         )?;
     }
@@ -294,31 +325,12 @@ pub fn merge_browser_snapshot(
             }
         }
     }
-    if !grants_verified {
-        for key in ["platformCredits", "cloudCredits"] {
-            let Some(incoming_balance) = incoming_resources.get_mut(key) else {
-                continue;
-            };
-            if !incoming_balance["expires_at"].is_null() {
-                continue;
-            }
-            let Some(existing_balance) = existing["resources"].get(key) else {
-                continue;
-            };
-            let Some(existing_expiry) = existing_balance["expires_at"].as_i64() else {
-                continue;
-            };
-            let incoming_available = incoming_balance["available"].as_f64();
-            let existing_available = existing_balance["available"].as_f64();
-            if existing_expiry > now
-                && incoming_available.zip(existing_available).is_some_and(
-                    |(incoming_available, existing_available)| {
-                        incoming_available <= existing_available
-                    },
-                )
-            {
-                incoming_balance["expires_at"] = json!(existing_expiry);
-            }
+    for key in ["platformCredits", "cloudCredits"] {
+        if let Some(balance) = incoming_resources.get_mut(key)
+            && let Some(previous) = existing["resources"].get(key)
+        {
+            let previous_at = existing["captured_at"].as_i64();
+            credits::join(previous, previous_at, balance, now, grants_verified);
         }
     }
     merged

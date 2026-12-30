@@ -8,7 +8,7 @@ use jackin_core::{Clock, Provider, Secret};
 use jackin_testkit::{Method, Route, TestResult, UsageServer, guard};
 use jackin_usage::accounts::{AccountRegistry, CredentialVault};
 use jackin_usage::onboarding::OwnedLogin;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::org::{ALPHA, BETA, Fleet, LONER, key_of};
@@ -37,6 +37,81 @@ fn resource_names(report: &Value, email: &str) -> Vec<String> {
         .find(|account| account["account"]["email"] == email)
         .and_then(|account| account["usage"]["resources"].as_object())
         .map_or_else(Vec::new, |map| map.keys().cloned().collect())
+}
+
+#[tokio::test]
+async fn organization_scope_rewrites_expired_credit_renew_commands() -> TestResult {
+    guard(async {
+        let fleet = Fleet::new(None)?;
+        fleet.organize().await?;
+        let root = fleet
+            .cli
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config directory")?;
+        let shared = Arc::clone(&fleet.vault);
+        let stored: Arc<dyn CredentialVault> = shared;
+        let db = AccountRegistry::with_vault(&root.join("usage/accounts.sqlite3"), stored)?;
+        let id = fleet.ids["alpha"];
+        let now = Clock::now(fleet.world.clock.as_ref()).0;
+        db.put_snapshot(
+            id,
+            db.version(id)?,
+            now,
+            &json!({
+                "plan": "Seeded",
+                "resources": {
+                    "platformCredits": {
+                        "kind": "balance",
+                        "label": "API credit balance",
+                        "unit": "usd",
+                        "exponent": 2,
+                        "available": 100.0,
+                        "expires_at": now - 60,
+                        "fetched_at": now - 2 * 86_400
+                    }
+                }
+            }),
+        )?;
+        drop(db);
+        let scoped = fleet
+            .run_ok(&["usage", "--org", "alpha", "--json"])
+            .await?
+            .value()?;
+        let account = scoped["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["account"]["id"] == json!(id))
+            .ok_or("missing scoped account")?;
+        let expected = "jackin usage refresh --org alpha";
+        assert_eq!(
+            account["usage"]["resources"]["platformCredits"]["renew_command"], expected,
+            "{account}"
+        );
+        assert_eq!(
+            account["usage"]["credit_balances"][0]["renew_command"], expected,
+            "{account}"
+        );
+        assert_eq!(
+            account["usage"]["expired_credits"][0]["renew_command"], expected,
+            "{account}"
+        );
+        let unscoped = fleet.run_ok(&["usage", "--json"]).await?.value()?;
+        let account = unscoped["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["account"]["id"] == json!(id))
+            .ok_or("missing unscoped account")?;
+        assert_eq!(
+            account["usage"]["expired_credits"][0]["renew_command"], "jackin usage refresh",
+            "{account}"
+        );
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

@@ -455,6 +455,118 @@ fn near_limit_coalesces_only_within_duplicate_clusters() -> Result<()> {
 }
 
 #[test]
+fn past_unverified_deadline_uses_passed_text_and_shows_next_expiry() -> Result<()> {
+    use jackin_usage::view::{Ctx, Report, accounts_lines, balance_rows, render, report, text};
+
+    let deadline = NOW.0 - 3_600;
+    let next = NOW.0 + 2 * 86_400;
+    let (view, id) = crafted_view(
+        UsageProvider::Claude,
+        json!({"resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "exponent": 2,
+                "available": 1000,
+                "amount_at_risk_verified": false,
+                "expires_at": deadline,
+                "known_dates": [deadline, next]
+            }
+        }}),
+        &[],
+    )?;
+    let amount = text::amount(10.0, Unit::Money(Currency::USD));
+    let deadline_date = text::date(Timestamp(deadline), NOW, 0);
+    let next_date = text::date(Timestamp(next), NOW, 0);
+    let phrase = format!("deadline {deadline_date} (passed, check balance) · next {next_date}");
+    let (_, account) = view.account(id).ok_or("missing account")?;
+    assert!(account.notes.iter().any(|note| matches!(
+        note,
+        Note::Balance {
+            key,
+            amount_at_risk_verified: false,
+            expires_at: Some(at),
+            next_expires_at: Some(following),
+            ..
+        } if key == "prepaidCredits" && at.0 == deadline && following.0 == next
+    )));
+    let rows = balance_rows(&view);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].expires_at, Some(Timestamp(deadline)));
+    assert_eq!(rows[0].next_expires_at, Some(Timestamp(next)));
+    assert!(
+        rows[0].date_text.contains(&format!("next {next_date}")),
+        "{}",
+        rows[0].date_text
+    );
+    let rendered = render::plain(&report(&view, &Ctx::new(120), Report::Usage));
+    assert!(rendered.contains(&phrase), "{rendered}");
+    let details = render::plain(&report(&view, &Ctx::new(120), Report::Details));
+    assert!(details.contains(&phrase), "{details}");
+    let notices = presentation::attention_notices(&view);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(&phrase), "{notices:?}");
+    let attention = presentation::attention_rows(&view);
+    assert_eq!(attention.len(), 1);
+    let detail = format!("Prepaid credits {amount} · amount at risk not verified · {phrase}");
+    let full_phrase = format!(
+        "deadline {} (passed, check balance) · next {}",
+        text::full_date(Timestamp(deadline), NOW, 0, true),
+        text::full_date(Timestamp(next), NOW, 0, true)
+    );
+    let exact_line = format!("exact {amount} · {full_phrase}");
+    assert!(details.contains(&exact_line), "{details}");
+    assert!(
+        !details.contains(&format!("exact {amount} · expires")),
+        "{details}"
+    );
+    assert_eq!(
+        attention[0].reading.value,
+        format!("{amount} · amount at risk not verified · {phrase}")
+    );
+    assert_eq!(attention[0].reading.exact, detail);
+    assert_eq!(
+        attention[0].reading.details,
+        vec![
+            detail,
+            format!("Prepaid credits · {amount} · amount at risk not verified"),
+            full_phrase,
+        ]
+    );
+
+    let (inline_view, _) = crafted_view(
+        UsageProvider::Claude,
+        json!({"resources": {
+            "session": {
+                "kind": "consumption",
+                "unit": "percent",
+                "used": 10,
+                "limit": 100,
+                "window_seconds": 18000
+            },
+            "credits": {
+                "kind": "balance",
+                "label": "Credits",
+                "unit": "usd",
+                "exponent": 2,
+                "available": 1000,
+                "amount_at_risk_verified": false,
+                "expires_at": deadline,
+                "next_expires_at": next
+            }
+        }}),
+        &[],
+    )?;
+    let accounts = render::plain(&accounts_lines(&inline_view, &Ctx::new(120)));
+    assert!(
+        accounts.contains(&format!("next {next_date}")),
+        "{accounts}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_positive_balance_expiring_within_fourteen_days_needs_attention() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let soon = NOW.0 + 7 * 24 * 3600;
@@ -1023,7 +1135,12 @@ fn metrics_the_user_hid_stay_out_of_the_view() -> Result<()> {
     registry.set_preferences(
         id,
         &AccountPreferences {
-            hidden: ["weekly".to_owned(), "rateLimitResets".to_owned()].into(),
+            hidden: [
+                "weekly".to_owned(),
+                "rateLimitResets".to_owned(),
+                "subscriptionApiCredits".to_owned(),
+            ]
+            .into(),
             ..AccountPreferences::default()
         },
     )?;
@@ -1724,7 +1841,7 @@ fn never_captured_browser_account_shows_capture_banner() -> Result<()> {
 }
 
 #[test]
-fn stale_browser_capture_banner_shows_refresh_or_capture_command() -> Result<()> {
+fn stale_browser_capture_banner_shows_capture_command() -> Result<()> {
     let dir = tempfile::TempDir::new()?;
     let mut registry = AccountRegistry::with_vault(
         &dir.path().join(DATABASE_PATH),
@@ -1764,16 +1881,16 @@ fn stale_browser_capture_banner_shows_refresh_or_capture_command() -> Result<()>
         normalized.contains("Browser 1 account, captured 2d 0h ago"),
         "{rendered}"
     );
-    assert!(normalized.contains("jackin usage refresh or"), "{rendered}");
+    assert!(!normalized.contains("jackin usage refresh"), "{rendered}");
     assert!(
         normalized.contains(&format!("jackin usage capture {id}")),
         "{rendered}"
     );
     assert!(!rendered.contains("Stale"), "{rendered}");
-    assert!(!normalized.contains("refresh or ·"), "{rendered}");
+
     assert!(
         normalized.contains(&format!(
-            "jackin usage refresh or jackin usage capture {id}"
+            "Browser 1 account, captured 2d 0h ago · jackin usage capture {id}"
         )),
         "{rendered}"
     );
@@ -1835,9 +1952,7 @@ fn stale_browser_and_polled_accounts_have_separate_banners() -> Result<()> {
         "{rendered}"
     );
     assert!(
-        normalized.contains(&format!(
-            "jackin usage refresh or jackin usage capture {id}"
-        )),
+        normalized.contains(&format!("jackin usage capture {id}")),
         "{rendered}"
     );
     Ok(())

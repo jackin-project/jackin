@@ -20,6 +20,8 @@ Subscriptions (3)
 Claude                                                                 1 account
   work@example.com                                       failed · fetched 2m ago
     Max
+      API credits    100 USD monthly
+                     not known, look at claude.ai Settings > Billing
     ! refresh failed: the credential is missing; sign in again
       run: jackin account usage reconnect a0000001-0000-4000-8000-000000000001
 

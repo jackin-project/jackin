@@ -288,3 +288,47 @@ fn a_reset_grant_with_several_remaining_counts_every_one_and_keeps_its_index() -
     assert!(!details.contains("1  session"), "{details}");
     Ok(())
 }
+
+#[test]
+fn claude_subscription_credit_reports_linked_remaining_and_cycle_or_billing_guidance() -> Result<()>
+{
+    let end = NOW.0 + 5 * 86_400;
+    for (plan, monthly) in [("Max", "100 USD"), ("Ultra", "200 USD")] {
+        let rows = Rows::new(vec![row(
+            UsageProvider::Claude,
+            json!({"plan":plan,"resources":{
+                "prepaidCredits":{"kind":"balance","unit":"usd","exponent":2,
+                    "available":5000,"expires_at":end,"amount_at_risk_verified":false,"fetched_at":FETCHED,
+                    "subscription_api_credit":{"remaining_minor":2500,"expires_at":end}}
+            }}),
+        )])?;
+        for kind in [Report::Usage, Report::Details] {
+            let shown = rows.text(kind)?;
+            assert!(shown.contains("linked"), "{shown}");
+            assert!(shown.contains(monthly), "{shown}");
+            assert!(shown.contains("50 USD"), "{shown}");
+            assert!(shown.contains("amount at risk not verified"), "{shown}");
+            assert!(shown.contains("expires"), "{shown}");
+        }
+        let unknown = Rows::new(vec![row(
+            UsageProvider::Claude,
+            json!({"plan":plan,"resources":{}}),
+        )])?;
+        let shown = unknown.text(Report::Details)?;
+        assert!(
+            shown
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("not known, look at claude.ai Settings > Billing"),
+            "{shown}"
+        );
+        assert!(!shown.contains(" 0 USD"), "{shown}");
+    }
+    let pro = Rows::new(vec![row(
+        UsageProvider::Claude,
+        json!({"plan":"Pro","resources":{}}),
+    )])?;
+    assert!(!pro.text(Report::Usage)?.contains("Settings > Billing"));
+    Ok(())
+}

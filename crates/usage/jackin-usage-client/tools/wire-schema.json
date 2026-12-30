@@ -205,6 +205,28 @@
       ],
       "type": "string"
     },
+    "CreditPart": {
+      "properties": {
+        "available": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Num"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expires_at": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "expires_at"
+      ],
+      "type": "object"
+    },
     "Days": {
       "properties": {
         "days": {
@@ -406,6 +428,13 @@
     },
     "Fields": {
       "properties": {
+        "age_seconds": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "amount": {
           "anyOf": [
             {
@@ -414,6 +443,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "amount_at_risk_verified": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "available": {
@@ -488,6 +523,41 @@
             }
           ]
         },
+        "lost": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "needs_attention": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "next_expires_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/definitions/CreditPart"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "per_day": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "remaining": {
           "anyOf": [
             {
@@ -516,6 +586,12 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "renew_command": {
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -1165,6 +1241,52 @@
       ],
       "type": "object"
     },
+    "SubscriptionCredit": {
+      "properties": {
+        "expires_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fetched_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "guidance": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "linked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "monthly_usd": {
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "remaining_usd": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Summary": {
       "properties": {
         "failed": {
@@ -1213,6 +1335,18 @@
               "type": "null"
             }
           ]
+        },
+        "credit_balances": {
+          "items": {
+            "$ref": "#/definitions/Reading"
+          },
+          "type": "array"
+        },
+        "expired_credits": {
+          "items": {
+            "$ref": "#/definitions/Reading"
+          },
+          "type": "array"
         },
         "extraUsageCap": {
           "anyOf": [
@@ -1277,6 +1411,16 @@
             "$ref": "#/definitions/Reading"
           },
           "type": "object"
+        },
+        "subscription_api_credit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SubscriptionCredit"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "type": "object"

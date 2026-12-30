@@ -119,5 +119,18 @@ async fn reads_currency_decimals_and_refuses_token_plan_keys_for_cash_balance()
         fetch_balance(&http, "sk-fixture").await,
         Err(ProviderError::Decode(_))
     ));
+    body["balance_infos"][0]["cash_balance"] = json!("0.00");
+    let item = body["balance_infos"][0].clone();
+    body["balance_infos"] = json!(vec![item; 43]);
+    server.replace(
+        Provider::Mimo,
+        Method::Get,
+        path,
+        Route::json(200, &body.to_string()),
+    );
+    assert!(matches!(
+        fetch_balance(&http, "sk-fixture").await,
+        Err(ProviderError::Decode(_))
+    ));
     Ok(())
 }

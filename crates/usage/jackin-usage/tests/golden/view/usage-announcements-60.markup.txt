@@ -25,10 +25,22 @@
          [bold]until Sun 07:00[/] · needs 3.5%/h
 [yellow]Look at  [/][yellow]7 old readings[/]
 
-[bold]Needs attention (1)[/]
+[bold]Needs attention (4)[/]
 [yellow]EXPIRING  [/]  OpenAI API
 [dim]            [/]billing-with-a-long-identity@example.test
             Wallet 12 USD · expires 22 Dec (in 3d)
+
+[yellow]EXPIRING  [/]  OpenAI API
+[dim]            [/]billing-with-a-long-identity@example.test
+            Balance 500 USD · expires 29 Dec (in 10d)
+
+[yellow]EXPIRING  [/]  OpenAI API
+[dim]            [/]billing-with-an-extra-long-identity@example.a
+            Balance 500 USD · expires 29 Dec (in 10d)
+
+[yellow]EXPIRING  [/]  OpenAI API
+[dim]            [/]billing-with-an-extra-long-identity@example.b
+            Balance 500 USD · expires 29 Dec (in 10d)
 [yellow]Stale[/]  all 7 readings, fetched 1h 0m ago
        jackin usage refresh
 
@@ -49,17 +61,17 @@
 [bold]  3  [/]OpenAI API · billing-with-a-long-identity@example.test
 [dim]     [/]500 USD Balance
      Start by 28 Dec 12:41[yellow] · until 29 Dec · 10d 0h left[/]
-     [yellow][API key] Spend before 29 Dec[/]
+     [yellow][API key] Spend before 29 Dec · 50 USD/day[/]
 [bold]  3  [/]OpenAI API
 [dim]     [/]billing-with-an-extra-long-identity@example.a
 [dim]     [/]500 USD Balance
      Start by 28 Dec 12:41[yellow] · until 29 Dec · 10d 0h left[/]
-     [yellow][API key] Spend before 29 Dec[/]
+     [yellow][API key] Spend before 29 Dec · 50 USD/day[/]
 [bold]  3  [/]OpenAI API
 [dim]     [/]billing-with-an-extra-long-identity@example.b
 [dim]     [/]500 USD Balance
      Start by 28 Dec 12:41[yellow] · until 29 Dec · 10d 0h left[/]
-     [yellow][API key] Spend before 29 Dec[/]
+     [yellow][API key] Spend before 29 Dec · 50 USD/day[/]
   [dim]Ordered by latest safe start[/]
   [dim]Equal ranks can run in parallel[/]
   [dim]Needs: burn time if a full weekly window takes 24h[/]

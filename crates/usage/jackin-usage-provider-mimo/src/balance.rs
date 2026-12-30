@@ -5,6 +5,8 @@ use jackin_usage_provider_core::{Auth, Http, ProviderError};
 use serde::Deserialize;
 
 const URL: &str = "https://api.xiaomimimo.com/v1/platform/balance";
+pub const MAX_BALANCE_RESOURCES: usize = 256;
+const RESOURCES_PER_CURRENCY: usize = 6;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Balance {
@@ -69,6 +71,11 @@ pub async fn fetch_balance(http: &Http, key: &str) -> Result<Balance, ProviderEr
     if response.object != "balance" || response.balance_infos.is_empty() {
         return Err(ProviderError::Decode(
             "MiMo did not return an account balance",
+        ));
+    }
+    if response.balance_infos.len() > MAX_BALANCE_RESOURCES / RESOURCES_PER_CURRENCY {
+        return Err(ProviderError::Decode(
+            "MiMo returned too many balance currencies",
         ));
     }
     let balances = response
