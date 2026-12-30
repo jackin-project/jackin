@@ -17,7 +17,7 @@ const INVALID_PERCENT: &str = "invalid Boundless quota percentage";
 const INVALID_RENEWAL: &str = "invalid Boundless plan renewal time";
 pub const FALLBACK_WINDOW_ID: &str = "window";
 pub const FALLBACK_WINDOW_LABEL: &str = "Unlimited refill";
-const MAX_MINOR: f64 = 9_007_199_254_740_992.0;
+const MAX_MINOR: u64 = 9_007_199_254_740_992;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
@@ -100,11 +100,14 @@ pub async fn fetch(http: &Http, region: Region, key: &str) -> Result<Vec<Bucket>
 
 impl Credits {
     pub fn balance_minor(&self) -> Result<i64, ProviderError> {
-        let minor = (self.balance.to_f64() * 100.0).round();
-        if !minor.is_finite() || minor.abs() > MAX_MINOR {
+        let minor = self
+            .balance
+            .rounded_i64(2)
+            .ok_or(ProviderError::OUT_OF_RANGE)?;
+        if minor.unsigned_abs() > MAX_MINOR {
             return Err(ProviderError::OUT_OF_RANGE);
         }
-        Ok(minor as i64)
+        Ok(minor)
     }
 }
 
@@ -146,6 +149,7 @@ fn parse_quota(body: &Exact) -> Result<Vec<QuotaAccount>, ProviderError> {
     let accounts = body["accounts"]
         .as_list()
         .ok_or(ProviderError::Decode(INVALID_QUOTA))?;
+    let hundred = Decimal::from_parts(100, 0).ok_or(ProviderError::Decode(INVALID_PERCENT))?;
     let mut out = Vec::with_capacity(accounts.len());
     for account in accounts {
         if !account.is_object() {
@@ -163,10 +167,10 @@ fn parse_quota(body: &Exact) -> Result<Vec<QuotaAccount>, ProviderError> {
             let used = window["usedPercent"]
                 .decimal()?
                 .ok_or(ProviderError::Decode(INVALID_PERCENT))?;
-            let used_percent = used.to_f64();
-            if !used_percent.is_finite() || !(0.0..=100.0).contains(&used_percent) {
+            if used < Decimal::ZERO || used > hundred {
                 return Err(ProviderError::Decode(INVALID_PERCENT));
             }
+            let used_percent = used.to_f64();
             parsed.push(Window {
                 id: optional_text(&window["id"])?.unwrap_or_default(),
                 label: optional_text(&window["label"])?.unwrap_or_default(),
@@ -218,7 +222,15 @@ fn parse_credits(body: &Exact) -> Result<Credits, ProviderError> {
             status: optional_text(&plan["status"])?,
             period_end,
             overage,
-            team_credits: plan["team_credits"].decimal()?,
+            team_credits: if plan["team_credits"].is_null() {
+                None
+            } else {
+                Some(
+                    plan["team_credits"]
+                        .decimal()?
+                        .ok_or(ProviderError::Decode(INVALID_CREDITS))?,
+                )
+            },
         })
     } else {
         return Err(ProviderError::Decode(INVALID_CREDITS));
@@ -243,7 +255,19 @@ fn optional_text(value: &Exact) -> Result<Option<String>, ProviderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EU_BASE, Region, US_BASE};
+    use super::{
+        Credits, EU_BASE, INVALID_CREDITS, INVALID_PERCENT, QuotaAccount, Region, US_BASE,
+        parse_credits, parse_quota,
+    };
+    use jackin_usage_provider_core::{Exact, ProviderError};
+
+    fn parse_credits_body(body: &str) -> Result<Credits, ProviderError> {
+        parse_credits(&Exact::parse(body.as_bytes())?)
+    }
+
+    fn parse_quota_body(body: &str) -> Result<Vec<QuotaAccount>, ProviderError> {
+        parse_quota(&Exact::parse(body.as_bytes())?)
+    }
 
     #[test]
     fn regions_name_their_api_origins() {
@@ -251,5 +275,67 @@ mod tests {
         assert_eq!(Region::Eu.as_str(), "eu");
         assert_eq!(Region::Us.api_url(), US_BASE);
         assert_eq!(Region::Eu.api_url(), EU_BASE);
+    }
+
+    #[test]
+    fn balance_minor_rounds_half_away_from_zero_from_the_exact_decimal() -> Result<(), ProviderError>
+    {
+        for (balance, cents) in [
+            ("1.005", 101),
+            ("0.005", 1),
+            ("2.675", 268),
+            ("-1.005", -101),
+        ] {
+            let credits = parse_credits_body(&format!(
+                r#"{{"balance":"{balance}","currency":"usd","plan":null}}"#
+            ))?;
+            assert_eq!(credits.balance_minor()?, cents, "{balance}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn team_credits_is_absent_when_the_key_is_missing_or_null() -> Result<(), ProviderError> {
+        for body in [
+            r#"{"balance":0,"currency":"usd","plan":{}}"#,
+            r#"{"balance":0,"currency":"usd","plan":{"team_credits":null}}"#,
+        ] {
+            let credits = parse_credits_body(body)?;
+            assert!(
+                credits.plan.and_then(|plan| plan.team_credits).is_none(),
+                "{body}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_team_credits_is_rejected() -> Result<(), ProviderError> {
+        for body in [
+            r#"{"balance":0,"currency":"usd","plan":{"team_credits":true}}"#,
+            r#"{"balance":0,"currency":"usd","plan":{"team_credits":"oops"}}"#,
+        ] {
+            let parsed = parse_credits_body(body);
+            assert!(
+                matches!(parsed, Err(ProviderError::Decode(INVALID_CREDITS))),
+                "{body}: {parsed:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn out_of_range_used_percent_is_rejected_as_an_exact_decimal() -> Result<(), ProviderError> {
+        for used in ["100.0000000000000000000001", "-0.0000000000000000000001"] {
+            let body = format!(
+                r#"{{"accounts":[{{"id":"org_1","windows":[{{"usedPercent":{used}}}]}}]}}"#
+            );
+            let parsed = parse_quota_body(&body);
+            assert!(
+                matches!(parsed, Err(ProviderError::Decode(INVALID_PERCENT))),
+                "{used}: {parsed:?}"
+            );
+        }
+        Ok(())
     }
 }

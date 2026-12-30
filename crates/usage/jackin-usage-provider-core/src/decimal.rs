@@ -75,6 +75,23 @@ impl Decimal {
             .flatten()
     }
 
+    pub fn rounded_i64(&self, places: u32) -> Option<i64> {
+        let magnitude = self.coefficient.unsigned_abs();
+        let minor = if self.scale <= places {
+            magnitude.checked_mul(10_u128.checked_pow(places - self.scale)?)?
+        } else {
+            let divisor = 10_u128.checked_pow(self.scale - places)?;
+            let (quotient, remainder) = (magnitude / divisor, magnitude % divisor);
+            if remainder.saturating_mul(2) >= divisor {
+                quotient.checked_add(1)?
+            } else {
+                quotient
+            }
+        };
+        let minor = i64::try_from(minor).ok()?;
+        Some(if self.is_negative() { -minor } else { minor })
+    }
+
     #[must_use]
     pub fn clamped_at_zero(self) -> Decimal {
         if self.is_negative() {

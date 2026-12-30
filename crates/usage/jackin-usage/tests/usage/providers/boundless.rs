@@ -133,7 +133,12 @@ async fn refill_percentages_zero_and_one_hundred_are_accepted() -> TestResult {
 #[tokio::test]
 async fn percentages_outside_zero_to_one_hundred_are_rejected() -> TestResult {
     guard(async {
-        for used in ["-0.1", "100.1"] {
+        for used in [
+            "-0.1",
+            "100.1",
+            "100.0000000000000000000001",
+            "-0.0000000000000000000001",
+        ] {
             let quota = format!(
                 r#"{{"accounts":[{{"id":"org_1","label":"Mega Unlimited","windows":[{{"id":"unlimited","kind":"other","label":"Unlimited refill","usedPercent":{used}}}]}}],"version":1}}"#
             );
@@ -170,26 +175,30 @@ async fn blank_window_labels_use_the_shared_fallback_label() -> TestResult {
 #[tokio::test]
 async fn a_balance_with_extra_fraction_digits_rounds_to_cents() -> TestResult {
     guard(async {
-        let credits = r#"{"balance":"12.345","currency":"usd","key":{"limit":null,"spent":0},"object":"credits","total_credits":12.345,"total_spent":0,"plan":null}"#;
-        assert_windows(
-            &outcome(QUOTA, credits).await?,
-            &[
-                want(
-                    WindowKind::Other,
-                    "Unlimited refill",
-                    Some(37.5),
-                    Left::Percent(62.5),
-                    None,
-                ),
-                want(
-                    WindowKind::Credits,
-                    "Balance",
-                    None,
-                    Left::Amount("12.35", "USD"),
-                    None,
-                ),
-            ],
-        );
+        for (balance, rounded) in [("12.345", "12.35"), ("1.005", "1.01"), ("2.675", "2.68")] {
+            let credits = format!(
+                r#"{{"balance":"{balance}","currency":"usd","key":{{"limit":null,"spent":0}},"object":"credits","total_credits":{balance},"total_spent":0,"plan":null}}"#
+            );
+            assert_windows(
+                &outcome(QUOTA, &credits).await?,
+                &[
+                    want(
+                        WindowKind::Other,
+                        "Unlimited refill",
+                        Some(37.5),
+                        Left::Percent(62.5),
+                        None,
+                    ),
+                    want(
+                        WindowKind::Credits,
+                        "Balance",
+                        None,
+                        Left::Amount(rounded, "USD"),
+                        None,
+                    ),
+                ],
+            );
+        }
         Ok(())
     })
     .await
