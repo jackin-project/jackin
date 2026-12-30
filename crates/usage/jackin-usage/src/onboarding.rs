@@ -236,12 +236,7 @@ fn prepaid_capture_is_stale(
             continue;
         };
         let primary_text = primary.map(|org| org.to_string());
-        let previous =
-            credits::prepaid_previous(existing, key, primary_text.as_deref()).or_else(|| {
-                (key == "prepaidCredits" && primary.is_none())
-                    .then(|| existing["resources"].get(key))
-                    .flatten()
-            });
+        let previous = credits::prepaid_previous(existing, key, primary_text.as_deref());
         if previous
             .and_then(|previous| previous["captured_at"].as_i64())
             .is_some_and(|stored| stored > captured_at)
@@ -274,12 +269,7 @@ fn merged_claude_capture(existing: Option<Value>, capture: &Value, primary: Opti
     if let Some(snapshot) = &existing {
         let primary_text = primary.map(|org| org.to_string());
         for (key, balance) in capture["resources"].as_object_mut().into_iter().flatten() {
-            let previous = credits::prepaid_previous(snapshot, key, primary_text.as_deref())
-                .or_else(|| {
-                    (key == "prepaidCredits" && primary.is_none())
-                        .then(|| snapshot["resources"].get(key))
-                        .flatten()
-                });
+            let previous = credits::prepaid_previous(snapshot, key, primary_text.as_deref());
             if let Some(previous) = previous
                 && let Some(at) = balance["captured_at"].as_i64()
             {

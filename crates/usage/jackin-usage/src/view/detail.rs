@@ -69,10 +69,22 @@ pub fn note_lines_at(
             unit,
             approx,
             expires_at,
+            next_expires_at,
             parts,
             ..
         } => {
-            let mut lines = balance_lines(*amount, *unit, *approx, *expires_at, view, indent, ctx);
+            let mut lines = balance_lines(
+                *amount,
+                *unit,
+                *approx,
+                BalanceExpiry {
+                    at: *expires_at,
+                    next: *next_expires_at,
+                },
+                view,
+                indent,
+                ctx,
+            );
             for (at, amount) in parts {
                 lines.extend(sub(
                     &[format!(
@@ -331,26 +343,33 @@ fn command_note((lead, command): (&str, &str), indent: usize, ctx: Ctx) -> Vec<L
     )
 }
 
+#[derive(Clone, Copy)]
+struct BalanceExpiry {
+    at: Option<Timestamp>,
+    next: Option<Timestamp>,
+}
+
 fn balance_lines(
     amount: f64,
     unit: Unit,
     approx: Option<(f64, Currency)>,
-    expires_at: Option<Timestamp>,
+    expiry: BalanceExpiry,
     view: &UsageView,
     indent: usize,
     ctx: Ctx,
 ) -> Vec<Line> {
     let exact = exact_amount(amount, unit);
-    if approx.is_none() && expires_at.is_none() && exact == text::amount(amount, unit) {
+    if approx.is_none()
+        && expiry.at.is_none()
+        && expiry.next.is_none()
+        && exact == text::amount(amount, unit)
+    {
         return Vec::new();
     }
     let mut parts = vec![format!("exact {exact}")];
     parts.extend(approx.map(|(value, currency)| text::money(value, currency)));
-    parts.extend(expires_at.map(|at| {
-        format!(
-            "expires {}",
-            text::full_date(at, view.now, view.utc_offset_secs, true)
-        )
+    parts.extend(expiry.at.map(|at| {
+        super::balances::expiry_full_phrase(at, expiry.next, view.now, view.utc_offset_secs)
     }));
     sub(&parts, indent, ctx)
 }

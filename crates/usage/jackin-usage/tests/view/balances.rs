@@ -583,6 +583,62 @@ fn duplicate_claude_wallet_identities_across_keys_collapse_to_one_row() -> Resul
 }
 
 #[test]
+fn duplicate_claude_connections_with_distinct_orgs_keep_separate_wallets() -> Result<()> {
+    use super::priority::provider_view;
+
+    let org1 = "11111111-1111-4111-8111-111111111111";
+    let org2 = "22222222-2222-4222-8222-222222222222";
+    let observed = Timestamp(NOW.0 - 3_600);
+    let wallet = |key: &str, org: &str, amount: f64| Note::Balance {
+        amount_at_risk_verified: true,
+        next_expires_at: None,
+        credit_wallet: Some(org.to_owned()),
+        parts: Vec::new(),
+        observed: Some((observed, AcquisitionMode::BrowserCapture)),
+        key: key.to_owned(),
+        label: "Prepaid credits".to_owned(),
+        amount,
+        unit: Unit::Money(Currency::USD),
+        approx: None,
+        expires_at: Some(Timestamp(NOW.0 + 4 * 86_400)),
+    };
+    let id_a = Uuid::from_u128(410);
+    let id_b = Uuid::from_u128(411);
+    let mut a = platform_account("claude-a", "org-a");
+    a.id = id_a;
+    a.duplicates = vec![id_b];
+    a.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 120,
+    };
+    a.notes = vec![wallet("prepaidCredits", org1, 10.0)];
+    let mut b = platform_account("claude-b", "org-b");
+    b.id = id_b;
+    b.duplicates = vec![id_a];
+    b.freshness = FreshnessState::Fresh {
+        fetched_at: NOW.0 - 60,
+    };
+    b.notes = vec![
+        wallet("prepaidCredits", org2, 20.0),
+        wallet(&format!("prepaidCredits/{org2}"), org2, 25.0),
+    ];
+
+    let view = provider_view(UsageProvider::Claude, vec![a, b]);
+    let rows = balance_rows(&view);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let a_row = rows
+        .iter()
+        .find(|row| row.account_id == id_a)
+        .ok_or("missing first org row")?;
+    let b_row = rows
+        .iter()
+        .find(|row| row.account_id == id_b)
+        .ok_or("missing second org row")?;
+    assert_eq!(a_row.balance, "10 USD");
+    assert_eq!(b_row.balance, "20 USD");
+    Ok(())
+}
+
+#[test]
 fn duplicate_credit_wallets_use_the_latest_reading() {
     use super::priority::{at, balance_with_key, provider_view};
     use jackin_usage::presentation::covered_keys;

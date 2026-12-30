@@ -515,6 +515,12 @@ fn past_unverified_deadline_uses_passed_text_and_shows_next_expiry() -> Result<(
         text::full_date(Timestamp(deadline), NOW, 0, true),
         text::full_date(Timestamp(next), NOW, 0, true)
     );
+    let exact_line = format!("exact {amount} · {full_phrase}");
+    assert!(details.contains(&exact_line), "{details}");
+    assert!(
+        !details.contains(&format!("exact {amount} · expires")),
+        "{details}"
+    );
     assert_eq!(
         attention[0].reading.value,
         format!("{amount} · amount at risk not verified · {phrase}")

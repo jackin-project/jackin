@@ -41,6 +41,7 @@ pub struct BalanceRow {
     pub in_tone: Tone,
     pub date_text: String,
     pub date_tone: Tone,
+    pub date_spans: Vec<Span>,
     pub updated: String,
     pub updated_tone: Tone,
     pub expires_at: Option<Timestamp>,
@@ -72,13 +73,16 @@ fn merge_row(
     rank: RowRank,
     row: BalanceRow,
 ) {
-    let Some(existing) = bucket
-        .iter_mut()
-        .find(|(raw, known, _, _)| *raw == key || *known == identity)
-    else {
+    let Some(existing) = bucket.iter_mut().find(|(raw, known, _, _)| {
+        *known == identity
+            || (*raw == key && (known.0.is_none() || identity.0.is_none() || known.0 == identity.0))
+    }) else {
         bucket.push((key, identity, rank, row));
         return;
     };
+    if existing.1.0.is_none() && identity.0.is_some() {
+        existing.1 = identity;
+    }
     if rank > existing.2 {
         existing.0 = key;
         existing.2 = rank;
@@ -194,6 +198,7 @@ fn build_balance_row(
     }
     let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
     let date_tone = date_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let date_spans = date_cell.spans.clone();
     let account_spans = text::account_identity_spans(group, account);
     let account_text = account_spans.iter().map(|s| s.text.as_str()).collect();
     let (wallet_id, kind) = credits::identity_of(key, credit_wallet.as_deref());
@@ -217,6 +222,7 @@ fn build_balance_row(
             in_tone,
             date_text,
             date_tone,
+            date_spans,
             updated,
             updated_tone,
             expires_at: *expires_at,
@@ -335,6 +341,7 @@ fn build_empty_balance_row(
     let in_tone = in_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
     let date_text = date_cell.spans.iter().map(|s| s.text.as_str()).collect();
     let date_tone = date_cell.spans.first().map_or(Tone::Dim, |s| s.tone);
+    let date_spans = date_cell.spans;
     let account_spans = text::account_identity_spans(group, account);
     let account_text = account_spans.iter().map(|s| s.text.as_str()).collect();
     BalanceRow {
@@ -354,6 +361,7 @@ fn build_empty_balance_row(
         in_tone,
         date_text,
         date_tone,
+        date_spans,
         updated,
         updated_tone,
         expires_at: None,
@@ -682,7 +690,7 @@ fn balance_table_row(row: &BalanceRow, show_approx: bool, account_width: Option<
         Segment {
             span: 1,
             align: Align::Left,
-            cell: Cell::styled(&row.date_text, row.date_tone),
+            cell: Cell::from_spans(row.date_spans.clone()),
         },
         Segment {
             span: 1,
@@ -1199,7 +1207,7 @@ fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: us
         detail.push(Span::plain("  "));
         detail.push(Span::new(&row.in_text, row.in_tone));
         detail.push(Span::dim(" · "));
-        detail.push(Span::new(&row.date_text, row.date_tone));
+        detail.extend(row.date_spans.clone());
     }
     let line = Line::of(detail);
     if line.width() <= columns {
@@ -1218,11 +1226,12 @@ fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: us
     }
     lines.push(Line::of(render::truncate_spans(line1, columns)));
     if has_expiry {
-        lines.push(Line::of(vec![
+        let mut line = vec![
             Span::plain("    "),
             Span::new(&row.in_text, row.in_tone),
             Span::dim(" · "),
-            Span::new(&row.date_text, row.date_tone),
-        ]));
+        ];
+        line.extend(row.date_spans.clone());
+        lines.push(Line::of(line));
     }
 }

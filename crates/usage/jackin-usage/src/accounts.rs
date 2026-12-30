@@ -1220,9 +1220,9 @@ fn note_observation(
     resource: &Value,
     fallback: i64,
 ) {
-    if balance(key, resource).is_none() {
+    let Some(Note::Balance { amount, .. }) = balance(key, resource) else {
         return;
-    }
+    };
     let (wallet, kind) = credits::wallet_identity(snapshot, key);
     let id = (wallet.map(str::to_owned), kind.to_owned());
     let at = credits::observed_at(resource)
@@ -1234,7 +1234,7 @@ fn note_observation(
         .unwrap_or(fallback);
     let next = WalletObservation {
         at,
-        empty: credits::total(resource) <= 0.0,
+        empty: !amount.is_finite() || amount <= 0.0,
     };
     match observed.get_mut(&id) {
         Some(current) if current.at < next.at => *current = next,

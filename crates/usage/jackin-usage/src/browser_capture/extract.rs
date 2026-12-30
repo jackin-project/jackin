@@ -209,8 +209,24 @@ fn openai_grant_remaining(value: &Value) -> Option<f64> {
     })
 }
 
-fn openai_credit_parts(grants: &[Value], currency: &str) -> Vec<Value> {
-    let mut known = BTreeMap::<i64, f64>::new();
+fn rounded_openai_parts(known: BTreeMap<i64, f64>, currency: &str) -> Vec<Value> {
+    let mut total = 0.0;
+    let mut allocated = 0.0;
+    known
+        .into_iter()
+        .map(|(at, remaining)| {
+            total += remaining;
+            let rounded = scale_to_minor(total, currency);
+            let part = json!({"expires_at": at, "available": rounded - allocated});
+            allocated = rounded;
+            part
+        })
+        .collect()
+}
+
+fn openai_credit_parts(grants: &[Value], currency: &str, now: i64) -> Vec<Value> {
+    let mut expired = BTreeMap::<i64, f64>::new();
+    let mut open = BTreeMap::<i64, f64>::new();
     let mut parts = Vec::new();
     for grant in grants {
         let Some(at) = grant["expires_at"].as_i64() else {
@@ -231,19 +247,17 @@ fn openai_credit_parts(grants: &[Value], currency: &str) -> Vec<Value> {
             continue;
         }
         if let Some(remaining) = remaining {
-            *known.entry(at).or_default() += remaining;
+            if at <= now {
+                *expired.entry(at).or_default() += remaining;
+            } else {
+                *open.entry(at).or_default() += remaining;
+            }
         } else {
             parts.push(json!({"expires_at": at, "available": null}));
         }
     }
-    let mut total = 0.0;
-    let mut allocated = 0.0;
-    for (at, remaining) in known {
-        total += remaining;
-        let rounded = scale_to_minor(total, currency);
-        parts.push(json!({"expires_at": at, "available": rounded - allocated}));
-        allocated = rounded;
-    }
+    parts.extend(rounded_openai_parts(expired, currency));
+    parts.extend(rounded_openai_parts(open, currency));
     parts
 }
 
@@ -384,10 +398,11 @@ pub fn extract_openai_platform(
         return parse_error("OpenAI credit grants balance is out of range");
     }
     let grants = value["grants"].as_array();
-    let credit_parts = openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency);
+    let credit_parts = openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency, now);
     let expires_at = credit_parts
         .iter()
         .filter_map(|part| part["expires_at"].as_i64())
+        .filter(|at| *at > now)
         .min();
     let mut payload = json!({
         "source": "browser-snapshot",

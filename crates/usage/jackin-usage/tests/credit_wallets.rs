@@ -371,7 +371,12 @@ impl Bench {
     }
 
     fn register(&mut self, index: usize) -> Result<Uuid> {
+        self.register_with_primary(index, index)
+    }
+
+    fn register_with_primary(&mut self, index: usize, primary: usize) -> Result<Uuid> {
         let identity = self.identity(index);
+        let primary_identity = self.identity(primary);
         let label = format!("wallet {index}");
         let provider = match self.wallet {
             Wallet::OpenAiPlatform => UsageProvider::OpenAiPlatform,
@@ -388,7 +393,7 @@ impl Bench {
                     &SecretBytes::new(b"fixture".to_vec()),
                     (
                         at(-2),
-                        &json!({"prepaidPrimary": identity, "resources": {}}),
+                        &json!({"prepaidPrimary": primary_identity, "resources": {}}),
                     ),
                 )?);
             }
@@ -762,7 +767,13 @@ async fn check(wallet: Wallet) -> Result<()> {
             .any(|reading| reading.second_connection)
         {
             let other = cases.len() + index;
-            connections.push((bench.register(other)?, other));
+            let (id, record_index) = match wallet {
+                Wallet::ClaudeApi | Wallet::ClaudeImport => {
+                    (bench.register_with_primary(other, index)?, index)
+                }
+                Wallet::OpenAiPlatform | Wallet::GoogleCloud => (bench.register(other)?, other),
+            };
+            connections.push((id, record_index));
         }
         if case.column == "hidden" {
             let mut preferences = AccountPreferences::default();

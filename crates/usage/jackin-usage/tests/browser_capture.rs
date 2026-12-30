@@ -442,6 +442,47 @@ fn openai_capture_keeps_expired_positive_grants_and_allows_null_currency() -> Te
 }
 
 #[test]
+fn openai_capture_expired_only_grants_have_no_deadline_or_unverified_flag() -> TestResult {
+    let balance = openai_balance(json!({
+        "total_available": 5.32,
+        "currency": "USD",
+        "grants": [{"remaining_amount": 5.32, "expires_at": NOW - 300}],
+    }))?;
+    assert_eq!(balance["available"], 532.0);
+    assert!(balance["expires_at"].is_null());
+    assert_ne!(balance["amount_at_risk_verified"], json!(false));
+    assert_eq!(
+        balance["expired_parts"],
+        json!([{"available": 532.0, "expires_at": NOW - 300}])
+    );
+    Ok(())
+}
+
+#[test]
+fn openai_capture_rounds_expired_and_open_grants_separately() -> TestResult {
+    let balance = openai_balance(json!({
+        "total_available": 0.01,
+        "currency": "USD",
+        "grants": [
+            {"remaining_amount": 0.006, "expires_at": NOW - 300},
+            {"remaining_amount": 0.006, "expires_at": NOW + 900},
+        ],
+    }))?;
+    assert_eq!(balance["available"], 1.0);
+    assert_eq!(balance["expires_at"], NOW + 900);
+    assert_eq!(
+        balance["credit_parts"],
+        json!([{"available": 1.0, "expires_at": NOW + 900}])
+    );
+    assert_eq!(
+        balance["expired_parts"],
+        json!([{"available": 1.0, "expires_at": NOW - 300}])
+    );
+    assert_ne!(balance["amount_at_risk_verified"], json!(false));
+    Ok(())
+}
+
+#[test]
 fn google_capture_keeps_expired_positive_credits_and_marks_grants_verified() -> TestResult {
     let page = page(GCP_PAGE)?;
     let body = json!({

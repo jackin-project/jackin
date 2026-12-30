@@ -734,6 +734,58 @@ async fn zero_before_deadline_retires_credit_loss_across_wallets() -> TestResult
 }
 
 #[tokio::test]
+async fn amount_field_credit_wallet_observation_records_loss() -> TestResult {
+    use jackin_usage::accounts::UsageProvider;
+    use serde_json::json;
+
+    guard(async {
+        for (kind, org) in [("amount", "org-amount"), ("balance", "org-balance")] {
+            let world = World::builder().build()?;
+            pin_usage_view_clock(&world.clock);
+            let cli = Harness::new(&world);
+            let mut db = AccountRegistry::with_vault(
+                &db_path(&cli)?,
+                jackin_testkit::MemoryVault::shared(),
+            )?;
+            let id = db.add_browser_snapshot_account(
+                UsageProvider::OpenAiPlatform,
+                None,
+                "budget",
+                org,
+            )?;
+            let expiry = USAGE_VIEW_NOW - 3 * HOUR;
+            let prior_at = USAGE_VIEW_NOW - 2 * HOUR;
+            db.put_snapshot(
+                id,
+                db.version(id)?,
+                prior_at,
+                &json!({"resources": {"platformCredits": {
+                    "kind": kind,
+                    "unit": "USD",
+                    "amount": 100,
+                    "expires_at": expiry
+                }}}),
+            )?;
+            db.put_snapshot(
+                id,
+                db.version(id)?,
+                USAGE_VIEW_NOW,
+                &json!({"resources": {}}),
+            )?;
+            let report = cli.run(&["usage"]).await?;
+            report.ok()?;
+            assert!(
+                report.stdout.contains("lost: 100 USD"),
+                "{kind}: {}",
+                report.stdout
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn historical_credit_loss_is_retired_by_a_pre_deadline_zero_observation() -> TestResult {
     use jackin_usage::accounts::UsageProvider;
     use serde_json::json;
