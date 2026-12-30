@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    Balance, Consumption, ExtraUsageCap, KeyType, Number, ProviderId, Quota, Reading, Status,
-    UnixSeconds,
+    Balance, Consumption, ExtraUsageCap, KeyType, Number, ProviderId, Quota, Reading, Resource,
+    Status, UnixSeconds,
 };
 
 const STARTS_ON_FIRST_USE: &[(&str, &str)] = &[
@@ -36,6 +36,8 @@ const KNOWN: &[(&str, &str)] = &[
     ("3p-5h", "Other 5h"),
     ("3p-weekly", "Other Weekly"),
     ("tokenPlan", "Token Plan"),
+    ("unlimited", "Unlimited refill"),
+    ("window", "Unlimited refill"),
     ("freeRequests", "Free Requests"),
     ("webSearches", "Web Searches"),
     ("extraUsage", "Extra usage spent"),
@@ -226,6 +228,16 @@ pub fn title(_provider: &ProviderId, key: &str) -> String {
         .iter()
         .find(|(known, _)| *known == key)
         .map_or_else(|| humanise(key), |(_, title)| (*title).to_owned())
+}
+
+#[must_use]
+pub fn resource_title(provider: &ProviderId, resource: &Resource) -> String {
+    resource
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map_or_else(|| title(provider, &resource.key), str::to_owned)
 }
 
 #[must_use]

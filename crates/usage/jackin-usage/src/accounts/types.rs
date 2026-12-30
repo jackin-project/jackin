@@ -108,10 +108,11 @@ pub enum UsageProvider {
     OpenAiPlatform,
     #[serde(rename = "google-cloud-billing")]
     GoogleCloudBilling,
+    Boundless,
 }
 
 impl UsageProvider {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Claude,
         Self::ChatGpt,
         Self::Muse,
@@ -125,6 +126,7 @@ impl UsageProvider {
         Self::OpenRouter,
         Self::OpenAiPlatform,
         Self::GoogleCloudBilling,
+        Self::Boundless,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -142,6 +144,7 @@ impl UsageProvider {
             Self::OpenRouter => "openrouter",
             Self::OpenAiPlatform => "openai-platform",
             Self::GoogleCloudBilling => "google-cloud-billing",
+            Self::Boundless => "boundless",
         }
     }
 
@@ -170,7 +173,8 @@ impl UsageProvider {
             | Self::Mimo
             | Self::Antigravity
             | Self::OpenCode
-            | Self::OpenRouter => AcquisitionMode::PolledApi,
+            | Self::OpenRouter
+            | Self::Boundless => AcquisitionMode::PolledApi,
         }
     }
 }
@@ -229,15 +233,15 @@ impl CandidateIdentity {
         provider: UsageProvider,
     ) -> Result<(&'static str, Option<&str>), ConnectionError> {
         use UsageProvider::{
-            Antigravity, ChatGpt, Claude, GoogleCloudBilling, Grok, Kimi, Mimo, MiniMax, Muse,
-            OpenAiPlatform, OpenCode, OpenRouter, Zai,
+            Antigravity, Boundless, ChatGpt, Claude, GoogleCloudBilling, Grok, Kimi, Mimo, MiniMax,
+            Muse, OpenAiPlatform, OpenCode, OpenRouter, Zai,
         };
         match (self, provider) {
             (
                 Self::OAuth(id),
                 Claude | ChatGpt | Muse | Grok | OpenCode | Kimi | MiniMax | Antigravity,
             ) => Ok(("oauth", id.as_deref().filter(|id| !id.is_empty()))),
-            (Self::ApiKey(key), Zai | OpenRouter | Mimo | MiniMax | Kimi) => {
+            (Self::ApiKey(key), Zai | OpenRouter | Mimo | MiniMax | Kimi | Boundless) => {
                 Ok(("key", Some(&key.0)))
             }
             (Self::BrowserSnapshot(id), OpenAiPlatform) => {

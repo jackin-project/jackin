@@ -134,6 +134,28 @@ pub(crate) fn export_detail_lines(
                     }
                 }
             }
+            crate::accounts::UsageProvider::Boundless => {
+                if let Some(region) = region {
+                    let name = match region {
+                        "us" => "United States",
+                        "eu" => "Europe",
+                        other => other,
+                    };
+                    lines.push(format!("Region · {name}"));
+                }
+                if let Some(status) = data["plan_status"].as_str() {
+                    lines.push(format!("Plan status · {status}"));
+                }
+                if let Some(overage) = data["overage"].as_bool() {
+                    lines.push(format!("Overage · {}", if overage { "On" } else { "Off" }));
+                }
+                if let Some(team) = data["team_credits"].as_f64() {
+                    lines.push(format!(
+                        "Team credits · {}",
+                        text::credits_amount(team, data["currency"].as_str())
+                    ));
+                }
+            }
             _ => {}
         }
         if let Some(plan) = data.get("plan").and_then(Value::as_str) {

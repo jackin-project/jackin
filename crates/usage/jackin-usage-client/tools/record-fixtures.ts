@@ -107,9 +107,10 @@ rerun the recording, which converges (pass --allow-profile-change again if the p
 changed), before committing.
 
 Regenerating the fixtures:
-  1. Run on a machine whose jackin holds the pinned profile: 20 accounts across 13
-     providers (4 claude, 3 codex, 3 openai-platform), 17 spend rows, 13 reset grants,
-     3 accounts with history. tests/decode.rs, tests/values.rs and tests/drift.rs pin it.
+  1. Run on a machine whose jackin holds the pinned profile: 21 accounts across 14
+     providers (4 claude, 3 codex, 3 openai-platform, 1 boundless), 17 spend rows,
+     13 reset grants, 3 accounts with history. tests/decode.rs, tests/values.rs and
+     tests/drift.rs pin it.
   2. JACKIN_BIN=<path to jackin> bun tools/record-fixtures.ts
   3. The tool refuses to write when the shape of the recording differs from the committed
      fixtures, and when no committed snapshot.json with accounts exists. Change the profile
@@ -142,6 +143,7 @@ const DERIVED_TEXT = {
 
 const PROVIDER_IDS = [
   "antigravity",
+  "boundless",
   "claude",
   "codex",
   "google-cloud-billing",
@@ -157,6 +159,7 @@ const PROVIDER_IDS = [
 ];
 
 const PROVIDER_NAMES = [
+  "Boundless",
   "Claude",
   "Google AI",
   "Google Cloud",
@@ -185,6 +188,8 @@ const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
     "GLM Coding Max",
     "Go Plus",
     "Google AI Ultra",
+    "Max Unlimited",
+    "Mega Unlimited",
     "Muse Code Max",
     "Pay-as-you-go",
     "Pro 200",
@@ -342,12 +347,16 @@ const EXTRA_FIELDS: Extras = {
   authMethod: "text",
   auto_renew: "bool",
   claw_enabled: "bool",
+  currency: "text",
   model: "text",
   oldest_reset_at: "timestamp",
+  overage: "bool",
   period_start: "timestamp",
+  plan_status: "text",
   project: "text",
   region: "text",
   spare: "bool",
+  team_credits: "amount",
   window: "text",
 };
 
@@ -367,6 +376,7 @@ const METRICS: ReadonlySet<string> = new Set([
 const RESOURCES: ReadonlySet<string> = new Set([
   "3p-5h",
   "3p-weekly",
+  "balance",
   "cloudCredits",
   "credits",
   "extraUsage",
@@ -383,8 +393,10 @@ const RESOURCES: ReadonlySet<string> = new Set([
   "rateLimitResets",
   "session",
   "tokenPlan",
+  "unlimited",
   "webSearches",
   "weekly",
+  "window",
 ]);
 
 const EMAIL_PATH = "accounts.account.email";

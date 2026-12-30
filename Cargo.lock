@@ -2931,6 +2931,7 @@ dependencies = [
  "jackin-core",
  "jackin-darwin-acl",
  "jackin-testkit",
+ "jackin-usage-provider-boundless",
  "jackin-usage-provider-claude",
  "jackin-usage-provider-codex",
  "jackin-usage-provider-core",
@@ -2977,6 +2978,13 @@ dependencies = [
  "tokio-util",
  "unicode-general-category",
  "uuid",
+]
+
+[[package]]
+name = "jackin-usage-provider-boundless"
+version = "0.1.0"
+dependencies = [
+ "jackin-usage-provider-core",
 ]
 
 [[package]]

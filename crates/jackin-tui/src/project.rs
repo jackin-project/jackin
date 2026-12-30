@@ -79,6 +79,7 @@ pub struct ProjectInput<'a> {
 pub fn provider(provider: CoreProvider) -> Option<Provider> {
     Some(match provider {
         CoreProvider::Amp => Provider::Amp,
+        CoreProvider::Boundless => return None,
         CoreProvider::Antigravity => Provider::Antigravity,
         CoreProvider::Claude => Provider::Anthropic,
         CoreProvider::Codex => Provider::OpenAi,
@@ -899,8 +900,12 @@ mod tests {
 
     #[test]
     fn provider_maps_all_core_providers() {
-        assert_eq!(CoreProvider::ALL.len(), 14);
+        assert_eq!(CoreProvider::ALL.len(), 15);
         for core in CoreProvider::ALL {
+            if core == CoreProvider::Boundless {
+                assert!(provider(core).is_none());
+                continue;
+            }
             let console = provider(core).expect("provider");
             assert_eq!(core_provider(console), core);
         }

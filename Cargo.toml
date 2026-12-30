@@ -12,6 +12,7 @@ members = [
   "crates/jackin-tui",
   "crates/usage/jackin-usage",
   "crates/usage/jackin-usage-client",
+  "crates/usage/jackin-usage-provider-boundless",
   "crates/usage/jackin-usage-provider-claude",
   "crates/usage/jackin-usage-provider-codex",
   "crates/usage/jackin-usage-provider-core",
@@ -45,6 +46,7 @@ jackin-testkit = { path = "crates/jackin-testkit", version = "0.1.0" }
 jackin-tui = { path = "crates/jackin-tui", version = "0.1.0" }
 jackin-usage = { path = "crates/usage/jackin-usage", version = "0.1.0" }
 jackin-usage-client = { path = "crates/usage/jackin-usage-client", version = "0.1.0" }
+jackin-usage-provider-boundless = { path = "crates/usage/jackin-usage-provider-boundless", version = "0.1.0" }
 jackin-usage-provider-claude = { path = "crates/usage/jackin-usage-provider-claude", version = "0.1.0" }
 jackin-usage-provider-codex = { path = "crates/usage/jackin-usage-provider-codex", version = "0.1.0" }
 jackin-usage-provider-core = { path = "crates/usage/jackin-usage-provider-core", version = "0.1.0" }

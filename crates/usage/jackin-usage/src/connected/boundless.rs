@@ -1,0 +1,105 @@
+// SPDX-FileCopyrightText: 2026 Alexey Zhokhov
+// SPDX-License-Identifier: Apache-2.0
+
+use jackin_usage_provider_boundless::{FALLBACK_WINDOW_ID, FALLBACK_WINDOW_LABEL, Region, read};
+use jackin_usage_provider_core::{Http, ProviderError};
+use serde_json::{Map, Value, json};
+
+use crate::view::observed::{Fact, confirm};
+
+fn unique_key(resources: &Map<String, Value>, base: &str) -> String {
+    if !resources.contains_key(base) {
+        return base.to_owned();
+    }
+    let mut suffix = 2;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !resources.contains_key(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+pub(super) async fn read_snapshot(
+    http: &Http,
+    region: Region,
+    key: &str,
+) -> Result<Value, ProviderError> {
+    let usage = read(http, region, key).await?;
+    let mut resources = Map::new();
+    for account in &usage.accounts {
+        for window in &account.windows {
+            let base = window.id.trim();
+            let base = if base.is_empty() {
+                FALLBACK_WINDOW_ID
+            } else {
+                base
+            };
+            let id = unique_key(&resources, base);
+            let used = window.used_percent;
+            let label = if window.label.trim().is_empty() {
+                FALLBACK_WINDOW_LABEL
+            } else {
+                window.label.trim()
+            };
+            let mut resource = json!({
+                "kind": "consumption",
+                "unit": "percent",
+                "used": used,
+                "limit": 100.0,
+                "remaining": (100.0 - used).clamp(0.0, 100.0),
+                "label": label,
+            });
+            if let Some(deadline) = usage.credits.plan.as_ref().and_then(|plan| plan.period_end) {
+                resource["resets_at"] = json!(deadline);
+            }
+            resources.insert(id, resource);
+        }
+    }
+    let balance = usage.credits.balance;
+    if !balance.is_zero() {
+        let id = unique_key(&resources, "balance");
+        resources.insert(
+            id,
+            json!({
+                "kind": "balance",
+                "unit": usage.credits.currency.to_ascii_lowercase(),
+                "currency": usage.credits.currency.clone(),
+                "exponent": 2,
+                "available": usage.credits.balance_minor()?,
+                "label": "Balance",
+            }),
+        );
+    }
+    let mut snapshot = json!({
+        "region": region.as_str(),
+        "authMethod": "key",
+        "currency": usage.credits.currency,
+        "resources": resources,
+    });
+    if let Some(plan) = &usage.credits.plan {
+        if let Some(name) = &plan.name {
+            snapshot["plan"] = json!(name);
+            confirm(&mut snapshot, Fact::Plan);
+        }
+        if let Some(status) = &plan.status {
+            snapshot["plan_status"] = json!(status);
+        }
+        if let Some(overage) = plan.overage {
+            snapshot["overage"] = json!(overage);
+        }
+        if let Some(team_credits) = plan.team_credits {
+            snapshot["team_credits"] = json!(team_credits.to_f64());
+        }
+    }
+    if snapshot["plan"].is_null()
+        && let Some(label) = usage
+            .accounts
+            .iter()
+            .find_map(|account| account.label.as_ref())
+    {
+        snapshot["plan"] = json!(label);
+    }
+    Ok(snapshot)
+}

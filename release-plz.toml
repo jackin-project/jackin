@@ -46,6 +46,10 @@ name = "jackin-usage-client"
 release = false
 
 [[package]]
+name = "jackin-usage-provider-boundless"
+release = false
+
+[[package]]
 name = "jackin-usage-provider-claude"
 release = false
 

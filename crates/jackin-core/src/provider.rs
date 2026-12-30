@@ -15,6 +15,7 @@ pub fn omp_host_store_display() -> String {
 pub enum Provider {
     Amp,
     Antigravity,
+    Boundless,
     Claude,
     Codex,
     Gemini,
@@ -30,9 +31,10 @@ pub enum Provider {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 14] = [
+    pub const ALL: [Provider; 15] = [
         Provider::Amp,
         Provider::Antigravity,
+        Provider::Boundless,
         Provider::Claude,
         Provider::Codex,
         Provider::Gemini,
@@ -53,6 +55,7 @@ impl Provider {
         match self {
             Provider::Amp => "amp",
             Provider::Antigravity => "antigravity",
+            Provider::Boundless => "boundless",
             Provider::Claude => "claude",
             Provider::Codex => "codex",
             Provider::Gemini => "gemini",
@@ -83,6 +86,7 @@ impl Provider {
             Provider::Gemini => Some("oauth_creds.json"),
             Provider::Kimi => Some("credentials/kimi-code.json"),
             Provider::Antigravity
+            | Provider::Boundless
             | Provider::Hermes
             | Provider::Minimax
             | Provider::Mimo

@@ -175,6 +175,11 @@ pub fn money(value: f64, currency: Currency) -> String {
     format!("{} {}", decimal(value, true), currency.as_str())
 }
 
+pub fn credits_amount(value: f64, currency: Option<&str>) -> String {
+    let currency = currency.and_then(Currency::new).unwrap_or(Currency::USD);
+    format!("{value:.2} {}", currency.as_str())
+}
+
 fn unit_word(unit: Unit) -> Option<&'static str> {
     match unit {
         Unit::Credits => Some("credits"),
@@ -440,6 +445,8 @@ fn region_display(region: &str) -> &str {
         "global" => "Global",
         "sgp" => "Singapore",
         "ams" => "Amsterdam",
+        "us" => "United States",
+        "eu" => "Europe",
         other => other,
     }
 }

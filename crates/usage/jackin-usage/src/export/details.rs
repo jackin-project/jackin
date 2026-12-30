@@ -187,7 +187,14 @@ fn enrich(usage: &mut Value, data: &Value) {
     };
     root.extend(fields(
         data,
-        &["project", "region", "authMethod", "label"],
+        &[
+            "project",
+            "region",
+            "authMethod",
+            "label",
+            "plan_status",
+            "currency",
+        ],
         Value::is_string,
     ));
     root.extend(fields(
@@ -197,10 +204,12 @@ fn enrich(usage: &mut Value, data: &Value) {
             "auto_renew",
             "claw_enabled",
             "balanceAlertsEnabled",
+            "overage",
         ],
         Value::is_boolean,
     ));
     root.extend(fields(data, &["period_start"], Value::is_i64));
+    root.extend(fields(data, &["team_credits"], Value::is_number));
     if let Some(items) = data["resets"].as_array() {
         root.insert(
             "resets".into(),

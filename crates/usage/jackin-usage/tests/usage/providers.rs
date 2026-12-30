@@ -9,6 +9,7 @@ use crate::support::{
     T0, TestResult, UsageHarness, Want, account, assert_windows, env_source, guard, unavailable,
 };
 
+mod boundless;
 mod claude;
 mod codex;
 mod grok;
@@ -34,6 +35,7 @@ pub(crate) async fn cases() -> Result<Vec<Case>, Box<dyn std::error::Error>> {
     Ok(vec![
         claude::case().await?,
         codex::case().await?,
+        boundless::case().await?,
         grok::case().await?,
         kimi::case().await?,
         minimax::case().await?,

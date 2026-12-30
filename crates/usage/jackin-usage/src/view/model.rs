@@ -254,6 +254,9 @@ pub enum Fact {
     GoogleProject(String),
     KeyType(String),
     PeriodStart(Timestamp),
+    PlanStatus(String),
+    Overage(bool),
+    TeamCredits(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

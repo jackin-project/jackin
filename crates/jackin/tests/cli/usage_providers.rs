@@ -111,7 +111,8 @@ async fn json_adds_the_info_array_and_keeps_the_provider_keys() -> TestResult {
                 "opencode",
                 "openrouter",
                 "openai-platform",
-                "google-cloud-billing"
+                "google-cloud-billing",
+                "boundless"
             ]
         );
         assert!(!data.to_string().to_lowercase().contains("code assist"));

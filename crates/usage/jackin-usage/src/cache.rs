@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use jackin_core::{
-    CredentialSource, FileMode, FsError, HostPath, PollError, PollPlan, RegularFileProblem,
-    RepoPath, hold_lock, lock_path, write_atomic_locked,
+    AccountRegion, CredentialSource, FileMode, FsError, HostPath, PollError, PollPlan,
+    RegularFileProblem, RepoPath, hold_lock, lock_path, write_atomic_locked,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -241,6 +241,10 @@ pub(crate) fn fingerprint(
         ),
     };
     let mut text = format!("{}\0{source}", account.provider.as_str());
+    if let Some(region) = account.region.filter(|region| *region != AccountRegion::Us) {
+        text.push_str("\0region:");
+        text.push_str(region.as_str());
+    }
     if let Some(identity) = identity {
         text.push_str("\0identity:");
         text.push_str(identity);
@@ -255,4 +259,31 @@ pub(crate) fn fingerprint(
         .flat_map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]])
         .map(char::from)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fingerprint;
+    use crate::request::UsageAccount;
+    use jackin_core::{AccountName, AccountRegion, CredentialSource, EnvName, Provider};
+
+    fn account(region: Option<AccountRegion>) -> UsageAccount {
+        UsageAccount {
+            name: AccountName::parse("boundless").expect("the account name"),
+            provider: Provider::Boundless,
+            region,
+            credential: CredentialSource::Env {
+                var: EnvName::parse("BOUNDLESS_API_KEY").expect("the environment name"),
+            },
+        }
+    }
+
+    #[test]
+    fn boundless_region_changes_the_cache_fingerprint() {
+        let us = fingerprint(&account(Some(AccountRegion::Us)), None, None);
+        let eu = fingerprint(&account(Some(AccountRegion::Eu)), None, None);
+        let default = fingerprint(&account(None), None, None);
+        assert_ne!(us, eu);
+        assert_eq!(us, default);
+    }
 }

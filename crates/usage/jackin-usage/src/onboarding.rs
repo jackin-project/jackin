@@ -336,6 +336,7 @@ fn core_provider(provider: UsageProvider) -> Result<Provider, ProviderError> {
         U::Zai => Provider::Zai,
         U::OpenCode => Provider::Opencode,
         U::OpenRouter => Provider::Openrouter,
+        U::Boundless => Provider::Boundless,
         U::OpenAiPlatform | U::GoogleCloudBilling => {
             return Err(ProviderError::Unsupported(
                 "this account is updated from a browser snapshot, not a provider sign-in",
@@ -691,7 +692,7 @@ impl OwnedLogin {
     ) -> Result<Candidate, LoginError> {
         use UsageProvider as U;
         let saved = if let Some(id) =
-            replace.filter(|_| matches!(provider, U::Kimi | U::MiniMax | U::Mimo))
+            replace.filter(|_| matches!(provider, U::Kimi | U::MiniMax | U::Mimo | U::Boundless))
         {
             self.with_registry(|db| db.snapshots())
                 .await?
@@ -745,7 +746,7 @@ impl OwnedLogin {
         }
         if matches!(
             provider,
-            U::Zai | U::OpenRouter | U::Mimo | U::MiniMax | U::Kimi
+            U::Zai | U::OpenRouter | U::Mimo | U::MiniMax | U::Kimi | U::Boundless
         ) {
             return self.key_candidate(provider, region, prompts).await;
         }
@@ -1366,7 +1367,7 @@ impl OwnedLogin {
             snap
         } else if matches!(
             account.provider,
-            U::Zai | U::OpenRouter | U::Mimo | U::MiniMax | U::Kimi
+            U::Zai | U::OpenRouter | U::Mimo | U::MiniMax | U::Kimi | U::Boundless
         ) {
             let (method, key) = KeyConnection::decode(core_provider(account.provider)?, &bytes)?;
             let http = self.http(account.provider).await?;

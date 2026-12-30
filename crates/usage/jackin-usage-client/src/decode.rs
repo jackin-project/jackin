@@ -249,9 +249,11 @@ fn usage_of(
         resources: resources
             .into_iter()
             .map(|(key, reading)| {
+                let (label, reading) = self::reading(reading)?;
                 Ok(Resource {
                     key,
-                    reading: self::reading(reading)?,
+                    label,
+                    reading,
                 })
             })
             .collect::<Decoded<_>>()?,
@@ -312,12 +314,13 @@ macro_rules! measure {
     }};
 }
 
-fn reading(wire: wire::Reading) -> Decoded<Reading> {
+fn reading(wire: wire::Reading) -> Decoded<(Option<String>, Reading)> {
     let wire = match wire {
         wire::Reading::Known(fields) => *fields,
-        wire::Reading::Unknown { kind } => return Ok(Reading::Unknown { kind }),
+        wire::Reading::Unknown { kind } => return Ok((None, Reading::Unknown { kind })),
     };
-    Ok(match wire.kind {
+    let label = wire.label.as_deref().and_then(shown);
+    let reading = match wire.kind {
         wire::Kind::Consumption => Reading::Consumption(measure!(Consumption, wire)),
         wire::Kind::Quota => Reading::Quota(measure!(Quota, wire)),
         wire::Kind::Balance => Reading::Balance(measure!(Balance, wire)),
@@ -325,12 +328,13 @@ fn reading(wire: wire::Reading) -> Decoded<Reading> {
         wire::Kind::Offer => Reading::Offer(Offer {
             unit: wire.unit,
             state: wire.state,
-            label: wire.label.as_deref().and_then(shown),
+            label: label.clone(),
             detail: wire.detail,
             value: number_opt(wire.value)?,
             expires_at: expiries(wire.expires_at),
         }),
-    })
+    };
+    Ok((label, reading))
 }
 
 fn spend(wire: wire::Spend) -> Decoded<SpendPriority> {

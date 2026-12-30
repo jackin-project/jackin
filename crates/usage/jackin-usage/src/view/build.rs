@@ -39,6 +39,7 @@ const TABLE: &[(&str, &str, Role)] = &[
     ("monthlyTotal", "Monthly total", Role::Overall),
     ("monthlyCode", "Monthly code", Role::Overall),
     ("tokenPlan", "Token Plan", Role::Overall),
+    ("unlimited", "Unlimited refill", Role::Overall),
     ("freeRequests", "Free requests", Role::Overall),
     ("general/interval", "General 5h", Role::Overall),
     ("general/weekly", "General weekly", Role::Overall),
@@ -611,7 +612,7 @@ fn identify(key: &str, resource: &Value) -> (String, Role) {
     if let Some((_, name, role)) = TABLE.iter().find(|(known, _, _)| *known == key) {
         return ((*name).to_owned(), *role);
     }
-    let role = if key.starts_with("general/") {
+    let role = if key == "window" || key.starts_with("general/") {
         Role::Overall
     } else if key.starts_with("spark")
         || key.starts_with("3p-")
@@ -1090,6 +1091,14 @@ fn facts(body: &Value) -> Vec<Fact> {
             .as_i64()
             .map(|at| Fact::PeriodStart(Timestamp(at))),
     );
+    facts.extend(text("plan_status").map(Fact::PlanStatus));
+    facts.extend(body["overage"].as_bool().map(Fact::Overage));
+    facts.extend(body["team_credits"].as_f64().map(|amount| {
+        Fact::TeamCredits(crate::view::text::credits_amount(
+            amount,
+            body["currency"].as_str(),
+        ))
+    }));
     facts
 }
 
@@ -1254,4 +1263,18 @@ fn duplicates(groups: &[ProviderGroup]) -> Vec<Attention> {
         }
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{Role, identify};
+
+    #[test]
+    fn a_fallback_window_keeps_its_label_and_stays_an_overall_meter() {
+        let (name, role) = identify("window", &json!({"label": "Weekly refill"}));
+        assert_eq!(name, "Weekly refill");
+        assert_eq!(role, Role::Overall);
+    }
 }

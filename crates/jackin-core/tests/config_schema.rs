@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use jackin_core::{
-    Account, AccountName, Agent, CodexAuthMode, Config, ConfigEdit, ConfigError, CredentialSource,
-    EnvName, GatewayEntry, GatewayName, HostPath, Platform, Provider, RoleName, RoleRev,
-    RoleSource, RoleUrl, WorkspaceName,
+    Account, AccountName, AccountRegion, Agent, CodexAuthMode, Config, ConfigEdit, ConfigError,
+    CredentialSource, EnvName, GatewayEntry, GatewayName, HostPath, Platform, Provider, RoleName,
+    RoleRev, RoleSource, RoleUrl, WorkspaceName,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1220,4 +1220,23 @@ fn a_config_naming_the_removed_cursor_provider_fails_like_any_unknown_provider()
     let message = error.to_string();
     assert!(message.contains("expected one of"), "{message}");
     assert!(message.contains("accounts.editor.provider"), "{message}");
+}
+
+#[test]
+fn boundless_region_parses_renders_and_rejects_non_boundless_accounts() -> TestResult {
+    let text = "[accounts.eu]\nprovider = \"boundless\"\nregion = \"eu\"\ncredential = { source = \"env\", var = \"BOUNDLESS_API_KEY\" }\n";
+    let config = Config::parse(text)?;
+    let account = config
+        .account(&AccountName::parse("eu")?)
+        .ok_or("eu account")?;
+    assert_eq!(account.region(), Some(AccountRegion::Eu));
+    let rendered = config.render();
+    assert!(rendered.contains("region = \"eu\""), "{rendered}");
+    assert_eq!(Config::parse(&rendered)?, config);
+    let error = Config::parse(
+        "[accounts.c]\nprovider = \"claude\"\nregion = \"eu\"\ncredential = { source = \"env\", var = \"K\" }\n",
+    )
+    .expect_err("region applies only to boundless");
+    assert!(error.to_string().contains("accounts.c.region"), "{error}");
+    Ok(())
 }

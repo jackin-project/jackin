@@ -895,6 +895,35 @@
           }
         }
       }
+    },
+    {
+      "account": {
+        "email": null,
+        "id": "00000000-0000-4000-8000-000000000025",
+        "label": "account-11",
+        "provider": "boundless"
+      },
+      "acquisition": "polled_api",
+      "freshness": "stale",
+      "stale": true,
+      "fetched_at": 1796870239,
+      "expires_at": 1796870839,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "plan": "Team",
+        "resources": {
+          "balance": {
+            "available": 2550,
+            "currency": "USD",
+            "exponent": 2,
+            "kind": "balance",
+            "label": "text-3",
+            "unit": "usd"
+          }
+        }
+      }
     }
   ],
   "spend_priority": [
@@ -909,26 +938,26 @@
       "kind": "quota_window",
       "provider": "Claude",
       "account": "user6@example.com",
-      "spendable": "text-3",
-      "deadline": "text-4",
+      "spendable": "text-4",
+      "deadline": "text-5",
       "deadline_at": 1796921999,
-      "run": "text-5",
-      "recommendation": "text-6",
+      "run": "text-6",
+      "recommendation": "text-7",
       "required_pct_per_hour": 3.37,
       "steps": [
         {
           "kind": "quota_window",
-          "spendable": "text-3",
-          "deadline": "text-4",
+          "spendable": "text-4",
+          "deadline": "text-5",
           "deadline_at": 1796921999,
-          "recommendation": "text-6"
+          "recommendation": "text-7"
         },
         {
           "kind": "expiring_balance",
-          "spendable": "text-7",
-          "deadline": "text-8",
+          "spendable": "text-8",
+          "deadline": "text-9",
           "deadline_at": 1797267600,
-          "recommendation": "text-9"
+          "recommendation": "text-10"
         }
       ]
     },
@@ -943,33 +972,33 @@
       "kind": "reset_credit",
       "provider": "Claude",
       "account": "user2@example.com",
-      "spendable": "text-10",
-      "deadline": "text-11",
+      "spendable": "text-11",
+      "deadline": "text-12",
       "deadline_at": 1796940000,
-      "run": "text-12",
-      "recommendation": "text-13",
+      "run": "text-13",
+      "recommendation": "text-14",
       "required_pct_per_hour": 0.05,
       "steps": [
         {
           "kind": "quota_window",
-          "spendable": "text-10",
-          "deadline": "text-14",
+          "spendable": "text-11",
+          "deadline": "text-15",
           "deadline_at": 1797188400,
-          "recommendation": "text-13"
+          "recommendation": "text-14"
         },
         {
           "kind": "reset_credit",
-          "spendable": "text-15",
-          "deadline": "text-11",
+          "spendable": "text-16",
+          "deadline": "text-12",
           "deadline_at": 1796940000,
-          "recommendation": "text-16"
+          "recommendation": "text-17"
         },
         {
           "kind": "expiring_balance",
-          "spendable": "text-17",
-          "deadline": "text-18",
+          "spendable": "text-18",
+          "deadline": "text-19",
           "deadline_at": 1799168400,
-          "recommendation": "text-19"
+          "recommendation": "text-20"
         }
       ]
     },
@@ -984,33 +1013,33 @@
       "kind": "reset_credit",
       "provider": "Claude",
       "account": "user1@example.com",
-      "spendable": "text-20",
-      "deadline": "text-11",
+      "spendable": "text-21",
+      "deadline": "text-12",
       "deadline_at": 1796940000,
-      "run": "text-12",
-      "recommendation": "text-13",
+      "run": "text-13",
+      "recommendation": "text-14",
       "required_pct_per_hour": 1.79,
       "steps": [
         {
           "kind": "quota_window",
-          "spendable": "text-20",
-          "deadline": "text-21",
+          "spendable": "text-21",
+          "deadline": "text-22",
           "deadline_at": 1796972400,
-          "recommendation": "text-13"
+          "recommendation": "text-14"
         },
         {
           "kind": "reset_credit",
-          "spendable": "text-15",
-          "deadline": "text-11",
+          "spendable": "text-16",
+          "deadline": "text-12",
           "deadline_at": 1796940000,
-          "recommendation": "text-16"
+          "recommendation": "text-17"
         },
         {
           "kind": "expiring_balance",
-          "spendable": "text-22",
-          "deadline": "text-23",
+          "spendable": "text-23",
+          "deadline": "text-24",
           "deadline_at": 1799082000,
-          "recommendation": "text-24"
+          "recommendation": "text-25"
         }
       ]
     },
@@ -1025,11 +1054,11 @@
       "kind": "quota_window",
       "provider": "MiMo",
       "account": "default",
-      "spendable": "text-25",
-      "deadline": "text-26",
+      "spendable": "text-26",
+      "deadline": "text-27",
       "deadline_at": 1797033599,
-      "run": "text-27",
-      "recommendation": "text-28",
+      "run": "text-28",
+      "recommendation": "text-29",
       "required_pct_per_hour": 1.02
     },
     {
@@ -1043,11 +1072,11 @@
       "kind": "reset_credit",
       "provider": "OpenAI",
       "account": "user1@example.com",
-      "spendable": "text-29",
-      "deadline": "text-30",
+      "spendable": "text-30",
+      "deadline": "text-31",
       "deadline_at": 1797113965,
-      "run": "text-27",
-      "recommendation": "text-31"
+      "run": "text-28",
+      "recommendation": "text-32"
     },
     {
       "rank": 3,
@@ -1060,11 +1089,11 @@
       "kind": "reset_credit",
       "provider": "OpenAI",
       "account": "user2@example.com",
-      "spendable": "text-29",
-      "deadline": "text-30",
+      "spendable": "text-30",
+      "deadline": "text-31",
       "deadline_at": 1797115427,
-      "run": "text-27",
-      "recommendation": "text-31"
+      "run": "text-28",
+      "recommendation": "text-32"
     },
     {
       "rank": 4,
@@ -1077,26 +1106,26 @@
       "kind": "quota_window",
       "provider": "Z.AI",
       "account": "default",
-      "spendable": "text-32",
-      "deadline": "text-33",
+      "spendable": "text-33",
+      "deadline": "text-34",
       "deadline_at": 1797176991,
-      "run": "text-34",
-      "recommendation": "text-6",
+      "run": "text-35",
+      "recommendation": "text-7",
       "required_pct_per_hour": 0.98,
       "steps": [
         {
           "kind": "quota_window",
-          "spendable": "text-32",
-          "deadline": "text-33",
+          "spendable": "text-33",
+          "deadline": "text-34",
           "deadline_at": 1797176991,
-          "recommendation": "text-6"
+          "recommendation": "text-7"
         },
         {
           "kind": "reset_credit",
-          "spendable": "text-15",
-          "deadline": "text-35",
+          "spendable": "text-16",
+          "deadline": "text-36",
           "deadline_at": 1797955199,
-          "recommendation": "text-36"
+          "recommendation": "text-37"
         }
       ]
     },
@@ -1111,26 +1140,26 @@
       "kind": "quota_window",
       "provider": "Google AI",
       "account": "user4@example.com",
-      "spendable": "text-37",
-      "deadline": "text-38",
+      "spendable": "text-38",
+      "deadline": "text-39",
       "deadline_at": 1797192631,
-      "run": "text-34",
-      "recommendation": "text-28",
+      "run": "text-35",
+      "recommendation": "text-29",
       "required_pct_per_hour": 0.89,
       "steps": [
         {
           "kind": "quota_window",
-          "spendable": "text-37",
-          "deadline": "text-38",
+          "spendable": "text-38",
+          "deadline": "text-39",
           "deadline_at": 1797192631,
-          "recommendation": "text-28"
+          "recommendation": "text-29"
         },
         {
           "kind": "quota_window",
-          "spendable": "text-39",
-          "deadline": "text-40",
+          "spendable": "text-40",
+          "deadline": "text-41",
           "deadline_at": 1797454423,
-          "recommendation": "text-41"
+          "recommendation": "text-42"
         }
       ]
     },
@@ -1145,11 +1174,11 @@
       "kind": "quota_window",
       "provider": "OpenCode",
       "account": "user1@example.com",
-      "spendable": "text-42",
-      "deadline": "text-43",
+      "spendable": "text-43",
+      "deadline": "text-44",
       "deadline_at": 1797206400,
-      "run": "text-34",
-      "recommendation": "text-28",
+      "run": "text-35",
+      "recommendation": "text-29",
       "required_pct_per_hour": 0.95
     },
     {
@@ -1163,11 +1192,11 @@
       "kind": "quota_window",
       "provider": "Muse",
       "account": "user1@example.com",
-      "spendable": "text-44",
-      "deadline": "text-43",
+      "spendable": "text-45",
+      "deadline": "text-44",
       "deadline_at": 1797206400,
-      "run": "text-34",
-      "recommendation": "text-28",
+      "run": "text-35",
+      "recommendation": "text-29",
       "required_pct_per_hour": 0.94
     },
     {
@@ -1181,11 +1210,11 @@
       "kind": "quota_window",
       "provider": "Kimi",
       "account": "default",
-      "spendable": "text-45",
-      "deadline": "text-46",
+      "spendable": "text-46",
+      "deadline": "text-47",
       "deadline_at": 1797258804,
-      "run": "text-34",
-      "recommendation": "text-47",
+      "run": "text-35",
+      "recommendation": "text-48",
       "required_pct_per_hour": 0.93
     },
     {
@@ -1199,25 +1228,25 @@
       "kind": "expiring_balance",
       "provider": "Claude",
       "account": "user5@example.com",
-      "spendable": "text-48",
-      "deadline": "text-8",
+      "spendable": "text-49",
+      "deadline": "text-9",
       "deadline_at": 1797267600,
-      "run": "text-12",
-      "recommendation": "text-49",
+      "run": "text-13",
+      "recommendation": "text-50",
       "steps": [
         {
           "kind": "expiring_balance",
-          "spendable": "text-48",
-          "deadline": "text-8",
+          "spendable": "text-49",
+          "deadline": "text-9",
           "deadline_at": 1797267600,
-          "recommendation": "text-49"
+          "recommendation": "text-50"
         },
         {
           "kind": "quota_window",
-          "spendable": "text-50",
-          "deadline": "text-51",
+          "spendable": "text-51",
+          "deadline": "text-52",
           "deadline_at": 1797425999,
-          "recommendation": "text-52"
+          "recommendation": "text-53"
         }
       ]
     },
@@ -1232,11 +1261,11 @@
       "kind": "quota_window",
       "provider": "Grok",
       "account": "default",
-      "spendable": "text-53",
-      "deadline": "text-54",
+      "spendable": "text-54",
+      "deadline": "text-55",
       "deadline_at": 1797342424,
-      "run": "text-12",
-      "recommendation": "text-47",
+      "run": "text-13",
+      "recommendation": "text-48",
       "required_pct_per_hour": 0.76
     },
     {
@@ -1250,11 +1279,11 @@
       "kind": "quota_window",
       "provider": "MiniMax",
       "account": "default",
-      "spendable": "text-53",
-      "deadline": "text-55",
+      "spendable": "text-54",
+      "deadline": "text-56",
       "deadline_at": 1797449394,
-      "run": "text-12",
-      "recommendation": "text-41",
+      "run": "text-13",
+      "recommendation": "text-42",
       "required_pct_per_hour": 0.62
     },
     {
@@ -1267,12 +1296,12 @@
       "available_at": 1796875352,
       "kind": "expiring_balance",
       "provider": "OpenAI API",
-      "account": "account-11",
-      "spendable": "text-56",
-      "deadline": "text-57",
+      "account": "account-12",
+      "spendable": "text-57",
+      "deadline": "text-58",
       "deadline_at": 1797489688,
-      "run": "text-12",
-      "recommendation": "text-58"
+      "run": "text-13",
+      "recommendation": "text-59"
     },
     {
       "rank": 7,
@@ -1284,12 +1313,12 @@
       "available_at": 1796875352,
       "kind": "expiring_balance",
       "provider": "OpenAI API",
-      "account": "account-12",
-      "spendable": "text-56",
-      "deadline": "text-59",
+      "account": "account-13",
+      "spendable": "text-57",
+      "deadline": "text-60",
       "deadline_at": 1799075035,
-      "run": "text-60",
-      "recommendation": "text-61"
+      "run": "text-61",
+      "recommendation": "text-62"
     },
     {
       "rank": 8,
@@ -1301,17 +1330,17 @@
       "available_at": 1796875352,
       "kind": "expiring_balance",
       "provider": "OpenAI API",
-      "account": "account-13",
-      "spendable": "text-62",
-      "deadline": "text-63",
+      "account": "account-14",
+      "spendable": "text-63",
+      "deadline": "text-64",
       "deadline_at": 1799386149,
-      "run": "text-60",
-      "recommendation": "text-64"
+      "run": "text-61",
+      "recommendation": "text-65"
     }
   ],
   "summary": {
-    "total": 20,
-    "refreshed": 16,
+    "total": 21,
+    "refreshed": 17,
     "skipped": 2,
     "failed": 2,
     "hubs_failed": 0

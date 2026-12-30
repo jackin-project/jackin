@@ -199,6 +199,7 @@ fn browser_snapshot_offers_and_balance_expiry_are_preserved_in_snapshot_and_deta
         json!({
             "platformCredits": {
                 "kind": "balance",
+                "label": "API credit balance",
                 "unit": "usd",
                 "currency": "USD",
                 "available": 20000.0,

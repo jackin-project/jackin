@@ -7,8 +7,8 @@ use jackin_usage_client::{
     Amount, Balance, ClientError, Consumption, ExtraUsageCap, ExtraUsageCapText, KeyType,
     KeyTypeText, Meter, MoneyText, Number, Offer, ProviderId, Quota, Reading, Snapshot, Status,
     UnixSeconds, balance_text, decode_details, decode_snapshot, extra_usage_cap_text,
-    is_fresh_session_window, key_type_text, meter, resource_order, starts_on_first_use, title,
-    visible_reset,
+    is_fresh_session_window, key_type_text, meter, resource_order, resource_title,
+    starts_on_first_use, title, visible_reset,
 };
 
 const USAGE: &[u8] = include_bytes!("fixtures/usage.json");
@@ -599,6 +599,8 @@ fn title_names_every_known_key_for_openusage_parity() -> Result<(), ClientError>
         ("3p-5h", "Other 5h"),
         ("3p-weekly", "Other Weekly"),
         ("tokenPlan", "Token Plan"),
+        ("unlimited", "Unlimited refill"),
+        ("window", "Unlimited refill"),
         ("freeRequests", "Free Requests"),
         ("webSearches", "Web Searches"),
         ("extraUsage", "Extra usage spent"),
@@ -1343,5 +1345,36 @@ fn visible_reset_preserves_active_past_non_antigravity_and_rolled_over_resets()
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn resource_title_prefers_a_transported_resource_label() -> Result<(), ClientError> {
+    let document = r#"{"schema":4,"generated_at":1,"accounts":[{"account":{"id":"00000000-0000-4000-8000-000000000001","provider":"boundless","label":"Mega"},"acquisition":"polled_api","freshness":"fresh","stale":false,"outcome":{"state":"ok"},"usage":{"resources":{"window":{"kind":"consumption","unit":"percent","used":10,"limit":100,"label":"Weekly refill"},"balance-2":{"kind":"balance","unit":"usd","currency":"USD","exponent":2,"available":2550,"label":"Balance"}}}}]}"#;
+    let snapshot = decode_snapshot(document.as_bytes())?;
+    let account = snapshot.accounts.first().ok_or_else(|| fail("account"))?;
+    let usage = account.usage.as_ref().ok_or_else(|| fail("usage"))?;
+    let window = usage
+        .resources
+        .iter()
+        .find(|resource| resource.key == "window")
+        .ok_or_else(|| fail("window resource"))?;
+    assert_eq!(window.label.as_deref(), Some("Weekly refill"));
+    assert_eq!(resource_title(&account.provider, window), "Weekly refill");
+    let balance = usage
+        .resources
+        .iter()
+        .find(|resource| resource.key == "balance-2")
+        .ok_or_else(|| fail("balance resource"))?;
+    assert_eq!(resource_title(&account.provider, balance), "Balance");
+    let unlabeled = jackin_usage_client::Resource {
+        key: window.key.clone(),
+        label: None,
+        reading: window.reading.clone(),
+    };
+    assert_eq!(
+        resource_title(&account.provider, &unlabeled),
+        "Unlimited refill"
+    );
     Ok(())
 }

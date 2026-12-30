@@ -6,9 +6,10 @@ use std::num::NonZeroU16;
 use std::path::Path;
 
 use super::{
-    Account, AllowedRoles, Config, ConfigError, CredentialSource, EnvTable, GatewayEntry, Hint,
-    HintKind, HintNote, HintRange, HintTime, HintUrl, HintZone, Hints, OrganizationMember,
-    Organizations, PlainEnvValue, RoleEntry, RoleSet, RoleSource, ScopedEnvName, Workspace,
+    Account, AccountRegion, AllowedRoles, Config, ConfigError, CredentialSource, EnvTable,
+    GatewayEntry, Hint, HintKind, HintNote, HintRange, HintTime, HintUrl, HintZone, Hints,
+    OrganizationMember, Organizations, PlainEnvValue, RoleEntry, RoleSet, RoleSource,
+    ScopedEnvName, Workspace,
 };
 use crate::agent::Agent;
 use crate::boundary::Timestamp;
@@ -212,10 +213,21 @@ fn read_accounts(
             continue;
         };
         let provider = entry.required_parsed("provider", provider_value, |message| message);
+        let parsed_region = entry.parsed("region", AccountRegion::parse, static_message);
+        let region = match (provider, parsed_region) {
+            (Some(Provider::Boundless), region) => region,
+            (Some(_), Some(_)) => {
+                entry.report_invalid("region", "expected a boundless account");
+                None
+            }
+            _ => None,
+        };
         let credential = read_credential(&mut entry);
         entry.finish();
         if let (Some(provider), Some(credential)) = (provider, credential) {
-            match Account::new(name.clone(), provider, credential) {
+            match Account::new(name.clone(), provider, credential)
+                .and_then(|account| account.with_region(region))
+            {
                 Ok(account) => {
                     out.insert(name, account);
                 }

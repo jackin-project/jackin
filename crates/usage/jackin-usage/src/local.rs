@@ -423,6 +423,11 @@ pub(super) fn classify_host(host: &str) -> Option<UsageProvider> {
         Some(UsageProvider::Mimo)
     } else if lower == "openrouter.ai" || lower.ends_with(".openrouter.ai") {
         Some(UsageProvider::OpenRouter)
+    } else if lower == "api.inference.boundless.network"
+        || lower == "api.eu.inference.boundless.network"
+        || lower.ends_with(".inference.boundless.network")
+    {
+        Some(UsageProvider::Boundless)
     } else if lower == "api.anthropic.com" {
         Some(UsageProvider::Claude)
     } else if lower == "api.openai.com" || lower == "chatgpt.com" {
@@ -443,6 +448,7 @@ pub(super) fn classify_provider_name(name: &str) -> Option<UsageProvider> {
         "minimax" => Some(UsageProvider::MiniMax),
         "mimo" => Some(UsageProvider::Mimo),
         "openrouter" => Some(UsageProvider::OpenRouter),
+        "boundless" => Some(UsageProvider::Boundless),
         "opencode" => Some(UsageProvider::OpenCode),
         "grok" | "xai" => Some(UsageProvider::Grok),
         "muse" => Some(UsageProvider::Muse),

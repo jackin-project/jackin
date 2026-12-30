@@ -80,6 +80,12 @@
       "id": "google-cloud-billing",
       "name": "Google Cloud",
       "status": "not_connected"
+    },
+    {
+      "account_count": 0,
+      "id": "boundless",
+      "name": "Boundless",
+      "status": "not_connected"
     }
   ]
 }

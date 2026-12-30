@@ -14,6 +14,7 @@ fn expected_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Amp => "amp",
         Provider::Antigravity => "antigravity",
+        Provider::Boundless => "boundless",
         Provider::Claude => "claude",
         Provider::Codex => "codex",
         Provider::Gemini => "gemini",
@@ -34,6 +35,7 @@ fn provider_all_lists_each_provider_once_with_one_spelling() -> TestResult {
     let names = [
         "amp",
         "antigravity",
+        "boundless",
         "claude",
         "codex",
         "gemini",

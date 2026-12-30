@@ -218,6 +218,7 @@ pub(crate) fn account(name: &str, provider: Provider, source: CredentialSource) 
     UsageAccount {
         name: AccountName::parse(name).expect("account name"),
         provider,
+        region: None,
         credential: source,
     }
 }

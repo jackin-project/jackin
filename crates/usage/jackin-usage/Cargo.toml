@@ -22,6 +22,7 @@ url = { workspace = true }
 webbrowser = { workspace = true }
 futures = { workspace = true }
 jackin-core = { workspace = true }
+jackin-usage-provider-boundless = { workspace = true }
 jackin-usage-provider-claude = { workspace = true }
 jackin-usage-provider-codex = { workspace = true }
 jackin-usage-provider-core = { workspace = true }
