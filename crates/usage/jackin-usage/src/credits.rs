@@ -32,21 +32,26 @@ pub(crate) fn truncate_label(value: &str) -> &str {
 }
 
 pub(crate) fn checked_add_finite(left: f64, right: f64) -> Option<f64> {
+    let sum = || left + right;
     (left.is_finite() && right.is_finite())
-        .then_some(left + right)
+        .then(sum)
         .filter(|sum| sum.is_finite())
 }
 
 fn add_part(parts: &mut Parts, overflow: &mut Dates, date: i64, amount: f64) {
-    if let Some(current) = parts.get_mut(&date) {
-        match checked_add_finite(*current, amount) {
-            Some(sum) => *current = sum,
-            None => {
-                overflow.insert(date);
-            }
-        }
-    } else {
+    if overflow.contains(&date) {
+        parts.remove(&date);
+        return;
+    }
+    let Some(current) = parts.get_mut(&date) else {
         parts.insert(date, amount);
+        return;
+    };
+    if let Some(sum) = checked_add_finite(*current, amount) {
+        *current = sum;
+    } else {
+        parts.remove(&date);
+        overflow.insert(date);
     }
 }
 
@@ -154,22 +159,6 @@ fn listed(parts: &Parts) -> Value {
         .collect()
 }
 
-fn add_open_part(open: &mut Parts, overflow: &mut Dates, date: i64, amount: f64) {
-    if overflow.contains(&date) {
-        return;
-    }
-    let Some(current) = open.get_mut(&date) else {
-        open.insert(date, amount);
-        return;
-    };
-    if let Some(sum) = checked_add_finite(*current, amount) {
-        *current = sum;
-    } else {
-        open.remove(&date);
-        overflow.insert(date);
-    }
-}
-
 fn cap_expired(parts: &mut Parts, limit: usize) {
     if parts.len() <= limit {
         return;
@@ -181,16 +170,19 @@ fn cap_expired(parts: &mut Parts, limit: usize) {
     let keep = limit - 1;
     let coalesce = parts.len() - keep;
     let mut iter = std::mem::take(parts).into_iter();
-    let Some((first_at, mut first_amount)) = iter.next() else {
+    let Some((first_at, first_amount)) = iter.next() else {
         return;
     };
-    for (_, amount) in iter.by_ref().take(coalesce.saturating_sub(1)) {
-        if let Some(sum) = checked_add_finite(first_amount, amount) {
-            first_amount = sum;
-        }
-    }
+    let oldest: Vec<_> = iter.by_ref().take(coalesce.saturating_sub(1)).collect();
+    let total = oldest
+        .into_iter()
+        .try_fold(first_amount, |acc, (_, amount)| {
+            checked_add_finite(acc, amount)
+        });
     let mut capped = Parts::new();
-    capped.insert(first_at, first_amount);
+    if let Some(total) = total {
+        capped.insert(first_at, total);
+    }
     for (at, amount) in iter {
         capped.insert(at, amount);
     }
@@ -215,7 +207,7 @@ pub(crate) fn bound_raw_parts(parts: Vec<Value>, at: i64) -> Vec<Value> {
                 if date <= at {
                     add_part(&mut expired, &mut expired_overflow, date, amount);
                 } else {
-                    add_open_part(&mut open, &mut open_overflow, date, amount);
+                    add_part(&mut open, &mut open_overflow, date, amount);
                 }
             }
             None if date > at => {
@@ -311,9 +303,12 @@ pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
         .try_fold(0.0, |total, amount| checked_add_finite(total, *amount));
     let sum_overflow = sum.is_none();
     let sum = sum.unwrap_or(0.0);
+    let overflowed_open: Dates = part_overflow
+        .into_iter()
+        .filter(|date| *date > at)
+        .collect();
     let open_overflow = open.len() > MAX_CREDIT_PARTS
-        || sum_overflow
-        || part_overflow.iter().any(|date| *date > at);
+        || (total > 0.0 && (sum_overflow || !overflowed_open.is_empty()));
     if !open_overflow && total > 0.0 && sum < total - ROUNDING {
         let nothing_open = open.is_empty() && unknown.is_empty();
         unknown
@@ -322,6 +317,7 @@ pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
     if open_overflow {
         parts.retain(|date, _| *date <= at);
         unknown.extend(open.keys().copied());
+        unknown.extend(overflowed_open);
         set_unverified(balance, &unknown);
     } else if unknown.is_empty() && sum <= total + ROUNDING {
         set_date(balance, open.keys().next().copied());
@@ -460,7 +456,8 @@ pub(crate) fn due<At>(
     approx: Option<(f64, Currency)>,
     parts: &[(At, f64)],
 ) -> (f64, Option<(f64, Currency)>) {
-    let approx = approx.filter(|_| amount.is_finite() && amount > 0.0);
+    let approx =
+        approx.filter(|(value, _)| amount.is_finite() && amount > 0.0 && value.is_finite());
     match parts.first() {
         Some((_, part)) => {
             let approx = approx.and_then(|(value, currency)| {
@@ -605,6 +602,10 @@ mod tests {
         assert_eq!(
             due::<i64>(0.0, Some((10.0, Currency::USD)), &[]),
             (0.0, None)
+        );
+        assert_eq!(
+            due::<i64>(10.0, Some((f64::INFINITY, Currency::USD)), &[]),
+            (10.0, None)
         );
     }
 }

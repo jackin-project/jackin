@@ -981,24 +981,120 @@ fn huge_finite_part_amounts_do_not_corrupt_credit_outputs() -> Result<()> {
         Some(Uuid::parse_str(org)?),
     )?;
     let wallet = &snapshot["resources"]["prepaidCredits"];
-    let expired = wallet["expired_parts"]
-        .as_array()
-        .ok_or("missing expired parts")?;
+    assert!(
+        wallet["expired_parts"].as_array().is_none_or(Vec::is_empty),
+        "{wallet}"
+    );
     let open = wallet["credit_parts"]
         .as_array()
         .ok_or("missing open parts")?;
-    assert_eq!(expired.len(), 1);
     assert_eq!(open.len(), 0);
     assert_eq!(wallet["amount_at_risk_verified"], false);
     assert_eq!(wallet["expires_at"], now + 900);
     assert_eq!(wallet["known_dates"], json!([now + 900, now + 1000]));
-    for part in expired {
-        assert_eq!(part["available"], big);
-        assert!(
-            part["available"].as_f64().is_some_and(f64::is_finite),
-            "{part}"
-        );
-    }
+    Ok(())
+}
+
+#[test]
+fn duplicate_expired_tranches_do_not_emit_a_reduced_loss() -> Result<()> {
+    use jackin_usage::export::snapshot_account;
+
+    let now = START;
+    let org = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    let big = 1e308_f64;
+    let payload = json!({
+        "source": "browser-snapshot",
+        "identity": org,
+        "captured_at": now,
+        "grants_verified": true,
+        "balance": {
+            "available_minor": big,
+            "currency": "USD",
+            "label": "Prepaid credits",
+            "credit_parts": [
+                {"available": big, "expires_at": now - 100},
+                {"available": big, "expires_at": now - 100},
+            ],
+        },
+    });
+    let (_, snapshot) = jackin_usage::snapshot::build_snapshot(
+        UsageProvider::Claude,
+        org,
+        &serde_json::to_vec(&payload)?,
+        now,
+        None,
+        Some(Uuid::parse_str(org)?),
+    )?;
+    let wallet = &snapshot["resources"]["prepaidCredits"];
+    assert!(
+        wallet["expired_parts"].as_array().is_none_or(Vec::is_empty),
+        "{wallet}"
+    );
+    let account = account(UsageProvider::Claude, "Duplicate expired");
+    let exported = snapshot_account(&account, Some(now), Some(&snapshot), now);
+    let losses = exported["usage"]["expired_credits"].as_array();
+    assert!(losses.is_none_or(Vec::is_empty), "{exported}");
+    Ok(())
+}
+
+#[test]
+fn overflowing_coalesced_expired_tranches_are_omitted() -> Result<()> {
+    use jackin_usage::export::snapshot_account;
+
+    let now = START;
+    let org = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    let parts: Vec<Value> = (0..300_i64)
+        .map(|index| {
+            let available = match index {
+                0 | 1 => 1e308,
+                2 => 50.0,
+                _ => 1.0,
+            };
+            json!({"available": available, "expires_at": now - 300 + index})
+        })
+        .collect();
+    let payload = json!({
+        "source": "browser-snapshot",
+        "identity": org,
+        "captured_at": now,
+        "grants_verified": true,
+        "balance": {
+            "available_minor": 255.0,
+            "currency": "USD",
+            "label": "Prepaid credits",
+            "credit_parts": parts,
+        },
+    });
+    let (_, snapshot) = jackin_usage::snapshot::build_snapshot(
+        UsageProvider::Claude,
+        org,
+        &serde_json::to_vec(&payload)?,
+        now,
+        None,
+        Some(Uuid::parse_str(org)?),
+    )?;
+    let wallet = &snapshot["resources"]["prepaidCredits"];
+    let expired = wallet["expired_parts"]
+        .as_array()
+        .ok_or("missing expired parts")?;
+    assert_eq!(expired.len(), 255);
+    assert!(
+        expired.iter().all(|part| part["available"] == 1.0),
+        "{expired:?}"
+    );
+    assert!(
+        expired.iter().all(|part| part["expires_at"] != now - 300),
+        "{expired:?}"
+    );
+    let account = account(UsageProvider::Claude, "Coalesced expired");
+    let exported = snapshot_account(&account, Some(now), Some(&snapshot), now);
+    let losses = exported["usage"]["expired_credits"]
+        .as_array()
+        .ok_or("missing losses")?;
+    assert!(
+        losses.iter().all(|loss| loss["available"] == 1.0),
+        "{losses:?}"
+    );
     Ok(())
 }
 
