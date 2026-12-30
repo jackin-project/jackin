@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use jackin_core::{Sha256, Timestamp};
@@ -48,6 +49,7 @@ pub struct ExpiredCredit {
     at: Timestamp,
     observed: Option<(Timestamp, AcquisitionMode)>,
     historical: bool,
+    from_part: bool,
 }
 
 impl ExpiredCredit {
@@ -89,16 +91,17 @@ pub fn expired_balances(
                 })
                 .unwrap_or_else(|| account.id.to_string())
         };
-        for (key, resource, historical) in prior
+        for (key, resource, historical, from_part) in prior
             .chain(current)
             .filter(|entry| {
                 !account.preferences.hidden.contains(entry.0)
                     && (entry.2 || selected_keys.contains(&(entry.0, account.id)))
             })
             .flat_map(|(key, resource, historical)| {
-                credits::losses(resource)
-                    .into_iter()
-                    .map(move |loss| (key, loss, historical))
+                credits::losses(resource).into_iter().map(move |loss| {
+                    let from_part = matches!(loss, Cow::Owned(_));
+                    (key, loss, historical, from_part)
+                })
             })
         {
             let resource = resource.as_ref();
@@ -151,6 +154,7 @@ pub fn expired_balances(
                         at,
                         observed,
                         historical,
+                        from_part,
                     },
                 );
             }
@@ -172,7 +176,7 @@ pub fn historical_credit_lines(
 ) -> Vec<Line> {
     losses
         .iter()
-        .filter(|loss| loss.historical && loss.account == account.id)
+        .filter(|loss| (loss.historical || loss.from_part) && loss.account == account.id)
         .flat_map(|loss| {
             text::wrap(
                 Vec::new(),

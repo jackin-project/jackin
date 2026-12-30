@@ -22,6 +22,7 @@ use super::text::{self, DAY, DeadlineKind};
 
 pub const BALANCES_MIN_WIDTH: u16 = 120;
 const MAX_BALANCES_WIDTH: usize = 140;
+pub const MAX_BALANCE_RESOURCES: usize = 256;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BalanceRow {
@@ -64,7 +65,46 @@ type AccountRank = (bool, bool, Option<i64>, Reverse<usize>);
 type RowRank = (bool, Option<i64>, bool, Option<i64>, Reverse<usize>);
 type RowIdentity = (Option<String>, String);
 type RowSlot = (String, RowIdentity, RowRank, BalanceRow);
-type RowBucket = Vec<RowSlot>;
+
+#[derive(Default)]
+struct RowBucket {
+    slots: Vec<RowSlot>,
+    by_identity: BTreeMap<RowIdentity, usize>,
+    by_raw: BTreeMap<String, Vec<usize>>,
+}
+
+impl RowBucket {
+    fn find(&self, key: &str, identity: &RowIdentity) -> Option<usize> {
+        if let Some(&index) = self.by_identity.get(identity) {
+            return Some(index);
+        }
+        self.by_raw
+            .get(key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .find(|&index| {
+                let (_, known, _, _) = &self.slots[index];
+                known.0.is_none() || identity.0.is_none() || known.0 == identity.0
+            })
+    }
+
+    fn insert(&mut self, key: String, identity: RowIdentity, rank: RowRank, row: BalanceRow) {
+        let index = self.slots.len();
+        self.by_identity.insert(identity.clone(), index);
+        self.by_raw.entry(key.clone()).or_default().push(index);
+        self.slots.push((key, identity, rank, row));
+    }
+
+    fn remove_raw(&mut self, raw: &str, index: usize) {
+        if let Some(indices) = self.by_raw.get_mut(raw) {
+            indices.retain(|&slot| slot != index);
+            if indices.is_empty() {
+                self.by_raw.remove(raw);
+            }
+        }
+    }
+}
 
 fn merge_row(
     bucket: &mut RowBucket,
@@ -73,20 +113,25 @@ fn merge_row(
     rank: RowRank,
     row: BalanceRow,
 ) {
-    let Some(existing) = bucket.iter_mut().find(|(raw, known, _, _)| {
-        *known == identity
-            || (*raw == key && (known.0.is_none() || identity.0.is_none() || known.0 == identity.0))
-    }) else {
-        bucket.push((key, identity, rank, row));
+    let Some(index) = bucket.find(&key, &identity) else {
+        bucket.insert(key, identity, rank, row);
         return;
     };
-    if existing.1.0.is_none() && identity.0.is_some() {
-        existing.1 = identity;
+    if bucket.slots[index].1.0.is_none() && identity.0.is_some() {
+        let old_identity = std::mem::replace(&mut bucket.slots[index].1, identity.clone());
+        if bucket.by_identity.get(&old_identity) == Some(&index) {
+            bucket.by_identity.remove(&old_identity);
+        }
+        bucket.by_identity.insert(identity, index);
     }
-    if rank > existing.2 {
-        existing.0 = key;
-        existing.2 = rank;
-        existing.3 = row;
+    if rank > bucket.slots[index].2 {
+        let old_raw = std::mem::replace(&mut bucket.slots[index].0, key.clone());
+        if old_raw != key {
+            bucket.remove_raw(&old_raw, index);
+            bucket.by_raw.entry(key).or_default().push(index);
+        }
+        bucket.slots[index].2 = rank;
+        bucket.slots[index].3 = row;
     }
 }
 
@@ -424,7 +469,7 @@ pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(Stri
     }
     let mut rows: Vec<(String, BalanceRow)> = deduplicated
         .into_values()
-        .flatten()
+        .flat_map(|bucket| bucket.slots)
         .map(|(key, _, _, row)| (key, row))
         .collect();
     rows.sort_by(|(_, left), (_, right)| {
@@ -1233,5 +1278,150 @@ fn push_balance_card_detail(lines: &mut Vec<Line>, row: &BalanceRow, columns: us
         ];
         line.extend(row.date_spans.clone());
         lines.push(Line::of(line));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(wallet: &str) -> BalanceRow {
+        BalanceRow {
+            provider: "OpenAI API".to_owned(),
+            account_id: Uuid::nil(),
+            account: String::new(),
+            account_spans: Vec::new(),
+            is_duplicate: false,
+            wallet: wallet.to_owned(),
+            balance: String::new(),
+            balance_spans: Vec::new(),
+            balance_tone: Tone::Plain,
+            approx_usd: String::new(),
+            approx_tone: Tone::Dim,
+            has_approx: false,
+            in_text: String::new(),
+            in_tone: Tone::Dim,
+            date_text: String::new(),
+            date_tone: Tone::Dim,
+            date_spans: Vec::new(),
+            updated: String::new(),
+            updated_tone: Tone::Dim,
+            expires_at: None,
+            next_expires_at: None,
+            amount_at_risk_verified: true,
+            parts: Vec::new(),
+            matched_profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn row_bucket_deduplicates_by_identity_and_raw_key_with_higher_rank_replacement() {
+        let low = (false, None, false, None, Reverse(2));
+        let middle = (false, None, false, None, Reverse(1));
+        let high = (true, Some(20), false, None, Reverse(1));
+        let highest = (true, Some(30), false, None, Reverse(0));
+        let mut bucket = RowBucket::default();
+
+        merge_row(
+            &mut bucket,
+            "old".to_owned(),
+            (None, "kind".to_owned()),
+            low,
+            row("old"),
+        );
+        merge_row(
+            &mut bucket,
+            "new".to_owned(),
+            (None, "kind".to_owned()),
+            middle,
+            row("new"),
+        );
+        assert_eq!(bucket.slots.len(), 1);
+        assert_eq!(bucket.slots[0].0, "new");
+        assert_eq!(bucket.slots[0].3.wallet, "new");
+        assert!(!bucket.by_raw.contains_key("old"));
+        assert!(
+            bucket
+                .by_raw
+                .get("new")
+                .is_some_and(|indices| indices == &[0])
+        );
+
+        merge_row(
+            &mut bucket,
+            "new".to_owned(),
+            (Some("wallet".to_owned()), "kind".to_owned()),
+            low,
+            row("promoted"),
+        );
+        assert_eq!(bucket.slots.len(), 1);
+        assert_eq!(
+            bucket.slots[0].1,
+            (Some("wallet".to_owned()), "kind".to_owned())
+        );
+        assert!(!bucket.by_identity.contains_key(&(None, "kind".to_owned())));
+        assert_eq!(
+            bucket
+                .by_identity
+                .get(&(Some("wallet".to_owned()), "kind".to_owned())),
+            Some(&0)
+        );
+
+        merge_row(
+            &mut bucket,
+            "other".to_owned(),
+            (Some("wallet".to_owned()), "kind".to_owned()),
+            high,
+            row("identity"),
+        );
+        assert_eq!(bucket.slots.len(), 1);
+        assert_eq!(bucket.slots[0].0, "other");
+        assert_eq!(bucket.slots[0].3.wallet, "identity");
+        assert!(!bucket.by_raw.contains_key("new"));
+        assert!(
+            bucket
+                .by_raw
+                .get("other")
+                .is_some_and(|indices| indices == &[0])
+        );
+
+        merge_row(
+            &mut bucket,
+            "other".to_owned(),
+            (Some("different".to_owned()), "kind".to_owned()),
+            highest,
+            row("distinct"),
+        );
+        assert_eq!(bucket.slots.len(), 2);
+        assert!(
+            bucket
+                .by_raw
+                .get("other")
+                .is_some_and(|indices| indices == &[0, 1])
+        );
+        assert_eq!(
+            bucket
+                .by_identity
+                .get(&(Some("different".to_owned()), "kind".to_owned())),
+            Some(&1)
+        );
+        assert_eq!(bucket.slots[0].3.wallet, "identity");
+
+        merge_row(
+            &mut bucket,
+            "other".to_owned(),
+            (None, "otherKind".to_owned()),
+            highest,
+            row("fallback"),
+        );
+        assert_eq!(bucket.slots.len(), 2);
+        assert_eq!(bucket.slots[0].0, "other");
+        assert_eq!(bucket.slots[0].3.wallet, "fallback");
+        assert!(
+            bucket
+                .by_raw
+                .get("other")
+                .is_some_and(|indices| indices == &[0, 1])
+        );
     }
 }

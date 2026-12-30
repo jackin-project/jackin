@@ -1349,3 +1349,63 @@ async fn every_wallet_keeps_its_total_dates_and_losses_through_every_reading() -
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
+
+#[test]
+fn partial_expiry_losses_stay_visible_in_details_while_whole_wallet_losses_stay_excluded()
+-> Result<()> {
+    use jackin_usage::accounts::SnapshotBundle;
+    use jackin_usage::view::build_from_bundle;
+    use jackin_usage::view::render::{self, Ctx};
+    use jackin_usage::view::report::{expired_balances, historical_credit_lines};
+
+    let now = START;
+    let partial = account(UsageProvider::Claude, "Partial");
+    let partial_snapshot = json!({
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "currency": "USD",
+                "available": 50.0,
+                "credit_parts": [{"available": 40.0, "expires_at": now + 100}],
+                "expired_parts": [{"available": 10.0, "expires_at": now - 10}],
+            }
+        }
+    });
+    let whole = account(UsageProvider::Claude, "Whole");
+    let whole_snapshot = json!({
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "currency": "USD",
+                "available": 20.0,
+                "expires_at": now - 10,
+            }
+        }
+    });
+    let bundle = SnapshotBundle {
+        entries: vec![
+            ((partial.clone(), Some(now), Some(partial_snapshot)), None),
+            ((whole.clone(), Some(now), Some(whole_snapshot)), None),
+        ],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), Timestamp(now), 0);
+    let losses = expired_balances(&view, &bundle, &ViewFilter::default());
+    let ctx = Ctx::new(100);
+    let (_, partial_quota) = view.account(partial.id).ok_or("missing partial account")?;
+    let partial_lines = historical_credit_lines(&view, &ctx, partial_quota, &losses);
+    let partial_text = render::plain(&partial_lines);
+    assert!(partial_text.contains("lost: 10 USD"), "{partial_text}");
+    assert!(
+        !partial_text.contains("last known balance"),
+        "{partial_text}"
+    );
+    let (_, whole_quota) = view.account(whole.id).ok_or("missing whole account")?;
+    let whole_lines = historical_credit_lines(&view, &ctx, whole_quota, &losses);
+    assert!(whole_lines.is_empty(), "{}", render::plain(&whole_lines));
+    Ok(())
+}

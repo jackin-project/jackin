@@ -8,6 +8,7 @@ use jackin_usage_provider_core::Decimal;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::balances::MAX_BALANCE_RESOURCES;
 use super::expected;
 use super::model::{
     AccountQuota, Activity, Attention, Currency, Fact, Meter, MeterTree, Note, OfferState,
@@ -864,6 +865,7 @@ fn balances(body: &Value, hidden: &BTreeSet<String>) -> Vec<Note> {
         .filter_map(|(key, resource)| Some((key, balance(key, resource)?)))
         .collect();
     found.sort_by_key(|(key, _)| (key.as_str() != "credits", wallet_rank(key)));
+    found.truncate(MAX_BALANCE_RESOURCES);
     found.into_iter().map(|(_, note)| note).collect()
 }
 

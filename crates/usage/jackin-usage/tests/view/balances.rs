@@ -989,3 +989,46 @@ fn balances_table_and_card_preserve_duplicate_short_id_across_approx_modes() -> 
     }
     Ok(())
 }
+
+#[test]
+fn snapshot_balance_resources_are_capped() -> Result<()> {
+    use jackin_usage::accounts::{
+        AccountPreferences, AcquisitionMode, ConnectedAccount, SnapshotBundle,
+    };
+    use jackin_usage::view::balances::MAX_BALANCE_RESOURCES;
+    use jackin_usage::view::build_from_bundle;
+    use serde_json::json;
+
+    let resources: serde_json::Map<String, serde_json::Value> = (0..600)
+        .map(|index| {
+            (
+                format!("wallet-{index}"),
+                json!({
+                    "kind": "balance",
+                    "unit": "usd",
+                    "currency": "USD",
+                    "available": index,
+                }),
+            )
+        })
+        .collect();
+    let snapshot = json!({"resources": resources});
+    let account = ConnectedAccount {
+        id: Uuid::from_u128(700),
+        provider: UsageProvider::OpenAiPlatform,
+        email: None,
+        email_source: None,
+        label: "Capped".to_owned(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    };
+    let bundle = SnapshotBundle {
+        entries: vec![((account, Some(NOW.0), Some(snapshot)), None)],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, 0);
+    let rows = balance_rows(&view);
+    assert_eq!(rows.len(), MAX_BALANCE_RESOURCES);
+    Ok(())
+}
