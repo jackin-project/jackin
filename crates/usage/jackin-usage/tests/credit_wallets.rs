@@ -968,6 +968,7 @@ fn huge_finite_part_amounts_do_not_corrupt_credit_outputs() -> Result<()> {
                 {"available": big, "expires_at": now - 100},
                 {"available": big, "expires_at": now + 900},
                 {"available": big, "expires_at": now + 900},
+                {"available": big, "expires_at": now + 1000},
             ],
         },
     });
@@ -987,14 +988,148 @@ fn huge_finite_part_amounts_do_not_corrupt_credit_outputs() -> Result<()> {
         .as_array()
         .ok_or("missing open parts")?;
     assert_eq!(expired.len(), 1);
-    assert_eq!(open.len(), 1);
-    for part in expired.iter().chain(open) {
-        assert!(part["available"].is_number(), "{part}");
+    assert_eq!(open.len(), 0);
+    assert_eq!(wallet["amount_at_risk_verified"], false);
+    assert_eq!(wallet["expires_at"], now + 900);
+    assert_eq!(wallet["known_dates"], json!([now + 900, now + 1000]));
+    for part in expired {
+        assert_eq!(part["available"], big);
         assert!(
             part["available"].as_f64().is_some_and(f64::is_finite),
             "{part}"
         );
     }
+    Ok(())
+}
+
+fn account(provider: UsageProvider, label: &str) -> jackin_usage::accounts::ConnectedAccount {
+    use jackin_usage::accounts::{AcquisitionMode, ConnectedAccount};
+
+    ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider,
+        email: None,
+        email_source: None,
+        label: label.to_owned(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    }
+}
+
+#[test]
+fn split_sums_duplicate_expiry_dates_across_credit_and_expired_parts() -> Result<()> {
+    use jackin_usage::export::snapshot_account;
+
+    let now = START;
+    let account = account(UsageProvider::Claude, "Split");
+    let snapshot = json!({
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "currency": "USD",
+                "available": 40.0,
+                "credit_parts": [{"available": 20.0, "expires_at": now}],
+                "expired_parts": [{"available": 10.0, "expires_at": now}],
+            }
+        }
+    });
+    let exported = snapshot_account(&account, Some(now), Some(&snapshot), now);
+    let losses = exported["usage"]["expired_credits"]
+        .as_array()
+        .ok_or("missing losses")?;
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0]["available"], 30.0);
+    assert_eq!(losses[0]["expires_at"], now);
+    Ok(())
+}
+
+#[test]
+fn losses_omit_parent_totals_from_expanded_expired_tranches() -> Result<()> {
+    use jackin_usage::export::snapshot_account;
+
+    let now = START;
+    let account = account(UsageProvider::Claude, "Losses");
+    let snapshot = json!({
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "currency": "USD",
+                "exponent": 2,
+                "available": 50.0,
+                "amount": 50.0,
+                "remaining": 50.0,
+                "usd": 50.0,
+                "expired_parts": [{"available": 20.0, "expires_at": now - 10}],
+            }
+        }
+    });
+    let exported = snapshot_account(&account, Some(now), Some(&snapshot), now);
+    let losses = exported["usage"]["expired_credits"]
+        .as_array()
+        .ok_or("missing losses")?;
+    let loss = losses
+        .iter()
+        .find(|entry| entry["expires_at"] == now - 10)
+        .ok_or("missing expired tranche")?;
+    assert_eq!(loss["available"], 20.0);
+    assert!(loss.get("usd").is_none(), "{loss}");
+    assert!(loss.get("amount").is_none(), "{loss}");
+    assert!(loss.get("remaining").is_none(), "{loss}");
+    assert_eq!(loss["kind"], "balance");
+    assert_eq!(loss["unit"], "usd");
+    assert_eq!(loss["currency"], "USD");
+    assert_eq!(loss["exponent"], 2);
+    assert!(loss["label"].is_string(), "{loss}");
+    Ok(())
+}
+
+#[test]
+fn expired_report_skips_hidden_and_unselected_wallets() -> Result<()> {
+    use jackin_usage::accounts::SnapshotBundle;
+    use jackin_usage::view::build_from_bundle;
+    use jackin_usage::view::report::expired_balances;
+
+    let now = START;
+    let visible = account(UsageProvider::Claude, "Visible");
+    let hidden = account(UsageProvider::Claude, "Hidden");
+    let unselected = account(UsageProvider::Claude, "Unselected");
+    let mut hidden = hidden;
+    hidden
+        .preferences
+        .hidden
+        .insert("prepaidCredits".to_owned());
+    let snapshot = json!({
+        "resources": {
+            "prepaidCredits": {
+                "kind": "balance",
+                "label": "Prepaid credits",
+                "unit": "usd",
+                "currency": "USD",
+                "available": 20.0,
+                "expired_parts": [{"available": 20.0, "expires_at": now - 10}],
+            }
+        }
+    });
+    let bundle = SnapshotBundle {
+        entries: vec![
+            ((visible.clone(), Some(now), Some(snapshot.clone())), None),
+            ((hidden, Some(now), Some(snapshot.clone())), None),
+            ((unselected, Some(now), Some(snapshot)), None),
+        ],
+        ..SnapshotBundle::default()
+    };
+    let view_filter = ViewFilter {
+        account: Some(visible.id),
+        ..ViewFilter::default()
+    };
+    let view = build_from_bundle(&bundle, &view_filter, Timestamp(now), 0);
+    let losses = expired_balances(&view, &bundle, &ViewFilter::default());
+    assert_eq!(losses.len(), 1);
     Ok(())
 }
 

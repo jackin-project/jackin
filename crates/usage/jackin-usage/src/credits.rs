@@ -31,14 +31,22 @@ pub(crate) fn truncate_label(value: &str) -> &str {
     &value[..end]
 }
 
-pub(crate) fn add_finite(left: f64, right: f64) -> f64 {
-    let sum = left + right;
-    if sum.is_finite() {
-        sum
-    } else if sum.is_nan() || sum.is_sign_negative() {
-        f64::MIN
+pub(crate) fn checked_add_finite(left: f64, right: f64) -> Option<f64> {
+    (left.is_finite() && right.is_finite())
+        .then_some(left + right)
+        .filter(|sum| sum.is_finite())
+}
+
+fn add_part(parts: &mut Parts, overflow: &mut Dates, date: i64, amount: f64) {
+    if let Some(current) = parts.get_mut(&date) {
+        match checked_add_finite(*current, amount) {
+            Some(sum) => *current = sum,
+            None => {
+                overflow.insert(date);
+            }
+        }
     } else {
-        f64::MAX
+        parts.insert(date, amount);
     }
 }
 
@@ -124,17 +132,19 @@ fn dates(balance: &Value) -> Dates {
         .collect()
 }
 
-fn amounts(list: &Value) -> Parts {
+fn amounts(list: &Value) -> (Parts, Dates) {
     let mut parts = Parts::new();
+    let mut overflow = Dates::new();
     for part in list.as_array().into_iter().flatten() {
         if let Some(at) = part["expires_at"].as_i64()
-            && let Some(amount) = part["available"].as_f64().filter(|amount| *amount > 0.0)
+            && let Some(amount) = part["available"]
+                .as_f64()
+                .filter(|amount| amount.is_finite() && *amount > 0.0)
         {
-            let total = parts.entry(at).or_default();
-            *total = add_finite(*total, amount);
+            add_part(&mut parts, &mut overflow, at, amount);
         }
     }
-    parts
+    (parts, overflow)
 }
 
 fn listed(parts: &Parts) -> Value {
@@ -142,6 +152,22 @@ fn listed(parts: &Parts) -> Value {
         .iter()
         .map(|(at, amount)| json!({"available": amount, "expires_at": at}))
         .collect()
+}
+
+fn add_open_part(open: &mut Parts, overflow: &mut Dates, date: i64, amount: f64) {
+    if overflow.contains(&date) {
+        return;
+    }
+    let Some(current) = open.get_mut(&date) else {
+        open.insert(date, amount);
+        return;
+    };
+    if let Some(sum) = checked_add_finite(*current, amount) {
+        *current = sum;
+    } else {
+        open.remove(&date);
+        overflow.insert(date);
+    }
 }
 
 fn cap_expired(parts: &mut Parts, limit: usize) {
@@ -159,7 +185,9 @@ fn cap_expired(parts: &mut Parts, limit: usize) {
         return;
     };
     for (_, amount) in iter.by_ref().take(coalesce.saturating_sub(1)) {
-        first_amount = add_finite(first_amount, amount);
+        if let Some(sum) = checked_add_finite(first_amount, amount) {
+            first_amount = sum;
+        }
     }
     let mut capped = Parts::new();
     capped.insert(first_at, first_amount);
@@ -174,21 +202,21 @@ pub(crate) fn bound_raw_parts(parts: Vec<Value>, at: i64) -> Vec<Value> {
         return parts;
     }
     let mut expired = Parts::new();
+    let mut expired_overflow = Dates::new();
     let mut open = Parts::new();
+    let mut open_overflow = Dates::new();
     let mut unknown = Dates::new();
     for part in parts {
         let Some(date) = part["expires_at"].as_i64() else {
             continue;
         };
         match part["available"].as_f64() {
-            Some(amount) if amount > 0.0 => {
-                let bucket = if date <= at {
-                    expired.entry(date)
+            Some(amount) if amount.is_finite() && amount > 0.0 => {
+                if date <= at {
+                    add_part(&mut expired, &mut expired_overflow, date, amount);
                 } else {
-                    open.entry(date)
-                };
-                let total = bucket.or_default();
-                *total = add_finite(*total, amount);
+                    add_open_part(&mut open, &mut open_overflow, date, amount);
+                }
             }
             None if date > at => {
                 unknown.insert(date);
@@ -210,6 +238,7 @@ pub(crate) fn bound_raw_parts(parts: Vec<Value>, at: i64) -> Vec<Value> {
     if !open.is_empty() {
         bounded.extend(listed(&open).as_array().cloned().unwrap_or_default());
     }
+    unknown.extend(open_overflow);
     for date in unknown.into_iter().take(MAX_CREDIT_PARTS) {
         bounded.push(json!({"available": null, "expires_at": date}));
     }
@@ -244,7 +273,7 @@ fn set_unverified(balance: &mut Value, dates: &Dates) {
 
 pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
     let has_list = balance[PARTS].is_array();
-    let mut parts = amounts(&balance[PARTS]);
+    let (mut parts, part_overflow) = amounts(&balance[PARTS]);
     let mut unknown: Dates = balance[PARTS]
         .as_array()
         .into_iter()
@@ -279,8 +308,12 @@ pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
         .collect();
     let sum = open
         .values()
-        .fold(0.0, |total, amount| add_finite(total, *amount));
-    let open_overflow = open.len() > MAX_CREDIT_PARTS;
+        .try_fold(0.0, |total, amount| checked_add_finite(total, *amount));
+    let sum_overflow = sum.is_none();
+    let sum = sum.unwrap_or(0.0);
+    let open_overflow = open.len() > MAX_CREDIT_PARTS
+        || sum_overflow
+        || part_overflow.iter().any(|date| *date > at);
     if !open_overflow && total > 0.0 && sum < total - ROUNDING {
         let nothing_open = open.is_empty() && unknown.is_empty();
         unknown
@@ -288,7 +321,7 @@ pub(crate) fn settle(balance: &mut Value, at: i64, grants_read: bool) {
     }
     if open_overflow {
         parts.retain(|date, _| *date <= at);
-        unknown.extend(open.keys().take(MAX_CREDIT_PARTS).copied());
+        unknown.extend(open.keys().copied());
         set_unverified(balance, &unknown);
     } else if unknown.is_empty() && sum <= total + ROUNDING {
         set_date(balance, open.keys().next().copied());
@@ -326,12 +359,15 @@ pub(crate) fn join(
     };
     let mut known = dates(previous);
     if is_verified(previous) {
-        known.extend(amounts(&previous[PARTS]).into_keys());
+        let (previous_parts, previous_overflow) = amounts(&previous[PARTS]);
+        known.extend(previous_parts.into_keys());
+        known.extend(previous_overflow.into_iter().filter(|date| *date > at));
         known.retain(|date| *date > at);
     }
     let mut own = dates(balance);
-    let mut parts = amounts(&balance[PARTS]);
+    let (mut parts, own_overflow) = amounts(&balance[PARTS]);
     own.extend(parts.split_off(&at.saturating_add(1)).into_keys());
+    own.extend(own_overflow.into_iter().filter(|date| *date > at));
     if let Some(next) = own.range(at.saturating_add(1)..).next().copied() {
         known.retain(|date| *date > next);
         known.extend(own.range(next..));
@@ -359,14 +395,21 @@ pub(crate) fn join(
 }
 
 fn split(row: &mut Value, now: i64) {
-    let mut expired = amounts(&row[PARTS]);
+    let (mut expired, part_overflow) = amounts(&row[PARTS]);
     let mut open = expired.split_off(&now.saturating_add(1));
-    if open.len() > MAX_CREDIT_PARTS {
+    let overflow_open: Dates = part_overflow
+        .into_iter()
+        .filter(|date| *date > now)
+        .collect();
+    if open.len() > MAX_CREDIT_PARTS || !overflow_open.is_empty() {
         let known: Dates = if is_verified(row) {
-            open.keys().take(MAX_CREDIT_PARTS).copied().collect()
+            let mut known: Dates = open.keys().take(MAX_CREDIT_PARTS).copied().collect();
+            known.extend(overflow_open);
+            known
         } else {
             let mut known = dates(row);
             known.extend(open.keys().take(MAX_CREDIT_PARTS).copied());
+            known.extend(overflow_open);
             known
         };
         set_unverified(row, &known);
@@ -397,7 +440,11 @@ fn split(row: &mut Value, now: i64) {
             row["next_expires_at"] = json!(next);
         }
     }
-    expired.append(&mut amounts(&row[EXPIRED]));
+    let (historical, _) = amounts(&row[EXPIRED]);
+    let mut expired_overflow = Dates::new();
+    for (date, amount) in historical {
+        add_part(&mut expired, &mut expired_overflow, date, amount);
+    }
     cap_expired(&mut expired, MAX_CREDIT_PARTS);
     remove(row, &[PARTS, KNOWN_DATES, SETTLED_AT]);
     if !open.is_empty() {
@@ -413,11 +460,15 @@ pub(crate) fn due<At>(
     approx: Option<(f64, Currency)>,
     parts: &[(At, f64)],
 ) -> (f64, Option<(f64, Currency)>) {
+    let approx = approx.filter(|_| amount.is_finite() && amount > 0.0);
     match parts.first() {
-        Some((_, part)) => (
-            *part,
-            approx.map(|(value, currency)| (value * part / amount, currency)),
-        ),
+        Some((_, part)) => {
+            let approx = approx.and_then(|(value, currency)| {
+                let result = value * (*part / amount);
+                result.is_finite().then_some((result, currency))
+            });
+            (*part, approx)
+        }
         None => (amount, approx),
     }
 }
@@ -479,36 +530,38 @@ pub(crate) fn wallets_at(snapshot: &Value, provider: UsageProvider, now: i64) ->
     projected
 }
 
-fn loss_template(resource: &Value) -> Value {
-    let mut template = serde_json::Map::new();
-    for field in [
-        "kind",
-        "unit",
-        "currency",
-        "exponent",
-        "amount",
-        "remaining",
-        "fetched_at",
-        "captured_at",
-        "last_observed_at",
-        "usd",
-        "credit_wallet",
-    ] {
-        if let Some(value) = resource.get(field).filter(|value| match value {
+pub(crate) fn copy_loss_fields(source: &Value, target: &mut Value, fields: &[&str]) {
+    for field in fields {
+        if let Some(value) = source.get(*field).filter(|value| match value {
             Value::String(value) => value.len() <= MAX_LABEL_BYTES,
             Value::Number(_) => true,
             _ => false,
         }) {
-            template.insert(field.to_owned(), value.clone());
+            target[*field] = value.clone();
         }
     }
-    if let Some(label) = resource.get("label").and_then(Value::as_str) {
-        template.insert(
-            "label".to_owned(),
-            Value::String(truncate_label(label).to_owned()),
-        );
+    if let Some(label) = source.get("label").and_then(Value::as_str) {
+        target["label"] = json!(truncate_label(label));
     }
-    Value::Object(template)
+}
+
+fn loss_template(resource: &Value) -> Value {
+    let mut template = json!({});
+    copy_loss_fields(
+        resource,
+        &mut template,
+        &[
+            "kind",
+            "unit",
+            "currency",
+            "exponent",
+            "fetched_at",
+            "captured_at",
+            "last_observed_at",
+            "credit_wallet",
+        ],
+    );
+    template
 }
 
 pub(crate) fn losses(resource: &Value) -> Vec<Cow<'_, Value>> {
@@ -531,4 +584,27 @@ pub(crate) fn losses(resource: &Value) -> Vec<Cow<'_, Value>> {
         rows.push(Cow::Owned(loss));
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn due_drops_non_finite_or_non_positive_approximations() {
+        let eur = Currency::new("EUR").unwrap_or(Currency::USD);
+        assert_eq!(eur.as_str(), "EUR");
+        assert_eq!(
+            due(1e306, Some((1e306, eur)), &[(0_i64, 1e306)]),
+            (1e306, Some((1e306, eur)))
+        );
+        assert_eq!(
+            due(0.0, Some((10.0, Currency::USD)), &[(0_i64, 5.0)]),
+            (5.0, None)
+        );
+        assert_eq!(
+            due::<i64>(0.0, Some((10.0, Currency::USD)), &[]),
+            (0.0, None)
+        );
+    }
 }

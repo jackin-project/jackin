@@ -462,32 +462,32 @@ fn openai_capture_expired_only_grants_have_no_deadline_or_unverified_flag() -> T
 fn openai_capture_large_finite_grant_amounts_stay_finite() -> TestResult {
     let page = page(OPENAI_PAGE)?;
     let big = 1e308_f64;
-    let grants = response(
-        OPENAI_GRANTS,
-        "GET",
-        200,
-        Some(ORG),
-        None,
-        json!({
-            "total_available": 1e306,
-            "currency": "USD",
-            "grants": [
-                {"remaining_amount": big, "expires_at": NOW - 300},
-                {"remaining_amount": big, "expires_at": NOW + 900},
-            ],
-        }),
-    )?;
-    let bytes = ready(extract_openai_platform(ORG, &page, &[grants], NOW))?;
-    let payload: Value = serde_json::from_slice(&bytes)?;
-    let parts = payload["balance"]["credit_parts"]
-        .as_array()
-        .ok_or("missing credit parts")?;
-    assert_eq!(parts.len(), 2);
-    for part in parts {
-        assert!(part["available"].is_number(), "{part}");
+    for grants in [
+        json!([
+            {"remaining_amount": big, "expires_at": NOW - 300},
+            {"remaining_amount": big, "expires_at": NOW + 900},
+        ]),
+        json!([
+            {"remaining_amount": big, "expires_at": NOW + 900},
+            {"remaining_amount": big, "expires_at": NOW + 900},
+        ]),
+    ] {
+        let response = response(
+            OPENAI_GRANTS,
+            "GET",
+            200,
+            Some(ORG),
+            None,
+            json!({
+                "total_available": 1e306,
+                "currency": "USD",
+                "grants": grants,
+            }),
+        )?;
+        let outcome = extract_openai_platform(ORG, &page, &[response], NOW);
         assert!(
-            part["available"].as_f64().is_some_and(f64::is_finite),
-            "{part}"
+            matches!(outcome, ExtractOutcome::ParseError(_)),
+            "{outcome:?}"
         );
     }
     Ok(())

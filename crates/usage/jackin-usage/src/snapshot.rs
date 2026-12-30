@@ -107,17 +107,20 @@ fn insert_balance(
         ));
     };
     let currency = balance.currency.trim().to_ascii_uppercase();
-    let settle = |resource: &mut Value| {
+    let settle = |resource: &mut Value| -> Result<(), SnapshotImportError> {
         if let Some(parts) = &balance.credit_parts {
-            let raw = serde_json::to_value(parts).unwrap_or(Value::Null);
-            resource["credit_parts"] = match raw {
-                Value::Array(parts) => {
-                    json!(credits::bound_raw_parts(parts, captured_at))
-                }
-                raw => raw,
+            let raw = serde_json::to_value(parts).map_err(|_| {
+                SnapshotImportError::parse("capture payload credit parts are invalid")
+            })?;
+            let Value::Array(parts) = raw else {
+                return Err(SnapshotImportError::parse(
+                    "capture payload credit parts are invalid",
+                ));
             };
+            resource["credit_parts"] = json!(credits::bound_raw_parts(parts, captured_at));
         }
         credits::settle(resource, captured_at, grants_verified);
+        Ok(())
     };
     let label = balance
         .label
@@ -142,7 +145,7 @@ fn insert_balance(
         if let Some(at) = balance.expires_at {
             resource["expires_at"] = json!(at);
         }
-        settle(&mut resource);
+        settle(&mut resource)?;
         if is_primary {
             resources.insert("prepaidCredits".to_owned(), resource);
         } else {
@@ -165,7 +168,7 @@ fn insert_balance(
             Some(at) => json!(at),
             None => Value::Null,
         };
-        settle(&mut resource);
+        settle(&mut resource)?;
         resources.insert(key.to_owned(), resource);
     }
     Ok(())

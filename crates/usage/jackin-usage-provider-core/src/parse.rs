@@ -14,6 +14,7 @@ pub fn json_number(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .filter(|value| value.is_finite())
 }
 
 pub fn json_integer(value: &Value) -> Option<i64> {

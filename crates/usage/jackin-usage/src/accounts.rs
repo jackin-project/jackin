@@ -1260,37 +1260,30 @@ fn loss_entry(
     else {
         return None;
     };
-    if !amount.is_finite() || amount <= 0.0 || key.len() > 256 {
+    if !amount.is_finite() || amount <= 0.0 || key.len() > credits::MAX_LABEL_BYTES {
         return None;
     }
     let (wallet, kind) = credits::identity(key, resource);
     let mut entry = json!({"last_observed_at": resource["last_observed_at"].as_i64().unwrap_or(last_observed_at)});
-    if let Some(label) = resource.get("label").and_then(Value::as_str) {
-        entry["label"] = json!(credits::truncate_label(label));
-    }
-    for field in [
-        "kind",
-        "available",
-        "amount",
-        "remaining",
-        "unit",
-        "currency",
-        "exponent",
-        "expires_at",
-        "expiresAt",
-        "fetched_at",
-        "captured_at",
-        "usd",
-        "credit_wallet",
-    ] {
-        if let Some(value) = resource.get(field).filter(|value| match value {
-            Value::String(value) => value.len() <= 256,
-            Value::Number(_) => true,
-            _ => false,
-        }) {
-            entry[field] = value.clone();
-        }
-    }
+    credits::copy_loss_fields(
+        resource,
+        &mut entry,
+        &[
+            "kind",
+            "available",
+            "amount",
+            "remaining",
+            "unit",
+            "currency",
+            "exponent",
+            "expires_at",
+            "expiresAt",
+            "fetched_at",
+            "captured_at",
+            "usd",
+            "credit_wallet",
+        ],
+    );
     Some((
         wallet.map(str::to_owned),
         kind.to_owned(),
@@ -1341,16 +1334,7 @@ fn carry_credit_history(provider: UsageProvider, prior: &StoredReading, at: i64,
     }
     let mut history = BTreeMap::new();
     for (key, resource) in credit_history(&prior.snapshot) {
-        for loss in credits::losses(resource) {
-            insert_history(
-                &mut history,
-                &observed,
-                at,
-                key,
-                loss.as_ref(),
-                prior.fetched_at,
-            );
-        }
+        insert_history(&mut history, &observed, at, key, resource, prior.fetched_at);
     }
     for (key, resource) in prior.snapshot["resources"]
         .as_object()

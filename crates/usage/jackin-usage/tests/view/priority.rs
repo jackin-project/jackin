@@ -177,6 +177,28 @@ pub(super) fn view(accounts: Vec<AccountQuota>) -> UsageView {
 }
 
 #[test]
+fn expiring_balance_approximation_stays_finite_for_huge_non_usd_amounts() -> Result<()> {
+    let eur = Currency::new("EUR").ok_or("EUR")?;
+    let mut note = balance_with_key(
+        "prepaidCredits",
+        "Prepaid",
+        1e306,
+        Unit::Money(eur),
+        Some(at(HOUR)),
+    );
+    if let Note::Balance { approx, parts, .. } = &mut note {
+        *approx = Some((1e306, Currency::USD));
+        *parts = vec![(at(HOUR), 1e306)];
+    }
+    let rows = spend_priority_rows(&view(vec![account(1, "prepaid", vec![note], Vec::new())]));
+    let row = rows.first().ok_or("missing priority row")?;
+    assert!(!row.spendable.contains("inf"), "{}", row.spendable);
+    assert!(!row.spendable.contains("NaN"), "{}", row.spendable);
+    assert!(row.spendable.contains("USD"), "{}", row.spendable);
+    Ok(())
+}
+
+#[test]
 fn spend_priority_sequences_positive_expiring_balances_on_one_account() {
     let budget = account(
         1,

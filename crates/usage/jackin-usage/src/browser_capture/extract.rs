@@ -209,27 +209,35 @@ fn openai_grant_remaining(value: &Value) -> Option<f64> {
     })
 }
 
-fn rounded_openai_parts(known: BTreeMap<i64, f64>, currency: &str) -> Vec<Value> {
+fn rounded_openai_parts(
+    known: BTreeMap<i64, f64>,
+    currency: &str,
+) -> Result<Vec<Value>, &'static str> {
     let mut total = 0.0;
     let mut allocated = 0.0;
     let mut parts = Vec::new();
     for (at, remaining) in known {
-        total = crate::credits::add_finite(total, remaining);
-        let scaled = scale_to_minor(total, currency);
-        let rounded = if scaled.is_finite() { scaled } else { f64::MAX };
+        total = crate::credits::checked_add_finite(total, remaining)
+            .ok_or("OpenAI credit grants are out of range")?;
+        let rounded = scale_to_minor(total, currency);
+        if !rounded.is_finite() {
+            return Err("OpenAI credit grants are out of range");
+        }
         let available = rounded - allocated;
-        let available = if available.is_finite() {
-            available
-        } else {
-            0.0
-        };
+        if !available.is_finite() {
+            return Err("OpenAI credit grants are out of range");
+        }
         parts.push(json!({"expires_at": at, "available": available}));
         allocated = rounded;
     }
-    parts
+    Ok(parts)
 }
 
-fn openai_credit_parts(grants: &[Value], currency: &str, now: i64) -> Vec<Value> {
+fn openai_credit_parts(
+    grants: &[Value],
+    currency: &str,
+    now: i64,
+) -> Result<Vec<Value>, &'static str> {
     let mut expired = BTreeMap::<i64, f64>::new();
     let mut open = BTreeMap::<i64, f64>::new();
     let mut parts = Vec::new();
@@ -247,7 +255,7 @@ fn openai_credit_parts(grants: &[Value], currency: &str, now: i64) -> Vec<Value>
         let remaining = openai_grant_remaining(grant);
         if remaining
             .or_else(|| grant["grant_amount"].as_f64())
-            .is_none_or(|amount| amount <= 0.0)
+            .is_none_or(|amount| !amount.is_finite() || amount <= 0.0)
         {
             continue;
         }
@@ -258,14 +266,15 @@ fn openai_credit_parts(grants: &[Value], currency: &str, now: i64) -> Vec<Value>
                 open.entry(at)
             };
             let total = bucket.or_default();
-            *total = crate::credits::add_finite(*total, remaining);
+            *total = crate::credits::checked_add_finite(*total, remaining)
+                .ok_or("OpenAI credit grants are out of range")?;
         } else {
             parts.push(json!({"expires_at": at, "available": null}));
         }
     }
-    parts.extend(rounded_openai_parts(expired, currency));
-    parts.extend(rounded_openai_parts(open, currency));
-    parts
+    parts.extend(rounded_openai_parts(expired, currency)?);
+    parts.extend(rounded_openai_parts(open, currency)?);
+    Ok(parts)
 }
 
 fn openai_org_conflict<'a>(value: &'a Value, expected: &str) -> Option<&'a str> {
@@ -405,10 +414,11 @@ pub fn extract_openai_platform(
         return parse_error("OpenAI credit grants balance is out of range");
     }
     let grants = value["grants"].as_array();
-    let credit_parts = crate::credits::bound_raw_parts(
-        openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency, now),
-        now,
-    );
+    let credit_parts = match openai_credit_parts(grants.map_or(&[], Vec::as_slice), &currency, now)
+    {
+        Ok(parts) => crate::credits::bound_raw_parts(parts, now),
+        Err(message) => return parse_error(message),
+    };
     let expires_at = credit_parts
         .iter()
         .filter_map(|part| part["expires_at"].as_i64())
