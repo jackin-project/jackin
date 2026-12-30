@@ -317,6 +317,21 @@ fn a_json_value_is_read_as_a_number_or_as_text() {
 }
 
 #[test]
+fn rounding_to_i64_handles_zero_min_max_and_half_away_from_zero() -> Result<(), DecimalError> {
+    let rounded = |text: &str, places: u32| {
+        Ok::<_, DecimalError>(Decimal::parse_text(text)?.rounded_i64(places))
+    };
+    assert_eq!(rounded("-9223372036854775808", 0)?, Some(i64::MIN));
+    assert_eq!(rounded("9223372036854775807", 0)?, Some(i64::MAX));
+    assert_eq!(rounded("-9223372036854775809", 0)?, None);
+    assert_eq!(rounded("9223372036854775808", 0)?, None);
+    assert_eq!(Decimal::ZERO.rounded_i64(39), Some(0));
+    assert_eq!(rounded("1.005", 2)?, Some(101));
+    assert_eq!(rounded("-1.005", 2)?, Some(-101));
+    Ok(())
+}
+
+#[test]
 fn only_a_whole_amount_within_the_integers_is_a_count() -> Result<(), DecimalError> {
     assert_eq!(number("39")?.to_i64(), Some(39));
     assert_eq!(number("-5")?.to_i64(), Some(-5));

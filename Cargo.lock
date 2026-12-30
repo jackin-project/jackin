@@ -2984,7 +2984,10 @@ dependencies = [
 name = "jackin-usage-provider-boundless"
 version = "0.1.0"
 dependencies = [
+ "jackin-core",
+ "jackin-testkit",
  "jackin-usage-provider-core",
+ "tokio",
 ]
 
 [[package]]

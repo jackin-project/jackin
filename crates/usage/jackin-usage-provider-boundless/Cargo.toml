@@ -14,5 +14,10 @@ publish = false
 [dependencies]
 jackin-usage-provider-core = { workspace = true }
 
+[dev-dependencies]
+jackin-core = { workspace = true }
+jackin-testkit = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
 [lints]
 workspace = true

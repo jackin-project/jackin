@@ -76,6 +76,9 @@ impl Decimal {
     }
 
     pub fn rounded_i64(&self, places: u32) -> Option<i64> {
+        if self.is_zero() {
+            return Some(0);
+        }
         let magnitude = self.coefficient.unsigned_abs();
         let minor = if self.scale <= places {
             magnitude.checked_mul(10_u128.checked_pow(places - self.scale)?)?
@@ -88,8 +91,14 @@ impl Decimal {
                 quotient
             }
         };
-        let minor = i64::try_from(minor).ok()?;
-        Some(if self.is_negative() { -minor } else { minor })
+        if self.is_negative() {
+            if minor == (i64::MAX as u128) + 1 {
+                return Some(i64::MIN);
+            }
+            Some(-i64::try_from(minor).ok()?)
+        } else {
+            i64::try_from(minor).ok()
+        }
     }
 
     #[must_use]
