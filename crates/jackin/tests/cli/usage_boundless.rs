@@ -30,18 +30,24 @@ const MAX_CREDITS: &str = r#"{"balance":0,"currency":"usd","key":{"limit":null,"
 const FIXED_CREDITS: &str = r#"{"balance":25.5,"currency":"usd","key":{"limit":null,"spent":0},"object":"credits","total_credits":25.5,"total_spent":0,"plan":{"allowance":0,"left":0,"overage":false,"percent":0,"name":"Team","period_end":"2027-01-29T08:40:14.000Z","price":0,"status":"active","team_credits":5,"tier":0,"used":0}}"#;
 
 fn serve(server: &UsageServer, quota: &str, credits: &str) {
+    serve_for_host(server, quota, credits, None);
+}
+
+fn serve_for_host(server: &UsageServer, quota: &str, credits: &str, host: Option<&str>) {
     let bearer = format!("Bearer {KEY}");
-    server.serve(
-        Provider::Boundless,
-        Method::Get,
-        QUOTA_PATH,
-        Route::json(200, quota).requires_header("authorization", &bearer),
-    );
-    server.serve(
+    let route = |body: &str| {
+        let route = Route::json(200, body).requires_header("authorization", &bearer);
+        match host {
+            Some(host) => route.requires_header("host", host),
+            None => route,
+        }
+    };
+    server.replace(Provider::Boundless, Method::Get, QUOTA_PATH, route(quota));
+    server.replace(
         Provider::Boundless,
         Method::Get,
         CREDITS_PATH,
-        Route::json(200, credits).requires_header("authorization", &bearer),
+        route(credits),
     );
 }
 
@@ -248,7 +254,12 @@ async fn fixed_plan_with_positive_balance_shows_the_balance() -> TestResult {
 async fn eu_region_is_saved_and_shown() -> TestResult {
     guard(async {
         let (_world, cli, server, id) = connected("Europe", Some("eu")).await?;
-        serve(&server, MEGA_QUOTA, MEGA_CREDITS);
+        serve_for_host(
+            &server,
+            MEGA_QUOTA,
+            MEGA_CREDITS,
+            Some("api.eu.inference.boundless.network"),
+        );
         cli.run(&["usage", "refresh", "--json", "--account", &id])
             .await?
             .ok()?;
@@ -259,6 +270,7 @@ async fn eu_region_is_saved_and_shown() -> TestResult {
             "{}",
             details.stdout
         );
+        assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
         Ok(())
     })
     .await
@@ -449,7 +461,12 @@ async fn host_usage_reads_the_eu_region_from_config() -> TestResult {
         cli.env
             .push(("BOUNDLESS_API_KEY".to_owned(), KEY.to_owned()));
         let server = world.usage.get().await?;
-        serve(server, FIXED_QUOTA, FIXED_CREDITS);
+        serve_for_host(
+            server,
+            FIXED_QUOTA,
+            FIXED_CREDITS,
+            Some("api.eu.inference.boundless.network"),
+        );
         let ran = cli.run(&["usage", "host"]).await?;
         ran.ok()?;
         assert!(
@@ -465,6 +482,7 @@ async fn host_usage_reads_the_eu_region_from_config() -> TestResult {
             "{}",
             ran.stdout
         );
+        assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
         Ok(())
     })
     .await
@@ -585,6 +603,62 @@ async fn account_add_saves_the_boundless_region_and_rejects_other_providers() ->
         let config = cli.stored().await?;
         assert!(config.account(&AccountName::parse("us")?).is_none());
         assert!(config.account(&AccountName::parse("bad")?).is_none());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn team_credits_round_fractional_cents_exactly() -> TestResult {
+    guard(async {
+        let (world, cli, server, id) = connected("Team", Some("eu")).await?;
+        for (index, (raw, expected)) in [
+            ("1.005", "1.01"),
+            ("2.675", "2.68"),
+            ("10.075", "10.08"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                world.clock.advance(Duration::from_secs(31));
+            }
+            let credits = format!(
+                r#"{{"balance":25.5,"currency":"usd","key":{{"limit":null,"spent":0}},"object":"credits","total_credits":25.5,"total_spent":0,"plan":{{"allowance":0,"left":0,"overage":false,"percent":0,"name":"Team","period_end":"2027-01-29T08:40:14.000Z","price":0,"status":"active","team_credits":{raw},"tier":0,"used":0}}}}"#
+            );
+            serve(&server, FIXED_QUOTA, &credits);
+            cli.run(&["usage", "refresh", "--json", "--account", &id])
+                .await?
+                .ok()?;
+            let details = cli.run(&["usage", "details", "--account", &id]).await?;
+            details.ok()?;
+            let expected_text = format!("team credits {expected} USD");
+            assert!(
+                details.stdout.contains(&expected_text),
+                "{expected_text}\n{}",
+                details.stdout
+            );
+            let details_json = cli
+                .run(&["usage", "details", "--json", "--account", &id])
+                .await?;
+            details_json.ok()?;
+            let details_json: Value = serde_json::from_str(&details_json.stdout)?;
+            assert_eq!(
+                details_json["accounts"][0]["usage"]["team_credits"].as_str(),
+                Some(expected)
+            );
+            let lines = details_json["accounts"][0]["details"]
+                .as_array()
+                .ok_or("details lines")?;
+            let expected_line = format!("Team credits · {expected} USD");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.as_str() == Some(expected_line.as_str())),
+                "{expected_line}: {lines:?}"
+            );
+        }
+        assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
         Ok(())
     })
     .await

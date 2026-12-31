@@ -149,11 +149,10 @@ pub(crate) fn export_detail_lines(
                 if let Some(overage) = data["overage"].as_bool() {
                     lines.push(format!("Overage · {}", if overage { "On" } else { "Off" }));
                 }
-                if let Some(team) = data["team_credits"].as_f64() {
-                    lines.push(format!(
-                        "Team credits · {}",
-                        text::credits_amount(team, data["currency"].as_str())
-                    ));
+                if let Some(team) =
+                    text::credits_amount(&data["team_credits"], data["currency"].as_str())
+                {
+                    lines.push(format!("Team credits · {team}"));
                 }
             }
             _ => {}

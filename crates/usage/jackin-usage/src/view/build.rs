@@ -611,34 +611,39 @@ fn meter(
 
 fn collision_base(key: &str) -> &str {
     key.rsplit_once('-')
-        .filter(|(_, suffix)| suffix.parse::<u32>().is_ok_and(|suffix| suffix >= 2))
+        .filter(|(_, suffix)| {
+            !suffix.starts_with(['+', '0']) && suffix.parse::<u32>().is_ok_and(|suffix| suffix >= 2)
+        })
         .map_or(key, |(base, _)| base)
 }
 
 fn identify(key: &str, resource: &Value, provider: UsageProvider) -> (String, Role) {
     let base = collision_base(key);
-    if let Some((_, name, role)) = TABLE.iter().find(|(known, _, _)| *known == base) {
-        return ((*name).to_owned(), *role);
+    let name = || {
+        resource["label"]
+            .as_str()
+            .filter(|label| !label.trim().is_empty())
+            .map_or_else(|| plain(key), plain)
+    };
+    if provider == UsageProvider::Boundless {
+        return (name(), Role::Overall);
     }
-    let role =
-        if provider == UsageProvider::Boundless || base == "window" || base.starts_with("general/")
-        {
-            Role::Overall
-        } else if base.starts_with("spark")
-            || base.starts_with("3p-")
-            || base.starts_with("gemini-")
-            || base.ends_with("/interval")
-            || base.ends_with("/weekly")
-        {
-            Role::Scoped
-        } else {
-            Role::Addon
-        };
-    let name = resource["label"]
-        .as_str()
-        .filter(|label| !label.trim().is_empty())
-        .map_or_else(|| plain(key), plain);
-    (name, role)
+    if let Some((_, known_name, role)) = TABLE.iter().find(|(known, _, _)| *known == base) {
+        return ((*known_name).to_owned(), *role);
+    }
+    let role = if base == "window" || base.starts_with("general/") {
+        Role::Overall
+    } else if base.starts_with("spark")
+        || base.starts_with("3p-")
+        || base.starts_with("gemini-")
+        || base.ends_with("/interval")
+        || base.ends_with("/weekly")
+    {
+        Role::Scoped
+    } else {
+        Role::Addon
+    };
+    (name(), role)
 }
 
 fn window(resource: &Value, resets_at: Option<Timestamp>) -> Option<u32> {
@@ -1143,12 +1148,10 @@ fn facts(body: &Value) -> Vec<Fact> {
     );
     facts.extend(text("plan_status").map(Fact::PlanStatus));
     facts.extend(body["overage"].as_bool().map(Fact::Overage));
-    facts.extend(body["team_credits"].as_f64().map(|amount| {
-        Fact::TeamCredits(crate::view::text::credits_amount(
-            amount,
-            body["currency"].as_str(),
-        ))
-    }));
+    facts.extend(
+        crate::view::text::credits_amount(&body["team_credits"], body["currency"].as_str())
+            .map(Fact::TeamCredits),
+    );
     facts
 }
 

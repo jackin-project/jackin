@@ -9,6 +9,7 @@ use jackin_usage_provider_boundless::{
 use jackin_usage_provider_core::{Http, ProviderError};
 use serde_json::{Map, Value, json};
 
+use crate::credits;
 use crate::view::observed::{Fact, confirm};
 
 fn unique_key(
@@ -54,9 +55,9 @@ pub(super) async fn read_snapshot(
             let id = unique_key(&resources, &mut next_suffix, base);
             let used = window.used_percent;
             let label = if window.label.trim().is_empty() {
-                FALLBACK_WINDOW_LABEL
+                FALLBACK_WINDOW_LABEL.to_owned()
             } else {
-                window.label.trim()
+                credits::sanitized_label(&window.label)
             };
             let mut resource = json!({
                 "kind": "consumption",
@@ -72,8 +73,8 @@ pub(super) async fn read_snapshot(
             resources.insert(id, resource);
         }
     }
-    let balance = usage.credits.balance;
-    if !balance.is_zero() {
+    let minor = usage.credits.balance_minor()?;
+    if minor != 0 {
         let id = unique_key(&resources, &mut next_suffix, "balance");
         resources.insert(
             id,
@@ -82,7 +83,7 @@ pub(super) async fn read_snapshot(
                 "unit": usage.credits.currency.to_ascii_lowercase(),
                 "currency": usage.credits.currency.clone(),
                 "exponent": 2,
-                "available": usage.credits.balance_minor()?,
+                "available": minor,
                 "label": "Balance",
             }),
         );
@@ -95,17 +96,20 @@ pub(super) async fn read_snapshot(
     });
     if let Some(plan) = &usage.credits.plan {
         if let Some(name) = &plan.name {
-            snapshot["plan"] = json!(name);
+            snapshot["plan"] = json!(credits::sanitized_label(name));
             confirm(&mut snapshot, Fact::Plan);
         }
         if let Some(status) = &plan.status {
-            snapshot["plan_status"] = json!(status);
+            snapshot["plan_status"] = json!(credits::sanitized_label(status));
         }
         if let Some(overage) = plan.overage {
             snapshot["overage"] = json!(overage);
         }
         if let Some(team_credits) = plan.team_credits {
-            snapshot["team_credits"] = json!(team_credits.to_f64());
+            let minor = team_credits
+                .rounded_i64(2)
+                .ok_or(ProviderError::OUT_OF_RANGE)?;
+            snapshot["team_credits"] = json!(credits::format_minor(minor));
         }
     }
     if snapshot["plan"].is_null()
@@ -114,7 +118,7 @@ pub(super) async fn read_snapshot(
             .iter()
             .find_map(|account| account.label.as_ref())
     {
-        snapshot["plan"] = json!(label);
+        snapshot["plan"] = json!(credits::sanitized_label(label));
     }
     Ok(snapshot)
 }

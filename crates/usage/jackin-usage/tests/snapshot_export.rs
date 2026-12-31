@@ -716,3 +716,62 @@ fn boundless_balance_remains_a_standard_balance_resource() {
     assert!(public["usage"].get("credit_balances").is_none(), "{public}");
     assert!(public["usage"].get("expired_credits").is_none(), "{public}");
 }
+
+#[test]
+fn public_usage_and_details_sanitize_resource_labels() {
+    use jackin_usage::dashboard::DashboardSettings;
+    use jackin_usage::export::details_account;
+
+    let account = ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider: UsageProvider::Boundless,
+        email: None,
+        email_source: None,
+        label: "Team".into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    };
+    let hostile = format!("{}tail", "\u{1b}[31m5h\nrefill".repeat(40));
+    let snapshot = json!({
+        "label": "Top\u{1b}[2J\nLabel",
+        "resources": {
+            "window": {
+                "kind": "consumption",
+                "unit": "percent",
+                "limit": 100.0,
+                "used": 10.0,
+                "remaining": 90.0,
+                "label": hostile
+            }
+        }
+    });
+    let expected_label = format!(
+        "{}\\u{{1b}}[31m5h\\nre",
+        "\\u{1b}[31m5h\\nrefill".repeat(12)
+    );
+    let public = snapshot_account(&account, Some(20), Some(&snapshot), 620);
+    assert!(public["usage"].get("label").is_none(), "{public}");
+    let public_label = public["usage"]["resources"]["window"]["label"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(public_label, expected_label.as_str());
+    assert_eq!(public_label.len(), 256);
+    assert!(!public_label.contains(['\u{1b}', '\n']));
+    let details = serde_json::to_value(details_account(
+        (account, Some(20), Some(snapshot)),
+        0,
+        &DashboardSettings::default(),
+        None,
+        jackin_core::Timestamp(620),
+    ))
+    .unwrap_or_default();
+    let details_label = details["usage"]["resources"]["window"]["label"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(details_label, expected_label.as_str());
+    let root_label = details["usage"]["label"].as_str().unwrap_or_default();
+    assert_eq!(root_label, "Top\\u{1b}[2J\\nLabel");
+    assert_eq!(root_label.len(), 19);
+    assert!(!root_label.contains(['\u{1b}', '\n']));
+}

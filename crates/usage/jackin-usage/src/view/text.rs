@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_core::Timestamp;
+use jackin_usage_provider_core::Decimal;
+use serde_json::Value;
 use time::{Date, OffsetDateTime, UtcOffset};
 use unicode_width::UnicodeWidthStr;
 
@@ -175,9 +177,23 @@ pub fn money(value: f64, currency: Currency) -> String {
     format!("{} {}", decimal(value, true), currency.as_str())
 }
 
-pub fn credits_amount(value: f64, currency: Option<&str>) -> String {
+fn credits_minor(value: &Value) -> Option<i64> {
+    let exact = match value {
+        Value::String(text) => Decimal::parse_text(text).ok()?,
+        Value::Number(number) => Decimal::parse_number(&number.to_string()).ok()?,
+        _ => return None,
+    };
+    exact.rounded_i64(2)
+}
+
+pub fn credits_amount(value: &Value, currency: Option<&str>) -> Option<String> {
+    let minor = credits_minor(value)?;
     let currency = currency.and_then(Currency::new).unwrap_or(Currency::USD);
-    format!("{value:.2} {}", currency.as_str())
+    Some(format!(
+        "{} {}",
+        crate::credits::format_minor(minor),
+        currency.as_str()
+    ))
 }
 
 fn unit_word(unit: Unit) -> Option<&'static str> {
@@ -1025,11 +1041,14 @@ impl Flow<'_> {
     }
 
     fn split_word<'a>(&mut self, mut word: &'a str, tone: Tone, mut room: usize) -> &'a str {
-        while width(word) > room {
+        let mut remaining = width(word);
+        while remaining > room {
             let split = fitting_prefix(word, room);
             if split > 0 {
                 let (piece, rest) = word.split_at(split);
+                let piece_width = width(piece);
                 self.push(piece.to_owned(), tone);
+                remaining = remaining.saturating_sub(piece_width);
                 word = rest;
             }
             self.turn();

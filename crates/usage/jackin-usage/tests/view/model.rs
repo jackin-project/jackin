@@ -2219,3 +2219,130 @@ fn boundless_windows_use_the_overall_role_for_unknown_ids() -> Result<()> {
     assert_eq!(tree.root.role, Role::Overall);
     Ok(())
 }
+
+#[test]
+fn team_credits_round_exactly_and_accept_numeric_snapshots() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    for (index, (raw, expected)) in [
+        (json!("1.005"), "1.01 USD"),
+        (json!("10.075"), "10.08 USD"),
+        (json!(1.005), "1.01 USD"),
+        (json!(10.075), "10.08 USD"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = Uuid::from_u128(0x4200 + index as u128);
+        let bundle = SnapshotBundle {
+            entries: vec![(
+                (
+                    ConnectedAccount {
+                        id,
+                        provider: UsageProvider::Boundless,
+                        email: None,
+                        email_source: None,
+                        label: "Team".to_owned(),
+                        position: 0,
+                        preferences: AccountPreferences::default(),
+                        acquisition: AcquisitionMode::PolledApi,
+                    },
+                    Some(NOW.0 - 60),
+                    Some(json!({"currency": "usd", "team_credits": raw})),
+                ),
+                None,
+            )],
+            ..SnapshotBundle::default()
+        };
+        let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+        let account = find(&view, id)?;
+        assert_eq!(
+            account.facts,
+            [Fact::TeamCredits(expected.to_owned())],
+            "{index}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn boundless_ids_matching_the_shared_table_keep_api_labels_and_overall_role() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4210);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::Boundless,
+                    email: None,
+                    email_source: None,
+                    label: "Mega Unlimited".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources": {
+                    "general/weekly": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 10.0, "remaining": 90.0, "label": "Weekly refill"},
+                    "fable": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 20.0, "remaining": 80.0, "label": "5h refill"}
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    for (key, label) in [("general/weekly", "Weekly refill"), ("fable", "5h refill")] {
+        let meter = account.meters().find(|meter| meter.key == key).ok_or(key)?;
+        assert_eq!(meter.name, label, "{key}");
+        assert_eq!(meter.role, Role::Overall, "{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn collision_suffixes_reject_plus_and_leading_zero() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4211);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::OpenAiPlatform,
+                    email: None,
+                    email_source: None,
+                    label: "Mega Unlimited".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources": {
+                    "unlimited-02": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 10.0, "remaining": 90.0, "label": "Custom zero"},
+                    "unlimited-+2": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 20.0, "remaining": 80.0, "label": "Custom plus"}
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    for (key, label) in [
+        ("unlimited-02", "Custom zero"),
+        ("unlimited-+2", "Custom plus"),
+    ] {
+        let meter = account.meters().find(|meter| meter.key == key).ok_or(key)?;
+        assert_eq!(meter.name, label, "{key}");
+        assert_eq!(meter.role, Role::Addon, "{key}");
+    }
+    Ok(())
+}

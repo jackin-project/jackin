@@ -31,6 +31,17 @@ pub(crate) fn truncate_label(value: &str) -> &str {
     &value[..end]
 }
 
+pub(crate) fn sanitized_label(value: &str) -> String {
+    let plain = jackin_core::plain(value.trim());
+    truncate_label(&plain).to_owned()
+}
+
+pub(crate) fn format_minor(minor: i64) -> String {
+    let sign = if minor < 0 { "-" } else { "" };
+    let magnitude = minor.unsigned_abs();
+    format!("{sign}{}.{:02}", magnitude / 100, magnitude % 100)
+}
+
 pub(crate) fn checked_add_finite(left: f64, right: f64) -> Option<f64> {
     let sum = || left + right;
     (left.is_finite() && right.is_finite())

@@ -217,3 +217,99 @@ async fn boundless_snapshot_rounds_fractional_cents_and_caps_window_collisions()
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }
+
+#[tokio::test]
+async fn boundless_snapshot_sanitizes_labels_omits_sub_cent_balance_and_rounds_team_credits()
+-> Result<()> {
+    let server = UsageServer::start().await?;
+    let provider = Provider::Boundless;
+    let auth =
+        |body: &str| Route::json(200, body).requires_header("authorization", "Bearer sk-fixture");
+    let hostile = "\u{1b}[31m5h\nrefill";
+    let oversized = "\u{1b}".repeat(400);
+    let quota = json!({
+        "accounts": [{
+            "id": "org",
+            "label": "Team",
+            "windows": [
+                {"id": "unlimited", "label": hostile, "usedPercent": 10},
+                {"id": "limited", "label": oversized, "usedPercent": 20}
+            ]
+        }],
+        "version": 1
+    });
+    server.serve(provider, Method::Get, "/v1/quota", auth(&quota.to_string()));
+    server.serve(
+        provider,
+        Method::Get,
+        "/v1/credits",
+        auth(
+            r#"{"balance":"0.001","currency":"usd","plan":{"name":"Team\nPlan","status":"active\u001b","team_credits":10.075}}"#,
+        ),
+    );
+    let method = KeyConnection::for_provider(provider, Some("eu"))?;
+    let key = Secret::new("sk-fixture".to_owned());
+    let snapshot = method.read(&server.endpoints(), &key).await?;
+    let resources = snapshot["resources"].as_object().ok_or("resources")?;
+    assert_eq!(resources["unlimited"]["label"], "\\u{1b}[31m5h\\nrefill");
+    let bounded = resources["limited"]["label"]
+        .as_str()
+        .ok_or("bounded label")?;
+    let expected_bounded = format!("{}\\u{{1", "\\u{1b}".repeat(42));
+    assert_eq!(bounded, expected_bounded);
+    assert_eq!(bounded.len(), 256);
+    assert!(!bounded.contains(['\u{1b}', '\n']));
+    assert_eq!(snapshot["plan"], "Team\\nPlan");
+    assert_eq!(snapshot["plan_status"], "active\\u{1b}");
+    assert_eq!(snapshot["team_credits"], "10.08");
+    assert!(resources.get("balance").is_none(), "{resources:?}");
+    server.replace(
+        provider,
+        Method::Get,
+        "/v1/credits",
+        auth(r#"{"balance":"90071992547409.92","currency":"usd","plan":null}"#),
+    );
+    let error = method
+        .read(&server.endpoints(), &key)
+        .await
+        .err()
+        .ok_or("expected rejection")?;
+    assert!(matches!(error, ProviderError::OUT_OF_RANGE), "{error:?}");
+    server.replace(
+        provider,
+        Method::Get,
+        "/v1/credits",
+        auth(
+            r#"{"balance":0,"currency":"usd","plan":{"name":"Team","team_credits":"92233720368547758.08"}}"#,
+        ),
+    );
+    let error = method
+        .read(&server.endpoints(), &key)
+        .await
+        .err()
+        .ok_or("expected rejection")?;
+    assert!(matches!(error, ProviderError::OUT_OF_RANGE), "{error:?}");
+    let account_label = format!("Plan\n{}", "é".repeat(200));
+    let quota = json!({
+        "accounts": [{
+            "id": "org",
+            "label": account_label,
+            "windows": [{"id": "unlimited", "label": "Unlimited refill", "usedPercent": 10}]
+        }],
+        "version": 1
+    });
+    server.replace(provider, Method::Get, "/v1/quota", auth(&quota.to_string()));
+    server.replace(
+        provider,
+        Method::Get,
+        "/v1/credits",
+        auth(r#"{"balance":0,"currency":"usd","plan":null}"#),
+    );
+    let snapshot = method.read(&server.endpoints(), &key).await?;
+    let expected_plan = format!("Plan\\n{}", "é".repeat(125));
+    assert_eq!(snapshot["plan"].as_str(), Some(expected_plan.as_str()));
+    assert_eq!(snapshot["plan"].as_str().map(str::len), Some(256));
+    assert!(!snapshot["plan"].as_str().unwrap_or_default().contains('\n'));
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}

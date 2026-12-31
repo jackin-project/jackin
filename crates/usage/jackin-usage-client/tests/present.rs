@@ -1378,3 +1378,27 @@ fn resource_title_prefers_a_transported_resource_label() -> Result<(), ClientErr
     );
     Ok(())
 }
+
+#[test]
+fn collision_suffixes_strip_for_titles_and_ordering() -> Result<(), ClientError> {
+    let boundless = provider("boundless")?;
+    assert_eq!(title(&boundless, "unlimited-2"), "Unlimited refill");
+    assert_eq!(title(&boundless, "balance-2"), "Balance");
+    assert_eq!(title(&boundless, "unlimited-02"), "Unlimited 02");
+    assert_eq!(title(&boundless, "unlimited-+2"), "Unlimited +2");
+    assert_eq!(
+        resource_order(&boundless, "unlimited-2").0,
+        resource_order(&boundless, "unlimited").0
+    );
+    assert_eq!(
+        resource_order(&boundless, "balance-2").0,
+        resource_order(&boundless, "balance").0
+    );
+    assert_eq!(resource_order(&boundless, "unlimited-02").0, u16::MAX);
+    assert_eq!(resource_order(&boundless, "unlimited-+2").0, u16::MAX);
+    assert_eq!(
+        ordered(&["unlimited-2", "window", "unlimited"], &boundless),
+        ["unlimited", "unlimited-2", "window"]
+    );
+    Ok(())
+}

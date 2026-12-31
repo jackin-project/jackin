@@ -17,7 +17,9 @@ const INVALID_PERCENT: &str = "invalid Boundless quota percentage";
 const INVALID_RENEWAL: &str = "invalid Boundless plan renewal time";
 pub const FALLBACK_WINDOW_ID: &str = "window";
 pub const FALLBACK_WINDOW_LABEL: &str = "Unlimited refill";
-const MAX_MINOR: u64 = 9_007_199_254_740_992;
+const MAX_MINOR: u64 = 9_007_199_254_740_991;
+const MAX_ID_BYTES: usize = 128;
+const MAX_TEXT_BYTES: usize = 256;
 pub const MAX_QUOTA_WINDOWS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +80,7 @@ pub struct Usage {
 }
 
 pub async fn read(http: &Http, region: Region, key: &str) -> Result<Usage, ProviderError> {
+    let key = key.trim();
     if key.starts_with(BILLING_PREFIX) {
         return Err(ProviderError::Unsupported(
             "Boundless billing keys cannot read usage; use an inference key",
@@ -130,14 +133,10 @@ impl Usage {
                 );
             }
         }
-        let balance = self.credits.balance;
-        if !balance.is_zero() {
-            let money = Money::new(
-                self.credits.balance_minor()?,
-                2,
-                self.credits.currency.clone(),
-            )
-            .ok_or(ProviderError::OUT_OF_RANGE)?;
+        let minor = self.credits.balance_minor()?;
+        if minor != 0 {
+            let money = Money::new(minor, 2, self.credits.currency.clone())
+                .ok_or(ProviderError::OUT_OF_RANGE)?;
             out.push(
                 Bucket::named(BucketKind::Credits, "Balance").left(Some(Remaining::Amount(money))),
             );
@@ -150,6 +149,9 @@ fn parse_quota(body: &Exact) -> Result<Vec<QuotaAccount>, ProviderError> {
     let accounts = body["accounts"]
         .as_list()
         .ok_or(ProviderError::Decode(INVALID_QUOTA))?;
+    if accounts.len() > MAX_QUOTA_WINDOWS {
+        return Err(ProviderError::Decode("too many Boundless quota windows"));
+    }
     let hundred = Decimal::from_parts(100, 0).ok_or(ProviderError::Decode(INVALID_PERCENT))?;
     let mut out = Vec::with_capacity(accounts.len());
     let mut window_count = 0usize;
@@ -157,7 +159,7 @@ fn parse_quota(body: &Exact) -> Result<Vec<QuotaAccount>, ProviderError> {
         if !account.is_object() {
             return Err(ProviderError::Decode(INVALID_QUOTA));
         }
-        let label = optional_text(&account["label"])?;
+        let label = optional_text(&account["label"], MAX_TEXT_BYTES)?;
         let windows = account["windows"]
             .as_list()
             .ok_or(ProviderError::Decode(INVALID_QUOTA))?;
@@ -178,8 +180,8 @@ fn parse_quota(body: &Exact) -> Result<Vec<QuotaAccount>, ProviderError> {
             }
             let used_percent = used.to_f64();
             parsed.push(Window {
-                id: optional_text(&window["id"])?.unwrap_or_default(),
-                label: optional_text(&window["label"])?.unwrap_or_default(),
+                id: optional_text(&window["id"], MAX_ID_BYTES)?.unwrap_or_default(),
+                label: optional_text(&window["label"], MAX_TEXT_BYTES)?.unwrap_or_default(),
                 used_percent,
             });
         }
@@ -198,7 +200,7 @@ fn parse_credits(body: &Exact) -> Result<Credits, ProviderError> {
     let balance = body["balance"]
         .decimal()?
         .ok_or(ProviderError::Decode("missing Boundless balance"))?;
-    let currency = optional_text(&body["currency"])?
+    let currency = optional_text(&body["currency"], MAX_TEXT_BYTES)?
         .filter(|text| text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_alphabetic()))
         .ok_or(ProviderError::Decode("invalid Boundless currency"))?
         .to_ascii_uppercase();
@@ -224,8 +226,8 @@ fn parse_credits(body: &Exact) -> Result<Credits, ProviderError> {
             )
         };
         Some(Plan {
-            name: optional_text(&plan["name"])?,
-            status: optional_text(&plan["status"])?,
+            name: optional_text(&plan["name"], MAX_TEXT_BYTES)?,
+            status: optional_text(&plan["status"], MAX_TEXT_BYTES)?,
             period_end,
             overage,
             team_credits: if plan["team_credits"].is_null() {
@@ -248,7 +250,18 @@ fn parse_credits(body: &Exact) -> Result<Credits, ProviderError> {
     })
 }
 
-fn optional_text(value: &Exact) -> Result<Option<String>, ProviderError> {
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn optional_text(value: &Exact, max_bytes: usize) -> Result<Option<String>, ProviderError> {
     if value.is_null() {
         return Ok(None);
     }
@@ -256,5 +269,5 @@ fn optional_text(value: &Exact) -> Result<Option<String>, ProviderError> {
         .as_str()
         .ok_or(ProviderError::Decode("invalid Boundless text field"))?;
     let trimmed = text.trim();
-    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+    Ok((!trimmed.is_empty()).then(|| truncate_utf8(trimmed, max_bytes).to_owned()))
 }
