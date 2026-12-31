@@ -235,12 +235,19 @@ impl Config {
             blocks.push(format!("[defaults.accounts]\n{}", lines.concat()));
         }
         for account in self.accounts.values() {
-            blocks.push(format!(
-                "[accounts.{}]\nprovider = {}\ncredential = {}\n",
+            let mut block = format!(
+                "[accounts.{}]\nprovider = {}\n",
                 key(account.name.as_str()),
                 quote(account.provider.as_str()),
-                credential(&account.credential),
+            );
+            if let Some(region) = account.region {
+                block.push_str(&format!("region = {}\n", quote(region.as_str())));
+            }
+            block.push_str(&format!(
+                "credential = {}\n",
+                credential(&account.credential)
             ));
+            blocks.push(block);
         }
         for (name, entry) in &self.roles {
             blocks.push(role_block(name.as_str(), entry));

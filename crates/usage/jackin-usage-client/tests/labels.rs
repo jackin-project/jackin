@@ -5,7 +5,7 @@ use jackin_usage_client::{ClientError, Label, Reading, Snapshot, decode_snapshot
 
 const USAGE: &str = include_str!("fixtures/usage.json");
 const ACCOUNT_LABEL: &str = "account-1";
-const SPEND_LABEL: &str = "account-11";
+const SPEND_LABEL: &str = "account-12";
 const OFFER_LABEL: &str = "text-2";
 const UNNAMED: &str = "(unnamed)";
 

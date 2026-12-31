@@ -2139,6 +2139,11 @@
               "manifest": "crates/jackin-core/Cargo.toml"
             },
             {
+              "name": "jackin-usage-provider-boundless",
+              "kind": "normal",
+              "manifest": "crates/usage/jackin-usage-provider-boundless/Cargo.toml"
+            },
+            {
               "name": "jackin-usage-provider-claude",
               "kind": "normal",
               "manifest": "crates/usage/jackin-usage-provider-claude/Cargo.toml"
@@ -2588,9 +2593,9 @@
           ]
         },
         {
-          "name": "jackin-usage-provider-claude",
+          "name": "jackin-usage-provider-boundless",
           "version": "0.1.0",
-          "manifest": "crates/usage/jackin-usage-provider-claude/Cargo.toml",
+          "manifest": "crates/usage/jackin-usage-provider-boundless/Cargo.toml",
           "dependencies": [
             {
               "name": "jackin-usage-provider-core",
@@ -2598,20 +2603,45 @@
               "manifest": "crates/usage/jackin-usage-provider-core/Cargo.toml"
             },
             {
-              "name": "serde_json",
-              "kind": "normal",
-              "manifest": null
+              "name": "jackin-core",
+              "kind": "dev",
+              "manifest": "crates/jackin-core/Cargo.toml"
+            },
+            {
+              "name": "jackin-testkit",
+              "kind": "dev",
+              "manifest": "crates/jackin-testkit/Cargo.toml"
+            },
+            {
+              "name": "tokio",
+              "kind": "dev",
+              "manifest": null,
+              "features": [
+                "sync",
+                "macros",
+                "rt"
+              ]
             }
           ],
           "targets": [
             {
-              "name": "jackin_usage_provider_claude",
+              "name": "jackin_usage_provider_boundless",
               "kinds": [
                 "lib"
               ],
               "tests": true,
               "doctest": true,
-              "source": "crates/usage/jackin-usage-provider-claude/src/lib.rs",
+              "source": "crates/usage/jackin-usage-provider-boundless/src/lib.rs",
+              "requires_features": false
+            },
+            {
+              "name": "usage",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-provider-boundless/tests/usage.rs",
               "requires_features": false
             }
           ]
@@ -2744,6 +2774,35 @@
               "tests": true,
               "doctest": false,
               "source": "crates/usage/jackin-usage-provider-core/tests/money.rs",
+              "requires_features": false
+            }
+          ]
+        },
+        {
+          "name": "jackin-usage-provider-claude",
+          "version": "0.1.0",
+          "manifest": "crates/usage/jackin-usage-provider-claude/Cargo.toml",
+          "dependencies": [
+            {
+              "name": "jackin-usage-provider-core",
+              "kind": "normal",
+              "manifest": "crates/usage/jackin-usage-provider-core/Cargo.toml"
+            },
+            {
+              "name": "serde_json",
+              "kind": "normal",
+              "manifest": null
+            }
+          ],
+          "targets": [
+            {
+              "name": "jackin_usage_provider_claude",
+              "kinds": [
+                "lib"
+              ],
+              "tests": true,
+              "doctest": true,
+              "source": "crates/usage/jackin-usage-provider-claude/src/lib.rs",
               "requires_features": false
             }
           ]
@@ -3533,7 +3592,7 @@
     }
   },
   "manifests": {
-    "Cargo.toml": "ebd0b052100ee3318b9ad894d219f350873b7db3904817edc0d175ba166de51c",
+    "Cargo.toml": "dfa4cc3877738065440b05b6d5931a4013feb652344a1ba5e46aa09bb3b086f7",
     "crates/jackin-core/Cargo.toml": "d8bacc3a8e1584d7e191121075a7e3bca68b76d9156fd68350e343b6d2f0e35e",
     "crates/jackin-image/Cargo.toml": "9b97498a682f4cb9550f4019c4839a2c3a5ff99c142235d9e34edab30cb062f3",
     "crates/jackin-openshell/Cargo.toml": "6f0bc40a09df45272e0697b20345ed999e8f0118abc80a860c9fd57adfc7a4f3",
@@ -3542,6 +3601,7 @@
     "crates/jackin-tui/Cargo.toml": "6f540ae8df1d9b2c85dbafc7e1eceaf0327f9c575b6657df78a0aa4187e0342f",
     "crates/jackin/Cargo.toml": "d6a8a498048f40ed7d9757b68af28d863ebb612e02cfe443340766514f76b4da",
     "crates/usage/jackin-usage-client/Cargo.toml": "c7b98504c0a3bf597600431a845615cca33b592bf4f4e7391b750b424e7173ae",
+    "crates/usage/jackin-usage-provider-boundless/Cargo.toml": "0161b35bd0279cb979173b2a36275e690eba07d7dcc6f4bf896d3cd9d0425965",
     "crates/usage/jackin-usage-provider-claude/Cargo.toml": "8a585594e1c95c6301ad39e7173cac73f6695253fbea3d13316dcb0af570dbd7",
     "crates/usage/jackin-usage-provider-codex/Cargo.toml": "84e88b1fc2d817a7c30f5c9b387035b2792c91845f6367fdfd8a0400912d9549",
     "crates/usage/jackin-usage-provider-core/Cargo.toml": "4b52f7f9fac25356cafbcf5f9d8adc6e427935c8fc7663db3961288ea942868b",
@@ -3552,8 +3612,8 @@
     "crates/usage/jackin-usage-provider-opencode/Cargo.toml": "9407c38d4d49990f32090a78162e44f0fef7d9556180e87fc80e7db3a8a7cce3",
     "crates/usage/jackin-usage-provider-openrouter/Cargo.toml": "be1a7c49fcb5964c7e90a271020a206a4cfb4dfc6faa4f6526e7f2ff7da062aa",
     "crates/usage/jackin-usage-provider-zai/Cargo.toml": "96721af941ffee4a68c58efbc6bd0473921a6fa73edc1bd80a9ed4e54bc84381",
-    "crates/usage/jackin-usage/Cargo.toml": "aa0742c204436495221fa7111624ac243e748fd9d0db4d4fb9c654fea6d72795",
+    "crates/usage/jackin-usage/Cargo.toml": "e0ac4eea10b0326abc49ed4313bc0243ce27325e0a0208a5f4b19d949328d192",
     "crates/xtask/Cargo.toml": "e217101d9818122d7dd6056ad57f3d644b213c7c1dcc048125f68957624dcb6d"
   },
-  "layout": "860c626ad8ca066a382f602ec5f2601687d5d7d294335082fd924d7487344c9b"
+  "layout": "f9f87585bb53c65a8134a880fd49a4dfc3918b78df39a13e8f3e9125564247d4"
 }

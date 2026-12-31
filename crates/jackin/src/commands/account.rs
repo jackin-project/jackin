@@ -246,7 +246,20 @@ async fn add(app: &App, args: AccountAddArgs) -> Result<(), CommandError> {
     {
         return Err(CommandError::ApiKeyNeedsAgent { provider });
     }
-    let account = Account::new(args.name.clone(), provider, credential)?;
+    let region = match args.region.as_deref() {
+        Some(text) => {
+            let region = jackin_core::AccountRegion::parse(text)
+                .map_err(|message| CommandError::Argument(format!("--region {message}")))?;
+            if provider != jackin_core::Provider::Boundless {
+                return Err(CommandError::Argument(
+                    "--region applies to boundless accounts".to_owned(),
+                ));
+            }
+            Some(region)
+        }
+        None => None,
+    };
+    let account = Account::new(args.name.clone(), provider, credential)?.with_region(region)?;
     let agent = agent.unwrap_or(default_agent(provider));
     match plan_account_edits_for_agent(
         &app.desk(),

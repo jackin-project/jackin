@@ -61,10 +61,34 @@ pub struct GatewayEntry {
     pub docker_engine: Option<EngineConfig>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountRegion {
+    Us,
+    Eu,
+}
+
+impl AccountRegion {
+    pub fn parse(text: &str) -> Result<AccountRegion, &'static str> {
+        match text {
+            "us" => Ok(AccountRegion::Us),
+            "eu" => Ok(AccountRegion::Eu),
+            _ => Err("expected us or eu"),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AccountRegion::Us => "us",
+            AccountRegion::Eu => "eu",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     name: AccountName,
     provider: Provider,
+    region: Option<AccountRegion>,
     credential: CredentialSource,
 }
 
@@ -542,8 +566,20 @@ impl Account {
         Ok(Account {
             name,
             provider,
+            region: None,
             credential,
         })
+    }
+
+    pub fn with_region(mut self, region: Option<AccountRegion>) -> Result<Account, ConfigError> {
+        if region.is_some() && self.provider != Provider::Boundless {
+            return Err(ConfigError::InvalidValue {
+                key: format!("accounts.{}.region", self.name),
+                message: "expected a boundless account".to_owned(),
+            });
+        }
+        self.region = region;
+        Ok(self)
     }
 
     pub fn name(&self) -> &AccountName {
@@ -552,6 +588,10 @@ impl Account {
 
     pub fn provider(&self) -> Provider {
         self.provider
+    }
+
+    pub fn region(&self) -> Option<AccountRegion> {
+        self.region
     }
 
     pub fn credential(&self) -> &CredentialSource {
@@ -627,9 +667,11 @@ impl Account {
             | CredentialSource::File { .. }
             | CredentialSource::OmpHost => match self.provider {
                 Provider::Claude | Provider::Codex => Some(AuthClass::ApiKey),
-                Provider::Zai | Provider::Kimi | Provider::Minimax | Provider::Mimo => {
-                    Some(AuthClass::StaticKey)
-                }
+                Provider::Zai
+                | Provider::Kimi
+                | Provider::Minimax
+                | Provider::Mimo
+                | Provider::Boundless => Some(AuthClass::StaticKey),
                 _ => None,
             },
             _ => None,

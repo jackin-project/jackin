@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_core::Timestamp;
+use jackin_usage_provider_core::Decimal;
+use serde_json::Value;
 use time::{Date, OffsetDateTime, UtcOffset};
 use unicode_width::UnicodeWidthStr;
 
@@ -173,6 +175,25 @@ pub fn number(value: f64) -> String {
 
 pub fn money(value: f64, currency: Currency) -> String {
     format!("{} {}", decimal(value, true), currency.as_str())
+}
+
+fn credits_minor(value: &Value) -> Option<i64> {
+    let exact = match value {
+        Value::String(text) => Decimal::parse_text(text).ok()?,
+        Value::Number(number) => Decimal::parse_number(&number.to_string()).ok()?,
+        _ => return None,
+    };
+    exact.rounded_i64(2)
+}
+
+pub fn credits_amount(value: &Value, currency: Option<&str>) -> Option<String> {
+    let minor = credits_minor(value)?;
+    let currency = currency.and_then(Currency::new).unwrap_or(Currency::USD);
+    Some(format!(
+        "{} {}",
+        crate::credits::format_minor(minor),
+        currency.as_str()
+    ))
 }
 
 fn unit_word(unit: Unit) -> Option<&'static str> {
@@ -440,6 +461,8 @@ fn region_display(region: &str) -> &str {
         "global" => "Global",
         "sgp" => "Singapore",
         "ams" => "Amsterdam",
+        "us" => "United States",
+        "eu" => "Europe",
         other => other,
     }
 }
@@ -1018,15 +1041,25 @@ impl Flow<'_> {
     }
 
     fn split_word<'a>(&mut self, mut word: &'a str, tone: Tone, mut room: usize) -> &'a str {
-        while width(word) > room {
+        let mut remaining = width(word);
+        while !word.is_empty() && remaining > room {
             let split = fitting_prefix(word, room);
             if split > 0 {
                 let (piece, rest) = word.split_at(split);
+                let piece_width = width(piece);
                 self.push(piece.to_owned(), tone);
+                remaining = remaining.saturating_sub(piece_width);
                 word = rest;
+                self.turn();
+                room = self.columns.saturating_sub(self.indent);
+            } else {
+                let next_room = self.columns.saturating_sub(self.indent);
+                if self.blank() || next_room <= room {
+                    break;
+                }
+                self.turn();
+                room = next_room;
             }
-            self.turn();
-            room = self.columns - self.indent;
         }
         word
     }

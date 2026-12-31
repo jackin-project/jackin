@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use jackin_core::{
-    CredentialSource, FileMode, FsError, HostPath, PollError, PollPlan, RegularFileProblem,
-    RepoPath, hold_lock, lock_path, write_atomic_locked,
+    AccountRegion, CredentialSource, FileMode, FsError, HostPath, PollError, PollPlan,
+    RegularFileProblem, RepoPath, hold_lock, lock_path, write_atomic_locked,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -241,6 +241,10 @@ pub(crate) fn fingerprint(
         ),
     };
     let mut text = format!("{}\0{source}", account.provider.as_str());
+    if let Some(region) = account.region.filter(|region| *region != AccountRegion::Us) {
+        text.push_str("\0region:");
+        text.push_str(region.as_str());
+    }
     if let Some(identity) = identity {
         text.push_str("\0identity:");
         text.push_str(identity);

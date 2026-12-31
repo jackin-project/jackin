@@ -713,15 +713,15 @@ fn public_resource(resource: &Value, fetched_at: Option<i64>, now: i64) -> Optio
         return None;
     }
     let mut reading = json!({"kind": kind});
+    if let Some(label) = resource["label"].as_str().filter(|s| !s.trim().is_empty()) {
+        reading["label"] = credits::sanitized_label(label).into();
+    }
     if kind == "offer" {
         if let Some(unit) = resource["unit"].as_str() {
             reading["unit"] = unit.into();
         }
         if let Some(state) = resource["state"].as_str().filter(|s| !s.trim().is_empty()) {
             reading["state"] = state.into();
-        }
-        if let Some(label) = resource["label"].as_str().filter(|s| !s.trim().is_empty()) {
-            reading["label"] = label.into();
         }
         if let Some(detail) = resource["detail"].as_str().filter(|s| !s.trim().is_empty()) {
             reading["detail"] = detail.into();

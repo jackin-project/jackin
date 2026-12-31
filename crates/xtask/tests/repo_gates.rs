@@ -299,6 +299,7 @@ fn d14() -> Specs {
             vec![Normal("reqwest"), Normal("serde_json"), Normal("thiserror")],
         ),
         ("jackin-usage-provider-claude", usage_provider()),
+        ("jackin-usage-provider-boundless", usage_provider()),
         ("jackin-usage-provider-codex", usage_provider()),
         ("jackin-usage-provider-grok", usage_provider()),
         ("jackin-usage-provider-kimi", usage_provider()),

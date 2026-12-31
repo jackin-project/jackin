@@ -4,10 +4,11 @@
 use std::path::Path;
 
 use jackin_core::{
-    Account, AccountName, AccountQuery, Agent, AllowedRoles, ChatgptAccountId, Config, ConfigEdit,
-    ConfigError, ConfigReference, CredentialSource, EngineConfig, EnvName, EnvScope, EnvValueError,
-    GatewayEntry, GatewayName, HostPath, PlainEnvValue, Platform, Provider, ReservedEnvName,
-    RoleName, RoleSet, RoleSource, ScopedEnvName, SelectionRule, Workspace, WorkspaceName,
+    Account, AccountName, AccountQuery, AccountRegion, Agent, AllowedRoles, ChatgptAccountId,
+    Config, ConfigEdit, ConfigError, ConfigReference, CredentialSource, EngineConfig, EnvName,
+    EnvScope, EnvValueError, GatewayEntry, GatewayName, HostPath, PlainEnvValue, Platform,
+    Provider, ReservedEnvName, RoleName, RoleSet, RoleSource, ScopedEnvName, SelectionRule,
+    Workspace, WorkspaceName,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1292,5 +1293,44 @@ fn a_plain_env_value_refuses_a_credential_reference_in_any_case_after_leading_sp
             "{text:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn replacing_a_credential_keeps_an_account_region() -> TestResult {
+    let mut config = Config::parse(
+        "[accounts.eu]\nprovider = \"boundless\"\nregion = \"eu\"\ncredential = { source = \"env\", var = \"BOUNDLESS_API_KEY\" }\n",
+    )?;
+    config.apply(ConfigEdit::SetAccountCredential {
+        account: acct("eu")?,
+        credential: CredentialSource::File {
+            path: hp("/keys/boundless")?,
+        },
+    })?;
+    let account = config.account(&acct("eu")?).ok_or("the account")?;
+    assert_eq!(account.region(), Some(AccountRegion::Eu));
+    let rendered = config.render();
+    assert!(rendered.contains("region = \"eu\""), "{rendered}");
+    assert!(rendered.contains("source = \"file\""), "{rendered}");
+    Ok(())
+}
+
+#[test]
+fn a_region_cannot_be_attached_to_a_non_boundless_account() -> TestResult {
+    let plain = env_account("plain", Provider::Claude, "CLAUDE_KEY")?;
+    let error = plain
+        .with_region(Some(AccountRegion::Eu))
+        .expect_err("claude cannot carry a region");
+    assert!(
+        error.to_string().contains("accounts.plain.region"),
+        "{error}"
+    );
+    let boundless = env_account("eu", Provider::Boundless, "BOUNDLESS_API_KEY")?
+        .with_region(Some(AccountRegion::Eu))?;
+    let mut config = Config::parse(BASE)?;
+    config.apply(ConfigEdit::AddAccount(boundless))?;
+    let rendered = config.render();
+    assert!(rendered.contains("region = \"eu\""), "{rendered}");
+    assert_eq!(Config::parse(&rendered)?, config);
     Ok(())
 }

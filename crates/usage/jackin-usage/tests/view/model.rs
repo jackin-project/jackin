@@ -2142,3 +2142,268 @@ fn a_zai_booster_pack_resource_is_labelled_booster_pack() -> Result<()> {
     assert!(names.contains(&"Booster pack"), "{names:?}");
     Ok(())
 }
+
+#[test]
+fn colliding_window_ids_keep_their_overall_role_and_main_selection() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4101);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::OpenAiPlatform,
+                    email: None,
+                    email_source: None,
+                    label: "Mega Unlimited".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources":{
+                    "unlimited":{"kind":"consumption","unit":"percent","limit":100.0,"used":10.0,"remaining":90.0,"label":"Unlimited refill"},
+                    "unlimited-2":{"kind":"consumption","unit":"percent","limit":100.0,"used":95.0,"remaining":5.0,"label":"Unlimited refill"}
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    let tree = account.meter_trees.first().ok_or("missing meter tree")?;
+    assert_eq!(tree.root.key, "unlimited-2");
+    assert_eq!(tree.root.role, Role::Overall);
+    assert_eq!(tree.children.len(), 1);
+    assert_eq!(tree.children[0].key, "unlimited");
+    assert_eq!(tree.children[0].role, Role::Overall);
+    Ok(())
+}
+
+#[test]
+fn boundless_windows_use_the_overall_role_for_unknown_ids() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4102);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::Boundless,
+                    email: None,
+                    email_source: None,
+                    label: "Mega Unlimited".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources":{
+                    "refill":{"kind":"consumption","unit":"percent","limit":100.0,"used":50.0,"remaining":50.0,"label":"Custom refill"}
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    let tree = account.meter_trees.first().ok_or("missing meter tree")?;
+    assert_eq!(tree.root.key, "refill");
+    assert_eq!(tree.root.name, "Custom refill");
+    assert_eq!(tree.root.role, Role::Overall);
+    Ok(())
+}
+
+#[test]
+fn team_credits_round_exactly_and_accept_numeric_snapshots() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    for (index, (raw, expected)) in [
+        (json!("1.005"), "1.01 USD"),
+        (json!("10.075"), "10.08 USD"),
+        (json!(1.005), "1.01 USD"),
+        (json!(10.075), "10.08 USD"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = Uuid::from_u128(0x4200 + index as u128);
+        let bundle = SnapshotBundle {
+            entries: vec![(
+                (
+                    ConnectedAccount {
+                        id,
+                        provider: UsageProvider::Boundless,
+                        email: None,
+                        email_source: None,
+                        label: "Team".to_owned(),
+                        position: 0,
+                        preferences: AccountPreferences::default(),
+                        acquisition: AcquisitionMode::PolledApi,
+                    },
+                    Some(NOW.0 - 60),
+                    Some(json!({"currency": "usd", "team_credits": raw})),
+                ),
+                None,
+            )],
+            ..SnapshotBundle::default()
+        };
+        let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+        let account = find(&view, id)?;
+        assert_eq!(
+            account.facts,
+            [Fact::TeamCredits(expected.to_owned())],
+            "{index}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn boundless_ids_matching_the_shared_table_keep_api_labels_and_overall_role() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4210);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::Boundless,
+                    email: None,
+                    email_source: None,
+                    label: "Mega Unlimited".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources": {
+                    "general/weekly": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 10.0, "remaining": 90.0, "label": "Weekly refill"},
+                    "fable": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 20.0, "remaining": 80.0, "label": "5h refill"}
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    for (key, label) in [("general/weekly", "Weekly refill"), ("fable", "5h refill")] {
+        let meter = account.meters().find(|meter| meter.key == key).ok_or(key)?;
+        assert_eq!(meter.name, label, "{key}");
+        assert_eq!(meter.role, Role::Overall, "{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn collision_suffixes_reject_plus_and_leading_zero() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4211);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::OpenAiPlatform,
+                    email: None,
+                    email_source: None,
+                    label: "Mega Unlimited".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources": {
+                    "unlimited-02": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 10.0, "remaining": 90.0, "label": "Custom zero"},
+                    "unlimited-+2": {"kind": "consumption", "unit": "percent", "limit": 100.0, "used": 20.0, "remaining": 80.0, "label": "Custom plus"}
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    for (key, label) in [
+        ("unlimited-02", "Custom zero"),
+        ("unlimited-+2", "Custom plus"),
+    ] {
+        let meter = account.meters().find(|meter| meter.key == key).ok_or(key)?;
+        assert_eq!(meter.name, label, "{key}");
+        assert_eq!(meter.role, Role::Addon, "{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn boundless_vs16_labels_wrap_and_terminate_at_narrow_widths() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+    use jackin_usage::view::render::{self, Ctx, Report, Span, Tone};
+    use jackin_usage::view::text::{self, Part};
+
+    let label = "a\u{2764}\u{fe0f}".repeat(40);
+    let id = Uuid::from_u128(0x4212);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::Boundless,
+                    email: None,
+                    email_source: None,
+                    label: label.clone(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources": {
+                    "window": {
+                        "kind": "consumption",
+                        "unit": "percent",
+                        "limit": 100.0,
+                        "used": 10.0,
+                        "remaining": 90.0,
+                        "label": label
+                    }
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let rendered = render::plain(&jackin_usage::view::report(
+        &view,
+        &Ctx::new(40),
+        Report::Details,
+    ));
+    assert!(rendered.contains('a'), "{rendered}");
+    assert!(rendered.lines().count() > 1, "{rendered}");
+    assert!(
+        rendered.lines().count() < 4096,
+        "{}",
+        rendered.lines().count()
+    );
+    for columns in [4, 8, 40] {
+        let parts = [Part::new(label.clone(), Tone::Plain)];
+        let lines = text::wrap(vec![Span::plain("  ")], 2, &parts, columns);
+        assert!(!lines.is_empty());
+        assert!(lines.len() < 4096, "{columns}: {}", lines.len());
+        assert!(render::plain(&lines).contains('a'), "{columns}");
+    }
+    Ok(())
+}

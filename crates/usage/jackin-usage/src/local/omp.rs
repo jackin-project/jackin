@@ -225,6 +225,7 @@ fn infer_omp_profile_provider(dir: &HostPath) -> Option<UsageProvider> {
         ("minimax", UsageProvider::MiniMax),
         ("mimo", UsageProvider::Mimo),
         ("openrouter", UsageProvider::OpenRouter),
+        ("boundless", UsageProvider::Boundless),
         ("anthropic", UsageProvider::Claude),
         ("openai", UsageProvider::ChatGpt),
     ] {

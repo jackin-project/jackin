@@ -1,4 +1,4 @@
-Providers · 13 tracked · 11 connected · 14 accounts
+Providers · 14 tracked · 11 connected · 14 accounts
 
 PROVIDER      ID                         ACCOUNTS  NOTE
 Claude        claude                            2
@@ -14,6 +14,7 @@ OpenCode      opencode                          1
 OpenRouter    openrouter                        1
 OpenAI API    openai-platform       not connected
 Google Cloud  google-cloud-billing  not connected
+Boundless     boundless             not connected
 
 Info  Gemini app (web): chat limits are not tracked; there is no usage source.
       Google AI plan quotas appear under Google AI.

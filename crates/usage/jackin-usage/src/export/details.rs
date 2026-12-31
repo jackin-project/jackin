@@ -3,6 +3,7 @@
 
 use super::{AccountExport, amount, export_account};
 use crate::accounts::{RefreshFailure, StoredSnapshot};
+use crate::credits;
 use crate::dashboard::DashboardSettings;
 use crate::state::LastOutcome;
 use jackin_core::{Timestamp, plain};
@@ -187,9 +188,23 @@ fn enrich(usage: &mut Value, data: &Value) {
     };
     root.extend(fields(
         data,
-        &["project", "region", "authMethod", "label"],
+        &[
+            "project",
+            "region",
+            "authMethod",
+            "label",
+            "plan_status",
+            "currency",
+        ],
         Value::is_string,
     ));
+    if let Some(label) = root
+        .get("label")
+        .and_then(Value::as_str)
+        .map(credits::sanitized_label)
+    {
+        root.insert("label".into(), label.into());
+    }
     root.extend(fields(
         data,
         &[
@@ -197,10 +212,14 @@ fn enrich(usage: &mut Value, data: &Value) {
             "auto_renew",
             "claw_enabled",
             "balanceAlertsEnabled",
+            "overage",
         ],
         Value::is_boolean,
     ));
     root.extend(fields(data, &["period_start"], Value::is_i64));
+    root.extend(fields(data, &["team_credits"], |value| {
+        value.is_string() || value.is_number()
+    }));
     if let Some(items) = data["resets"].as_array() {
         root.insert(
             "resets".into(),
@@ -251,6 +270,13 @@ fn enrich(usage: &mut Value, data: &Value) {
                 continue;
             };
             item.extend(fields(r, &["label", "model", "window"], Value::is_string));
+            if let Some(label) = item
+                .get("label")
+                .and_then(Value::as_str)
+                .map(credits::sanitized_label)
+            {
+                item.insert("label".into(), label.into());
+            }
             item.extend(amounts(r, &["amount"]));
             item.extend(fields(
                 r,

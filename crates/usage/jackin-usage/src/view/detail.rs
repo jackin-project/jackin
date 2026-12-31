@@ -540,6 +540,8 @@ fn region_name(code: &str) -> String {
         "global" => "Global".to_owned(),
         "sgp" => "Singapore".to_owned(),
         "ams" => "Amsterdam".to_owned(),
+        "us" => "United States".to_owned(),
+        "eu" => "Europe".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -571,6 +573,9 @@ fn fact_lines(facts: &[Fact], view: &UsageView, ctx: Ctx) -> Vec<Line> {
                     text::full_date(*at, view.now, view.utc_offset_secs, false)
                 ),
             )),
+            Fact::PlanStatus(status) => apart.push((2, format!("plan status {status}"))),
+            Fact::Overage(on) => apart.push((2, format!("overage {}", switch(*on)))),
+            Fact::TeamCredits(amount) => apart.push((2, format!("team credits {amount}"))),
         }
     }
     apart.sort_by_key(|(order, _)| *order);

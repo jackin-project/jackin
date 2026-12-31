@@ -895,6 +895,8 @@ pub struct AccountAddArgs {
     pub provider: String,
     #[arg(long, help = "Account name")]
     pub name: AccountName,
+    #[arg(long, help = "Provider cluster for a regional account")]
+    pub region: Option<String>,
     #[arg(
         long,
         help = "Agent to sync this account for; defaults to the provider native agent, or omp for omp-only providers"

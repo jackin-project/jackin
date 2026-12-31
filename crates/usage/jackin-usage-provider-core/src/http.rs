@@ -7,7 +7,9 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER};
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST, HeaderName, HeaderValue, RETRY_AFTER,
+};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, RequestBuilder, Url};
 use serde_json::Value;
@@ -286,15 +288,33 @@ impl Http {
     }
 
     fn request(&self, method: Method, url: &str) -> Result<RequestBuilder, ProviderError> {
+        Ok(self
+            .base_request(method, url)?
+            .header(ACCEPT, "application/json"))
+    }
+
+    fn base_request(&self, method: Method, url: &str) -> Result<RequestBuilder, ProviderError> {
         let target = self.target(url)?;
         let client = match &self.proxied {
             Some(client) => client,
             None => client_for(&target)?,
         };
-        Ok(client
-            .request(method, target)
-            .timeout(self.timeout)
-            .header(ACCEPT, "application/json"))
+        let mut request = client.request(method, target).timeout(self.timeout);
+        if self.base.is_some() {
+            let original = Url::parse(url)
+                .map_err(|_| ProviderError::Network("the request URL is not valid"))?;
+            let host = original
+                .host_str()
+                .ok_or(ProviderError::Network("the request URL is not valid"))?;
+            let authority = match original.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            };
+            let value = HeaderValue::from_str(&authority)
+                .map_err(|_| ProviderError::Network("the request URL is not valid"))?;
+            request = request.header(HOST, value);
+        }
+        Ok(request)
     }
 
     pub async fn post_fields(
@@ -337,12 +357,7 @@ impl Http {
         fields: &[(&str, &str)],
         accept_json: bool,
     ) -> Result<JsonReply, ProviderError> {
-        let target = self.target(url)?;
-        let client = match &self.proxied {
-            Some(client) => client,
-            None => client_for(&target)?,
-        };
-        let mut request = client.request(Method::POST, target).timeout(self.timeout);
+        let mut request = self.base_request(Method::POST, url)?;
         if accept_json {
             request = request.header(ACCEPT, "application/json");
         }

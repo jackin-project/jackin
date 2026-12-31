@@ -40,6 +40,7 @@ const TABLE: &[(&str, &str, Role)] = &[
     ("monthlyTotal", "Monthly total", Role::Overall),
     ("monthlyCode", "Monthly code", Role::Overall),
     ("tokenPlan", "Token Plan", Role::Overall),
+    ("unlimited", "Unlimited refill", Role::Overall),
     ("freeRequests", "Free requests", Role::Overall),
     ("general/interval", "General 5h", Role::Overall),
     ("general/weekly", "General weekly", Role::Overall),
@@ -594,7 +595,7 @@ fn meter(
         .as_i64()
         .or_else(|| resource["resetsAt"].as_i64())
         .map(Timestamp);
-    let (name, role) = identify(key, resource);
+    let (name, role) = identify(key, resource, provider);
     Some(Meter {
         key: plain(key),
         name,
@@ -608,27 +609,41 @@ fn meter(
     })
 }
 
-fn identify(key: &str, resource: &Value) -> (String, Role) {
-    if let Some((_, name, role)) = TABLE.iter().find(|(known, _, _)| *known == key) {
-        return ((*name).to_owned(), *role);
+fn collision_base(key: &str) -> &str {
+    key.rsplit_once('-')
+        .filter(|(_, suffix)| {
+            !suffix.starts_with(['+', '0']) && suffix.parse::<u32>().is_ok_and(|suffix| suffix >= 2)
+        })
+        .map_or(key, |(base, _)| base)
+}
+
+fn identify(key: &str, resource: &Value, provider: UsageProvider) -> (String, Role) {
+    let base = collision_base(key);
+    let name = || {
+        resource["label"]
+            .as_str()
+            .filter(|label| !label.trim().is_empty())
+            .map_or_else(|| plain(key), plain)
+    };
+    if provider == UsageProvider::Boundless {
+        return (name(), Role::Overall);
     }
-    let role = if key.starts_with("general/") {
+    if let Some((_, known_name, role)) = TABLE.iter().find(|(known, _, _)| *known == base) {
+        return ((*known_name).to_owned(), *role);
+    }
+    let role = if base == "window" || base.starts_with("general/") {
         Role::Overall
-    } else if key.starts_with("spark")
-        || key.starts_with("3p-")
-        || key.starts_with("gemini-")
-        || key.ends_with("/interval")
-        || key.ends_with("/weekly")
+    } else if base.starts_with("spark")
+        || base.starts_with("3p-")
+        || base.starts_with("gemini-")
+        || base.ends_with("/interval")
+        || base.ends_with("/weekly")
     {
         Role::Scoped
     } else {
         Role::Addon
     };
-    let name = resource["label"]
-        .as_str()
-        .filter(|label| !label.trim().is_empty())
-        .map_or_else(|| plain(key), plain);
-    (name, role)
+    (name(), role)
 }
 
 fn window(resource: &Value, resets_at: Option<Timestamp>) -> Option<u32> {
@@ -760,7 +775,7 @@ fn remaining_quota(
     let resets_at = visible_resource_reset(provider, key, resource, now.0).map(Timestamp);
     Some(Note::RemainingQuota {
         key: plain(key),
-        label: identify(key, resource).0,
+        label: identify(key, resource, provider).0,
         amount,
         resets_at,
         rolled_over: is_rolled_over(fetched_at, resets_at.map(|t| t.0), now.0),
@@ -1130,6 +1145,12 @@ fn facts(body: &Value) -> Vec<Fact> {
         body["period_start"]
             .as_i64()
             .map(|at| Fact::PeriodStart(Timestamp(at))),
+    );
+    facts.extend(text("plan_status").map(Fact::PlanStatus));
+    facts.extend(body["overage"].as_bool().map(Fact::Overage));
+    facts.extend(
+        crate::view::text::credits_amount(&body["team_credits"], body["currency"].as_str())
+            .map(Fact::TeamCredits),
     );
     facts
 }

@@ -658,7 +658,8 @@ fn keeps_saved_resets(provider: UsageProvider) -> bool {
         | UsageProvider::OpenCode
         | UsageProvider::OpenRouter
         | UsageProvider::OpenAiPlatform
-        | UsageProvider::GoogleCloudBilling => false,
+        | UsageProvider::GoogleCloudBilling
+        | UsageProvider::Boundless => false,
     }
 }
 

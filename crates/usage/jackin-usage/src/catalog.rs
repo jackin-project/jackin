@@ -26,6 +26,7 @@ impl UsageProvider {
             Self::Mimo => "MiMo",
             Self::OpenCode => "OpenCode",
             Self::OpenRouter => "OpenRouter",
+            Self::Boundless => "Boundless",
         }
     }
 
@@ -56,7 +57,8 @@ impl UsageProvider {
             | Self::Grok
             | Self::Zai
             | Self::OpenCode
-            | Self::OpenRouter => false,
+            | Self::OpenRouter
+            | Self::Boundless => false,
         }
     }
 }

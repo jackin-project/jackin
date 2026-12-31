@@ -34,6 +34,7 @@ impl UsageProviderKey {
             UsageProvider::OpenRouter => 10,
             UsageProvider::OpenAiPlatform => 11,
             UsageProvider::GoogleCloudBilling => 12,
+            UsageProvider::Boundless => 13,
         })
     }
 }

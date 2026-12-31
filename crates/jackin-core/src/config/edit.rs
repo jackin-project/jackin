@@ -190,11 +190,11 @@ impl Config {
         name: &AccountName,
         credential: CredentialSource,
     ) -> Result<(), ConfigError> {
-        let provider = self.require_account(name)?.provider;
-        self.accounts.insert(
-            name.clone(),
-            Account::new(name.clone(), provider, credential)?,
-        );
+        let existing = self.require_account(name)?;
+        let provider = existing.provider;
+        let region = existing.region();
+        let account = Account::new(name.clone(), provider, credential)?.with_region(region)?;
+        self.accounts.insert(name.clone(), account);
         Ok(())
     }
 

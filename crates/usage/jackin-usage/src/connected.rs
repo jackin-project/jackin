@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0 AND MIT
 
 use jackin_core::{Provider, Secret, SecretBytes};
+use jackin_usage_provider_boundless::Region as BoundlessRegion;
 use jackin_usage_provider_core::{Http, ProviderError};
 use jackin_usage_provider_mimo::{Region, fetch_token_plan};
 use serde_json::{Value, json};
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use crate::ProviderEndpoints;
 use crate::view::observed::{Fact, confirm};
 
+mod boundless;
 mod extensions;
 pub(crate) use extensions::kimi as kimi_snapshot;
 mod mimo_history;
@@ -28,6 +30,7 @@ pub enum KeyConnection {
     MimoBalance,
     Kimi(KimiRegion),
     MiniMax(MiniMaxRegion),
+    Boundless(BoundlessRegion),
 }
 
 impl KeyConnection {
@@ -38,6 +41,7 @@ impl KeyConnection {
             Self::Mimo(_) | Self::MimoBalance => Provider::Mimo,
             Self::Kimi(_) => Provider::Kimi,
             Self::MiniMax(_) => Provider::Minimax,
+            Self::Boundless(_) => Provider::Boundless,
         }
     }
 
@@ -54,6 +58,7 @@ impl KeyConnection {
             Self::MiniMax(MiniMaxRegion::Global) => {
                 "https://platform.minimax.io/subscribe/token-plan"
             }
+            Self::Boundless(_) => "https://inference.boundless.network/settings/api-keys",
         }
     }
 
@@ -65,6 +70,7 @@ impl KeyConnection {
             Self::MimoBalance => "MiMo Balance",
             Self::Kimi(_) => "Kimi Code",
             Self::MiniMax(_) => "MiniMax Token Plan",
+            Self::Boundless(_) => "Boundless Account",
         }
     }
 
@@ -86,6 +92,11 @@ impl KeyConnection {
             (Provider::Mimo, _) => Err(ProviderError::Unsupported(
                 "select the MiMo cluster: cn, sgp or ams",
             )),
+            (Provider::Boundless, None | Some("us")) => Ok(Self::Boundless(BoundlessRegion::Us)),
+            (Provider::Boundless, Some("eu")) => Ok(Self::Boundless(BoundlessRegion::Eu)),
+            (Provider::Boundless, _) => Err(ProviderError::Unsupported(
+                "select the Boundless region: us or eu",
+            )),
             _ => Err(ProviderError::Unsupported(
                 "this provider does not use this key connection",
             )),
@@ -100,6 +111,7 @@ impl KeyConnection {
             Self::Kimi(KimiRegion::Global) | Self::MiniMax(MiniMaxRegion::Global) => Some("global"),
             Self::Mimo(Region::Singapore) => Some("sgp"),
             Self::Mimo(Region::Europe) => Some("ams"),
+            Self::Boundless(region) => Some(region.as_str()),
             _ => None,
         }
     }
@@ -180,6 +192,7 @@ impl KeyConnection {
             Self::OpenRouter => {
                 openrouter::read(&http, key.expose(), now.0, previous, manual).await
             }
+            Self::Boundless(region) => boundless::read_snapshot(&http, region, key.expose()).await,
         }
     }
 }

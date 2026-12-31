@@ -298,6 +298,7 @@ pub enum Reading {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resource {
     pub key: String,
+    pub label: Option<String>,
     pub reading: Reading,
 }
 

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    Balance, Consumption, ExtraUsageCap, KeyType, Number, ProviderId, Quota, Reading, Status,
-    UnixSeconds,
+    Balance, Consumption, ExtraUsageCap, KeyType, Number, ProviderId, Quota, Reading, Resource,
+    Status, UnixSeconds,
 };
 
 const STARTS_ON_FIRST_USE: &[(&str, &str)] = &[
@@ -36,6 +36,8 @@ const KNOWN: &[(&str, &str)] = &[
     ("3p-5h", "Other 5h"),
     ("3p-weekly", "Other Weekly"),
     ("tokenPlan", "Token Plan"),
+    ("unlimited", "Unlimited refill"),
+    ("window", "Unlimited refill"),
     ("freeRequests", "Free Requests"),
     ("webSearches", "Web Searches"),
     ("extraUsage", "Extra usage spent"),
@@ -217,15 +219,34 @@ fn is_org_prepaid(key: &str) -> bool {
         .is_some_and(|id| !id.is_empty())
 }
 
+fn collision_base(key: &str) -> &str {
+    key.rsplit_once('-')
+        .filter(|(_, suffix)| {
+            !suffix.starts_with(['+', '0']) && suffix.parse::<u32>().is_ok_and(|suffix| suffix >= 2)
+        })
+        .map_or(key, |(base, _)| base)
+}
+
 #[must_use]
 pub fn title(_provider: &ProviderId, key: &str) -> String {
-    if is_org_prepaid(key) {
+    let base = collision_base(key);
+    if is_org_prepaid(base) {
         return "Prepaid credits (organization)".to_owned();
     }
     KNOWN
         .iter()
-        .find(|(known, _)| *known == key)
-        .map_or_else(|| humanise(key), |(_, title)| (*title).to_owned())
+        .find(|(known, _)| *known == base)
+        .map_or_else(|| humanise(base), |(_, title)| (*title).to_owned())
+}
+
+#[must_use]
+pub fn resource_title(provider: &ProviderId, resource: &Resource) -> String {
+    resource
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map_or_else(|| title(provider, &resource.key), str::to_owned)
 }
 
 #[must_use]
@@ -275,10 +296,11 @@ pub fn is_fresh_session_window(
 
 #[must_use]
 pub fn resource_order(_provider: &ProviderId, key: &str) -> (u16, String) {
-    let family = if is_org_prepaid(key) {
+    let base = collision_base(key);
+    let family = if is_org_prepaid(base) {
         "prepaidCredits"
     } else {
-        key
+        base
     };
     let rank = KNOWN
         .iter()

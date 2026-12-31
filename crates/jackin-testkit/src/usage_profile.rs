@@ -66,7 +66,8 @@ pub fn seed_usage_profile(
             | UsageProvider::Zai
             | UsageProvider::MiniMax
             | UsageProvider::Mimo
-            | UsageProvider::OpenRouter => {
+            | UsageProvider::OpenRouter
+            | UsageProvider::Boundless => {
                 CandidateIdentity::api_key(&Secret::new(format!("synthetic-{label}")))
             }
             _ => CandidateIdentity::OAuth(Some(format!("synthetic-subject-{label}"))),
@@ -119,7 +120,8 @@ pub fn seed_usage_view(path: &Path) -> Result<Vec<ProfileAccount>, Box<dyn std::
                 | UsageProvider::Zai
                 | UsageProvider::MiniMax
                 | UsageProvider::Mimo
-                | UsageProvider::OpenRouter,
+                | UsageProvider::OpenRouter
+                | UsageProvider::Boundless,
                 None,
             ) => CandidateIdentity::api_key(&Secret::new(format!("synthetic-{index}-{label}"))),
             _ => CandidateIdentity::OAuth(Some(format!("synthetic-subject-{index}-{label}"))),
@@ -183,7 +185,8 @@ pub fn seed_usage_rows(
                 | UsageProvider::Zai
                 | UsageProvider::MiniMax
                 | UsageProvider::Mimo
-                | UsageProvider::OpenRouter,
+                | UsageProvider::OpenRouter
+                | UsageProvider::Boundless,
                 None,
             ) => CandidateIdentity::api_key(&Secret::new(format!("row-{index}-{}", row.label))),
             _ => CandidateIdentity::OAuth(Some(format!("row-subject-{index}-{}", row.label))),

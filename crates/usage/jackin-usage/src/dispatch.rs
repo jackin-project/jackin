@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::{CredentialSource, Provider, Timestamp};
+use jackin_core::{AccountRegion, CredentialSource, Provider, Timestamp};
+use jackin_usage_provider_boundless as boundless;
 use jackin_usage_provider_claude as claude;
 use jackin_usage_provider_codex as codex;
 use jackin_usage_provider_core::{Bucket, Http, ProviderError};
@@ -66,6 +67,7 @@ pub(crate) async fn collect(call: &Call<'_>) -> Collected {
         Provider::Opencode => opencode_usage(call).await,
         Provider::Openrouter => openrouter_usage(call).await,
         Provider::Zai => zai_usage(call).await,
+        Provider::Boundless => boundless_usage(call).await,
         Provider::Amp
         | Provider::Antigravity
         | Provider::Hermes
@@ -124,6 +126,24 @@ async fn zai_usage(call: &Call<'_>) -> Collected {
     zai::fetch(call.http, key.secret.expose())
         .await
         .map_err(|error| failure(error, call.now))
+}
+
+fn host_boundless_region(region: Option<AccountRegion>) -> boundless::Region {
+    match region {
+        Some(AccountRegion::Eu) => boundless::Region::Eu,
+        Some(AccountRegion::Us) | None => boundless::Region::Us,
+    }
+}
+
+async fn boundless_usage(call: &Call<'_>) -> Collected {
+    let key = token(call)?;
+    boundless::fetch(
+        call.http,
+        host_boundless_region(call.account.region),
+        key.secret.expose(),
+    )
+    .await
+    .map_err(|error| failure(error, call.now))
 }
 
 async fn minimax_usage(call: &Call<'_>) -> Collected {
