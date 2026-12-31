@@ -1042,7 +1042,7 @@ impl Flow<'_> {
 
     fn split_word<'a>(&mut self, mut word: &'a str, tone: Tone, mut room: usize) -> &'a str {
         let mut remaining = width(word);
-        while remaining > room {
+        while !word.is_empty() && remaining > room {
             let split = fitting_prefix(word, room);
             if split > 0 {
                 let (piece, rest) = word.split_at(split);
@@ -1050,9 +1050,16 @@ impl Flow<'_> {
                 self.push(piece.to_owned(), tone);
                 remaining = remaining.saturating_sub(piece_width);
                 word = rest;
+                self.turn();
+                room = self.columns.saturating_sub(self.indent);
+            } else {
+                let next_room = self.columns.saturating_sub(self.indent);
+                if self.blank() || next_room <= room {
+                    break;
+                }
+                self.turn();
+                room = next_room;
             }
-            self.turn();
-            room = self.columns - self.indent;
         }
         word
     }
