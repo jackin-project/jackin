@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use jackin_core::Provider;
+use jackin_core::{AccountRegion, Provider};
 use jackin_testkit::{Method, Route};
 use jackin_usage::{Refresh, UnavailableReason, UsageAccount, UsageOutcome, WindowKind};
+use jackin_usage_provider_boundless::MAX_QUOTA_WINDOWS;
+use serde_json::json;
 
 use super::Case;
 use crate::support::{
@@ -175,7 +177,12 @@ async fn blank_window_labels_use_the_shared_fallback_label() -> TestResult {
 #[tokio::test]
 async fn a_balance_with_extra_fraction_digits_rounds_to_cents() -> TestResult {
     guard(async {
-        for (balance, rounded) in [("12.345", "12.35"), ("1.005", "1.01"), ("2.675", "2.68")] {
+        for (balance, rounded) in [
+            ("12.345", "12.35"),
+            ("1.005", "1.01"),
+            ("2.675", "2.68"),
+            ("10.075", "10.08"),
+        ] {
             let credits = format!(
                 r#"{{"balance":"{balance}","currency":"usd","key":{{"limit":null,"spent":0}},"object":"credits","total_credits":{balance},"total_spent":0,"plan":null}}"#
             );
@@ -225,6 +232,61 @@ async fn billing_keys_are_rejected_before_any_request() -> TestResult {
         );
         let mismatches = harness.server.mismatches();
         assert!(mismatches.is_empty(), "{mismatches:?}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn changing_the_region_invalidates_the_cached_windows() -> TestResult {
+    guard(async {
+        let (harness, account) = started(QUOTA, CREDITS).await?;
+        let first = harness.one(&account, Refresh::Cached).await?;
+        assert_windows(&first.outcome, &[REFILL]);
+        let changed = QUOTA.replace("37.5", "55.0");
+        serve(&harness, &changed, CREDITS);
+        harness.advance(1);
+        let mut us = account.clone();
+        us.region = Some(AccountRegion::Us);
+        let cached = harness.one(&us, Refresh::Cached).await?;
+        assert_windows(&cached.outcome, &[REFILL]);
+        let mut eu = account;
+        eu.region = Some(AccountRegion::Eu);
+        let fresh = harness.one(&eu, Refresh::Cached).await?;
+        assert_windows(
+            &fresh.outcome,
+            &[want(
+                WindowKind::Other,
+                "Unlimited refill",
+                Some(55.0),
+                Left::Percent(45.0),
+                Some(RENEWAL),
+            )],
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn too_many_windows_are_rejected_through_host_usage() -> TestResult {
+    guard(async {
+        let windows = vec![
+            json!({"id":"unlimited","label":"Unlimited refill","usedPercent":10});
+            MAX_QUOTA_WINDOWS + 1
+        ];
+        let quota =
+            json!({"accounts":[{"id":"org_fixture","label":"Mega Unlimited","windows":windows}],"version":1})
+                .to_string();
+        let found = outcome(&quota, CREDITS).await?;
+        assert!(
+            matches!(
+                unavailable(&found),
+                UnavailableReason::Provider(message)
+                    if message.contains("too many Boundless quota windows")
+            ),
+            "{found:?}"
+        );
         Ok(())
     })
     .await

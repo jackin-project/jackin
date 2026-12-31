@@ -260,30 +260,3 @@ pub(crate) fn fingerprint(
         .map(char::from)
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::fingerprint;
-    use crate::request::UsageAccount;
-    use jackin_core::{AccountName, AccountRegion, CredentialSource, EnvName, Provider};
-
-    fn account(region: Option<AccountRegion>) -> UsageAccount {
-        UsageAccount {
-            name: AccountName::parse("boundless").expect("the account name"),
-            provider: Provider::Boundless,
-            region,
-            credential: CredentialSource::Env {
-                var: EnvName::parse("BOUNDLESS_API_KEY").expect("the environment name"),
-            },
-        }
-    }
-
-    #[test]
-    fn boundless_region_changes_the_cache_fingerprint() {
-        let us = fingerprint(&account(Some(AccountRegion::Us)), None, None);
-        let eu = fingerprint(&account(Some(AccountRegion::Eu)), None, None);
-        let default = fingerprint(&account(None), None, None);
-        assert_ne!(us, eu);
-        assert_eq!(us, default);
-    }
-}

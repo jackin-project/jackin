@@ -18,6 +18,7 @@ const INVALID_RENEWAL: &str = "invalid Boundless plan renewal time";
 pub const FALLBACK_WINDOW_ID: &str = "window";
 pub const FALLBACK_WINDOW_LABEL: &str = "Unlimited refill";
 const MAX_MINOR: u64 = 9_007_199_254_740_992;
+pub const MAX_QUOTA_WINDOWS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
@@ -151,6 +152,7 @@ fn parse_quota(body: &Exact) -> Result<Vec<QuotaAccount>, ProviderError> {
         .ok_or(ProviderError::Decode(INVALID_QUOTA))?;
     let hundred = Decimal::from_parts(100, 0).ok_or(ProviderError::Decode(INVALID_PERCENT))?;
     let mut out = Vec::with_capacity(accounts.len());
+    let mut window_count = 0usize;
     for account in accounts {
         if !account.is_object() {
             return Err(ProviderError::Decode(INVALID_QUOTA));
@@ -159,6 +161,10 @@ fn parse_quota(body: &Exact) -> Result<Vec<QuotaAccount>, ProviderError> {
         let windows = account["windows"]
             .as_list()
             .ok_or(ProviderError::Decode(INVALID_QUOTA))?;
+        window_count = window_count.saturating_add(windows.len());
+        if window_count > MAX_QUOTA_WINDOWS {
+            return Err(ProviderError::Decode("too many Boundless quota windows"));
+        }
         let mut parsed = Vec::with_capacity(windows.len());
         for window in windows {
             if !window.is_object() {

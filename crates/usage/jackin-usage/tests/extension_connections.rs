@@ -6,6 +6,8 @@ use std::error::Error;
 use jackin_core::{Provider, Secret, Timestamp};
 use jackin_testkit::{Method, Route, UsageServer};
 use jackin_usage::connected::KeyConnection;
+use jackin_usage_provider_boundless::MAX_QUOTA_WINDOWS;
+use jackin_usage_provider_core::ProviderError;
 use serde_json::json;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -151,5 +153,67 @@ async fn minimax_metered_key_selects_regional_balance_and_keeps_provider_units()
         .await
         .expect_err("missing cash balance must reject the candidate");
     assert!(s.mismatches().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn boundless_snapshot_rounds_fractional_cents_and_caps_window_collisions() -> Result<()> {
+    let server = UsageServer::start().await?;
+    let provider = Provider::Boundless;
+    let auth =
+        |body: &str| Route::json(200, body).requires_header("authorization", "Bearer sk-fixture");
+    let windows = vec![
+        json!({"id":"unlimited","label":"Unlimited refill","usedPercent":10});
+        MAX_QUOTA_WINDOWS
+    ];
+    let quota =
+        json!({"accounts":[{"id":"org","label":"Mega Unlimited","windows":windows}],"version":1});
+    server.serve(provider, Method::Get, "/v1/quota", auth(&quota.to_string()));
+    server.serve(
+        provider,
+        Method::Get,
+        "/v1/credits",
+        auth(r#"{"balance":"10.075","currency":"usd","plan":null}"#),
+    );
+    let method = KeyConnection::for_provider(provider, Some("eu"))?;
+    let key = Secret::new("sk-fixture".to_owned());
+    let snapshot = method.read(&server.endpoints(), &key).await?;
+    let resources = snapshot["resources"].as_object().ok_or("resources")?;
+    assert_eq!(resources.len(), MAX_QUOTA_WINDOWS + 1);
+    assert_eq!(snapshot["resources"]["balance"]["available"], 1008);
+    assert_eq!(snapshot["resources"]["unlimited"]["used"], 10.0);
+    for suffix in 2..=MAX_QUOTA_WINDOWS {
+        let resource_key = format!("unlimited-{suffix}");
+        assert_eq!(
+            snapshot["resources"][resource_key.as_str()]["used"],
+            10.0,
+            "{resource_key}"
+        );
+    }
+    let too_many = vec![
+        json!({"id":"unlimited","label":"Unlimited refill","usedPercent":10});
+        MAX_QUOTA_WINDOWS + 1
+    ];
+    let oversized =
+        json!({"accounts":[{"id":"org","label":"Mega Unlimited","windows":too_many}],"version":1});
+    server.replace(
+        provider,
+        Method::Get,
+        "/v1/quota",
+        auth(&oversized.to_string()),
+    );
+    let error = method
+        .read(&server.endpoints(), &key)
+        .await
+        .err()
+        .ok_or("expected rejection")?;
+    assert!(
+        matches!(
+            error,
+            ProviderError::Decode("too many Boundless quota windows")
+        ),
+        "{error:?}"
+    );
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }

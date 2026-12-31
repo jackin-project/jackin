@@ -2142,3 +2142,80 @@ fn a_zai_booster_pack_resource_is_labelled_booster_pack() -> Result<()> {
     assert!(names.contains(&"Booster pack"), "{names:?}");
     Ok(())
 }
+
+#[test]
+fn colliding_window_ids_keep_their_overall_role_and_main_selection() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4101);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::OpenAiPlatform,
+                    email: None,
+                    email_source: None,
+                    label: "Mega Unlimited".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources":{
+                    "unlimited":{"kind":"consumption","unit":"percent","limit":100.0,"used":10.0,"remaining":90.0,"label":"Unlimited refill"},
+                    "unlimited-2":{"kind":"consumption","unit":"percent","limit":100.0,"used":95.0,"remaining":5.0,"label":"Unlimited refill"}
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    let tree = account.meter_trees.first().ok_or("missing meter tree")?;
+    assert_eq!(tree.root.key, "unlimited-2");
+    assert_eq!(tree.root.role, Role::Overall);
+    assert_eq!(tree.children.len(), 1);
+    assert_eq!(tree.children[0].key, "unlimited");
+    assert_eq!(tree.children[0].role, Role::Overall);
+    Ok(())
+}
+
+#[test]
+fn boundless_windows_use_the_overall_role_for_unknown_ids() -> Result<()> {
+    use jackin_usage::accounts::{ConnectedAccount, SnapshotBundle};
+    use jackin_usage::view::build_from_bundle;
+
+    let id = Uuid::from_u128(0x4102);
+    let bundle = SnapshotBundle {
+        entries: vec![(
+            (
+                ConnectedAccount {
+                    id,
+                    provider: UsageProvider::Boundless,
+                    email: None,
+                    email_source: None,
+                    label: "Mega Unlimited".to_owned(),
+                    position: 0,
+                    preferences: AccountPreferences::default(),
+                    acquisition: AcquisitionMode::PolledApi,
+                },
+                Some(NOW.0 - 60),
+                Some(json!({"resources":{
+                    "refill":{"kind":"consumption","unit":"percent","limit":100.0,"used":50.0,"remaining":50.0,"label":"Custom refill"}
+                }})),
+            ),
+            None,
+        )],
+        ..SnapshotBundle::default()
+    };
+    let view = build_from_bundle(&bundle, &ViewFilter::default(), NOW, super::OFFSET);
+    let account = find(&view, id)?;
+    let tree = account.meter_trees.first().ok_or("missing meter tree")?;
+    assert_eq!(tree.root.key, "refill");
+    assert_eq!(tree.root.name, "Custom refill");
+    assert_eq!(tree.root.role, Role::Overall);
+    Ok(())
+}

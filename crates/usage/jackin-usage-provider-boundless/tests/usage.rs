@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use jackin_core::Provider;
 use jackin_testkit::{Method, Route, UsageServer};
-use jackin_usage_provider_boundless::{Region, read};
+use jackin_usage_provider_boundless::{MAX_QUOTA_WINDOWS, Region, read};
 use jackin_usage_provider_core::{Http, ProviderError};
 
 const KEY: &str = "fixture";
@@ -51,6 +51,7 @@ async fn balance_minor_rounds_half_away_from_zero_from_the_exact_decimal()
         ("1.005", 101),
         ("0.005", 1),
         ("2.675", 268),
+        ("10.075", 1008),
         ("-1.005", -101),
     ] {
         let credits = format!(r#"{{"balance":"{balance}","currency":"usd","plan":null}}"#);
@@ -126,6 +127,28 @@ async fn out_of_range_used_percent_is_rejected_as_an_exact_decimal() -> Result<(
             "{used}: {parsed:?}"
         );
     }
+    assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
+    Ok(())
+}
+
+#[tokio::test]
+async fn too_many_quota_windows_are_rejected() -> Result<(), Box<dyn Error>> {
+    let server = UsageServer::start().await?;
+    let http = http(&server)?;
+    let window = r#"{"id":"unlimited","label":"Unlimited refill","usedPercent":10}"#;
+    let windows = vec![window; MAX_QUOTA_WINDOWS + 1].join(",");
+    let body = format!(
+        r#"{{"accounts":[{{"id":"org_1","label":"Mega Unlimited","windows":[{windows}]}}],"version":1}}"#
+    );
+    serve(&server, QUOTA_PATH, &body);
+    let parsed = read(&http, Region::Us, KEY).await;
+    assert!(
+        matches!(
+            parsed,
+            Err(ProviderError::Decode("too many Boundless quota windows"))
+        ),
+        "{parsed:?}"
+    );
     assert!(server.mismatches().is_empty(), "{:?}", server.mismatches());
     Ok(())
 }

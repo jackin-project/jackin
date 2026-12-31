@@ -692,3 +692,27 @@ fn zai_limitation_failures_stay_failed_and_blank_or_invalid_notices_are_omitted(
         );
     }
 }
+
+#[test]
+fn boundless_balance_remains_a_standard_balance_resource() {
+    let account = ConnectedAccount {
+        id: Uuid::new_v4(),
+        provider: UsageProvider::Boundless,
+        email: None,
+        email_source: None,
+        label: "Team".into(),
+        position: 0,
+        preferences: AccountPreferences::default(),
+        acquisition: AcquisitionMode::PolledApi,
+    };
+    let snapshot = json!({
+        "region":"us",
+        "resources":{"balance":{"kind":"balance","unit":"usd","currency":"USD","exponent":2,"available":1234,"label":"Balance"}}
+    });
+    let public = snapshot_account(&account, Some(20), Some(&snapshot), 620);
+    assert_eq!(public["usage"]["resources"]["balance"]["kind"], "balance");
+    assert_eq!(public["usage"]["resources"]["balance"]["available"], 1234);
+    assert_eq!(public["usage"]["resources"]["balance"]["label"], "Balance");
+    assert!(public["usage"].get("credit_balances").is_none(), "{public}");
+    assert!(public["usage"].get("expired_credits").is_none(), "{public}");
+}

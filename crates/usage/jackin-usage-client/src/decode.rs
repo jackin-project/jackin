@@ -232,12 +232,12 @@ fn usage_of(wire: wire::Usage) -> Decoded<AccountUsage> {
         credit_balances: wire
             .credit_balances
             .into_iter()
-            .map(reading)
+            .map(reading_only)
             .collect::<Decoded<_>>()?,
         expired_credits: wire
             .expired_credits
             .into_iter()
-            .map(reading)
+            .map(reading_only)
             .collect::<Decoded<_>>()?,
         subscription_api_credit: wire
             .subscription_api_credit
@@ -341,6 +341,10 @@ macro_rules! measure {
             lost: wire.lost,
         }
     }};
+}
+
+fn reading_only(wire: wire::Reading) -> Decoded<Reading> {
+    reading(wire).map(|(_, reading)| reading)
 }
 
 fn reading(wire: wire::Reading) -> Decoded<(Option<String>, Reading)> {

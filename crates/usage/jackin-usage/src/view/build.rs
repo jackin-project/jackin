@@ -595,7 +595,7 @@ fn meter(
         .as_i64()
         .or_else(|| resource["resetsAt"].as_i64())
         .map(Timestamp);
-    let (name, role) = identify(key, resource);
+    let (name, role) = identify(key, resource, provider);
     Some(Meter {
         key: plain(key),
         name,
@@ -609,22 +609,31 @@ fn meter(
     })
 }
 
-fn identify(key: &str, resource: &Value) -> (String, Role) {
-    if let Some((_, name, role)) = TABLE.iter().find(|(known, _, _)| *known == key) {
+fn collision_base(key: &str) -> &str {
+    key.rsplit_once('-')
+        .filter(|(_, suffix)| suffix.parse::<u32>().is_ok_and(|suffix| suffix >= 2))
+        .map_or(key, |(base, _)| base)
+}
+
+fn identify(key: &str, resource: &Value, provider: UsageProvider) -> (String, Role) {
+    let base = collision_base(key);
+    if let Some((_, name, role)) = TABLE.iter().find(|(known, _, _)| *known == base) {
         return ((*name).to_owned(), *role);
     }
-    let role = if key == "window" || key.starts_with("general/") {
-        Role::Overall
-    } else if key.starts_with("spark")
-        || key.starts_with("3p-")
-        || key.starts_with("gemini-")
-        || key.ends_with("/interval")
-        || key.ends_with("/weekly")
-    {
-        Role::Scoped
-    } else {
-        Role::Addon
-    };
+    let role =
+        if provider == UsageProvider::Boundless || base == "window" || base.starts_with("general/")
+        {
+            Role::Overall
+        } else if base.starts_with("spark")
+            || base.starts_with("3p-")
+            || base.starts_with("gemini-")
+            || base.ends_with("/interval")
+            || base.ends_with("/weekly")
+        {
+            Role::Scoped
+        } else {
+            Role::Addon
+        };
     let name = resource["label"]
         .as_str()
         .filter(|label| !label.trim().is_empty())
@@ -761,7 +770,7 @@ fn remaining_quota(
     let resets_at = visible_resource_reset(provider, key, resource, now.0).map(Timestamp);
     Some(Note::RemainingQuota {
         key: plain(key),
-        label: identify(key, resource).0,
+        label: identify(key, resource, provider).0,
         amount,
         resets_at,
         rolled_over: is_rolled_over(fetched_at, resets_at.map(|t| t.0), now.0),
@@ -1305,18 +1314,4 @@ fn duplicates(groups: &[ProviderGroup]) -> Vec<Attention> {
         }
     }
     entries
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::{Role, identify};
-
-    #[test]
-    fn a_fallback_window_keeps_its_label_and_stays_an_overall_meter() {
-        let (name, role) = identify("window", &json!({"label": "Weekly refill"}));
-        assert_eq!(name, "Weekly refill");
-        assert_eq!(role, Role::Overall);
-    }
 }
