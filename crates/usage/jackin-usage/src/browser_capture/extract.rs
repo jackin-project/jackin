@@ -1241,7 +1241,14 @@ fn cash_amount_on_heading_or_next(
     let found = first_amount(heading)?;
     match (found, next) {
         (Some(amount), _) => Ok(Some(amount)),
-        (None, Some(next_line)) => first_amount(next_line),
+        (None, Some(next_line)) => {
+            let lower = next_line.to_ascii_lowercase();
+            if lower.contains("promotional credit") && lower.contains("available") {
+                Ok(None)
+            } else {
+                first_amount(next_line)
+            }
+        }
         (None, None) => Ok(None),
     }
 }

@@ -649,6 +649,7 @@ fn extract_anthropic_dom_needs_an_observed_org_and_dated_grants() -> Result<()> 
     for text in [
         "Credit balance\nLoading…\nPromotional credits\n$50.00\nJan 2, 2027 at 7:48 AM GMT+7",
         "Credit balance\nLoading…\n$200.00 promotional credit available",
+        "Credit balance\n$200.00 promotional credit available",
     ] {
         let partial = PageSnapshot {
             url: ANTHROPIC_BILLING.to_owned(),
@@ -2120,6 +2121,51 @@ async fn forced_browser_failure_does_not_hold_scheduled_admin_refresh() -> Resul
         .await
     else {
         return Err("expected forced browser capture to fail".into());
+    };
+    assert!(!error.to_string().is_empty(), "{error}");
+    assert_eq!(stored_snapshot(&test.path, id)?, before);
+    assert!(registry(&test.path)?.failure(id)?.is_none());
+    let account = registry(&test.path)?.list()?;
+    let results = test
+        .service
+        .refresh_browser_accounts(
+            &account,
+            RefreshTrigger::Scheduled,
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn forced_profile_capture_failure_does_not_hold_scheduled_admin_refresh() -> Result<()> {
+    let (base, server) = spawn_http_server(move |_, _| {
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"starting_at": today(), "results": [{"amount": "0.00", "currency": "USD"}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    install_browser(
+        &test.runner,
+        FakePage::new("https://platform.claude.com/login", "Continue with Google"),
+    );
+    let before = stored_snapshot(&test.path, id)?;
+    let Err(error) = test
+        .service
+        .capture_browser_account(id, None, &CancellationToken::new())
+        .await
+    else {
+        return Err("expected forced profile capture to fail".into());
     };
     assert!(!error.to_string().is_empty(), "{error}");
     assert_eq!(stored_snapshot(&test.path, id)?, before);

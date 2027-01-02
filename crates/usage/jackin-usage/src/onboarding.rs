@@ -932,14 +932,15 @@ impl OwnedLogin {
         let runner = self.runner.as_deref().ok_or_else(|| {
             LoginError::Capture("browser profile runner is not configured".to_owned())
         })?;
-        let (expected_identity, revision) = self
+        let (expected_identity, revision, admin_ready) = self
             .with_registry(move |db| {
                 let identity = db
                     .identities()?
                     .remove(&id)
                     .ok_or(ConnectionError::Invalid)?;
                 let revision = db.browser_refresh_revision(id)?;
-                Ok((identity, revision))
+                let admin_ready = admin_ready_ids(&db, &[id])?.contains(&id);
+                Ok((identity, revision, admin_ready))
             })
             .await?;
         let now = self.clock.now().0;
@@ -959,7 +960,9 @@ impl OwnedLogin {
                 Ok(None)
             }
             crate::profile_capture::CaptureAttempt::AuthRequired(message) => {
-                if let Some(revision) = revision {
+                if let Some(revision) = revision
+                    && !admin_ready
+                {
                     let recorded = message.clone();
                     let _res = self
                         .with_registry(move |mut db| {
@@ -981,7 +984,9 @@ impl OwnedLogin {
                 retry_after,
                 message,
             } => {
-                if let Some(revision) = revision {
+                if let Some(revision) = revision
+                    && !admin_ready
+                {
                     let recorded = message.clone();
                     let _res = self
                         .with_registry(move |mut db| {
@@ -1478,7 +1483,9 @@ impl OwnedLogin {
                         if let Ok(mut slot) = slot.lock() {
                             *slot = Some(message.clone());
                         }
-                        if account.provider != UsageProvider::Claude {
+                        if account.provider != UsageProvider::Claude
+                            && !admin_ready_ids(&db, &[id])?.contains(&id)
+                        {
                             let _recorded =
                                 db.record_failure(id, version, now, kind, None, &message);
                         }
