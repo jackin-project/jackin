@@ -333,7 +333,27 @@ pub(crate) fn apply_spend_delta(snapshot: &Value, days: &[DailySpend], now: i64)
             .map(|(at, left)| json!({"expires_at": at, "available": left}))
             .collect()
     };
-    if !expired.is_empty() {
+    if resource["baseline_credit_parts"].is_array() {
+        let baseline_expiries: BTreeSet<i64> = resource["baseline_credit_parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["expires_at"].as_i64())
+            .collect();
+        let mut history: BTreeMap<i64, f64> = resource["expired_parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| Some((part["expires_at"].as_i64()?, part["available"].as_f64()?)))
+            .filter(|(at, _)| !baseline_expiries.contains(at))
+            .collect();
+        history.extend(expired);
+        if history.is_empty() {
+            resource.as_object_mut()?.remove("expired_parts");
+        } else {
+            resource["expired_parts"] = listed(&history.into_iter().collect::<Vec<_>>());
+        }
+    } else if !expired.is_empty() {
         let mut history: BTreeMap<i64, f64> = resource["expired_parts"]
             .as_array()
             .into_iter()

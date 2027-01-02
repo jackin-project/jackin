@@ -646,6 +646,47 @@ fn extract_anthropic_dom_needs_an_observed_org_and_dated_grants() -> Result<()> 
         extract_anthropic_platform(ORG_UUID, &loading, &seen, NOW),
         ExtractOutcome::Pending
     );
+    for text in [
+        "Credit balance\nLoading…\nPromotional credits\n$50.00\nJan 2, 2027 at 7:48 AM GMT+7",
+        "Credit balance\nLoading…\n$200.00 promotional credit available",
+    ] {
+        let partial = PageSnapshot {
+            url: ANTHROPIC_BILLING.to_owned(),
+            text: Some(text.to_owned()),
+        };
+        assert_eq!(
+            extract_anthropic_platform(ORG_UUID, &partial, &seen, NOW),
+            ExtractOutcome::Pending
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn extract_anthropic_json_rejects_incomplete_grant_lists_without_a_total() -> Result<()> {
+    let page = PageSnapshot {
+        url: ANTHROPIC_BILLING.to_owned(),
+        text: Some("Credit balance\n$10.00".to_owned()),
+    };
+    for body in [
+        json!({"credits":[{"remaining_minor":1000},{"remaining_minor":null}]}),
+        json!({"credits":[{"remaining_minor":null},{"remaining_minor":null}]}),
+    ] {
+        let response = CapturedResponse {
+            url: format!(
+                "https://platform.claude.com/api/organizations/{ORG_UUID}/prepaid/credits"
+            ),
+            status: 200,
+            request_method: "GET".to_owned(),
+            request_org_header: None,
+            request_billing_account_id: None,
+            body: body.to_string(),
+        };
+        assert!(matches!(
+            extract_anthropic_platform(ORG_UUID, &page, &[response], NOW),
+            ExtractOutcome::ParseError(_)
+        ));
+    }
     Ok(())
 }
 
@@ -1962,6 +2003,135 @@ async fn replacing_an_admin_key_clears_the_authentication_hold() -> Result<()> {
     let results = test
         .service
         .refresh_browser_accounts(&account, RefreshTrigger::Scheduled, &cancel)
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_pre_expiry_spend_removes_a_recomputed_expiry_loss() -> Result<()> {
+    let captured = NOW - 5 * DAY;
+    let day = captured - captured % DAY;
+    let lapses = day + 2 * DAY;
+    let pre_expiry_day = day + DAY;
+    let spend = Arc::new(AtomicUsize::new(0));
+    let served = Arc::clone(&spend);
+    let (base, server) = spawn_http_server(move |_, _| {
+        let cents = served.load(Ordering::SeqCst);
+        let bucket = |at: i64, amount: usize| {
+            json!({"starting_at": Timestamp(at).rfc3339(), "results": [{"amount": format!("{amount}.00"), "currency": "USD"}]})
+        };
+        let data = if cents == 0 {
+            json!([bucket(day, 0)])
+        } else {
+            json!([bucket(day, 0), bucket(pre_expiry_day, cents)])
+        };
+        (
+            200,
+            vec![],
+            json!({"data": data, "has_more": false}).to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = add_account(&test.service, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    test.service
+        .with_registry(move |mut db| {
+            db.set_admin_key(
+                &CriticalWrite::begin(),
+                id,
+                &Secret::new("sk-ant-admin-test".to_owned()),
+            )
+        })
+        .await?;
+    test.service
+        .import_browser_snapshot(
+            id,
+            &anthropic_snapshot(
+                ORG_UUID,
+                captured,
+                15000,
+                json!([
+                    {"available": 3000.0, "expires_at": captured - DAY},
+                    {"available": 5000.0, "expires_at": lapses},
+                    {"available": 10000.0, "expires_at": NOW + 20 * DAY}
+                ]),
+            ),
+        )
+        .await?;
+    let imported = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        imported["resources"]["platformCredits"]["expired_parts"],
+        json!([{"available": 3000.0, "expires_at": captured - DAY}])
+    );
+    let account = registry(&test.path)?.list()?;
+    let cancel = CancellationToken::new();
+    let results = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
+    let after_expiry = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        after_expiry["resources"]["platformCredits"]["expired_parts"],
+        json!([
+            {"available": 3000.0, "expires_at": captured - DAY},
+            {"available": 5000.0, "expires_at": lapses}
+        ])
+    );
+    spend.store(5000, Ordering::SeqCst);
+    let results = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
+    let after_spend = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        after_spend["resources"]["platformCredits"]["expired_parts"],
+        json!([{"available": 3000.0, "expires_at": captured - DAY}])
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn forced_browser_failure_does_not_hold_scheduled_admin_refresh() -> Result<()> {
+    let (base, server) = spawn_http_server(move |_, _| {
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"start_time": NOW, "results": [{"amount": {"value": 0.0, "currency": "usd"}}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_openai_billing_base(base))?;
+    let id = admin_account(&test, UsageProvider::OpenAiPlatform, "org-openai-test").await?;
+    let usage = test.path.parent().ok_or("missing usage directory")?;
+    std::fs::write(usage.join("browser-bridge"), b"not-a-directory")?;
+    let before = stored_snapshot(&test.path, id)?;
+    let Err(error) = test
+        .service
+        .capture_browser_account(id, None, &CancellationToken::new())
+        .await
+    else {
+        return Err("expected forced browser capture to fail".into());
+    };
+    assert!(!error.to_string().is_empty(), "{error}");
+    assert_eq!(stored_snapshot(&test.path, id)?, before);
+    assert!(registry(&test.path)?.failure(id)?.is_none());
+    let account = registry(&test.path)?.list()?;
+    let results = test
+        .service
+        .refresh_browser_accounts(
+            &account,
+            RefreshTrigger::Scheduled,
+            &CancellationToken::new(),
+        )
         .await;
     assert!(matches!(results.get(&id), Some(Ok(None))));
     server.abort();

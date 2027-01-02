@@ -1346,6 +1346,9 @@ impl OwnedLogin {
             let Some(revision) = revision else {
                 continue;
             };
+            if force_browser && admin_ready.contains(&id) {
+                continue;
+            }
             match outcomes.get(&id) {
                 Some(Err(error)) => {
                     if let Some((kind, retry_after)) = error.failure_class() {

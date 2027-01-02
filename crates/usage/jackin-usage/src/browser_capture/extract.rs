@@ -1090,7 +1090,10 @@ fn parse_anthropic_json_response(
     }
     let available_minor = match explicit_total {
         Some(total) => total,
-        None if has_list => active_sum,
+        None if has_list && grants_valid => active_sum,
+        None if has_list => {
+            return parse_error("Anthropic credit response has an incomplete grant list");
+        }
         None => return parse_error("Anthropic credit response has no valid available balance"),
     };
     let credit_parts = crate::credits::bound_raw_parts(active_parts, now);
@@ -1230,6 +1233,31 @@ fn find_expiry_date_in_line(line: &str) -> Result<Option<i64>, &'static str> {
     Err("Anthropic promotional credit expiry date could not be parsed")
 }
 
+fn cash_amount_on_heading_or_next(
+    heading: &str,
+    next: Option<&str>,
+    mut first_amount: impl FnMut(&str) -> Result<Option<f64>, &'static str>,
+) -> Result<Option<f64>, &'static str> {
+    let found = first_amount(heading)?;
+    match (found, next) {
+        (Some(amount), _) => Ok(Some(amount)),
+        (None, Some(next_line)) => first_amount(next_line),
+        (None, None) => Ok(None),
+    }
+}
+
+fn anthropic_dom_balance_pending(
+    saw_billing_section: bool,
+    saw_cash_balance_heading: bool,
+    cash_minor: Option<f64>,
+    promo_available_minor: Option<f64>,
+    promo_parts_empty: bool,
+) -> bool {
+    !saw_billing_section
+        || (saw_cash_balance_heading && cash_minor.is_none())
+        || (cash_minor.is_none() && promo_available_minor.is_none() && promo_parts_empty)
+}
+
 fn parse_anthropic_dom_text(expected_org: &str, text: &str, now: i64) -> ExtractOutcome {
     let lines: Vec<&str> = text
         .lines()
@@ -1237,6 +1265,7 @@ fn parse_anthropic_dom_text(expected_org: &str, text: &str, now: i64) -> Extract
         .filter(|line| !line.is_empty())
         .collect();
     let mut saw_billing_section = false;
+    let mut saw_cash_balance_heading = false;
     let mut seen_currency: Option<&'static str> = None;
     let mut record_currency = |code: &'static str| -> Result<(), &'static str> {
         if let Some(existing) = seen_currency {
@@ -1271,20 +1300,15 @@ fn parse_anthropic_dom_text(expected_org: &str, text: &str, now: i64) -> Extract
         }
         if lower == "credit balance" || lower.starts_with("credit balance ") {
             saw_billing_section = true;
-            let found = match first_amount(line) {
-                Ok(found) => found,
+            saw_cash_balance_heading = true;
+            match cash_amount_on_heading_or_next(
+                line,
+                lines.get(idx + 1).copied(),
+                &mut first_amount,
+            ) {
+                Ok(Some(amount)) => cash_minor = Some(amount),
+                Ok(None) => {}
                 Err(message) => return parse_error(message),
-            };
-            let found = match (found, lines.get(idx + 1)) {
-                (Some(amount), _) => Some(amount),
-                (None, Some(next_line)) => match first_amount(next_line) {
-                    Ok(found) => found,
-                    Err(message) => return parse_error(message),
-                },
-                (None, None) => None,
-            };
-            if let Some(amount) = found {
-                cash_minor = Some(amount);
             }
             continue;
         }
@@ -1334,10 +1358,13 @@ fn parse_anthropic_dom_text(expected_org: &str, text: &str, now: i64) -> Extract
     if pending_amount.is_some_and(|amount| amount > 0.0) {
         saw_missing_grant_date = true;
     }
-    if !saw_billing_section {
-        return ExtractOutcome::Pending;
-    }
-    if cash_minor.is_none() && promo_available_minor.is_none() && promo_parts.is_empty() {
+    if anthropic_dom_balance_pending(
+        saw_billing_section,
+        saw_cash_balance_heading,
+        cash_minor,
+        promo_available_minor,
+        promo_parts.is_empty(),
+    ) {
         return ExtractOutcome::Pending;
     }
     let currency = seen_currency.unwrap_or("USD");
