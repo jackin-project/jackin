@@ -9,11 +9,15 @@ use jackin_core::{Clock, EnvSnapshot, FileSystem, HostPath, ProcessRunner, Provi
 
 use jackin_usage_provider_core::{Http, ProviderError};
 
+use crate::accounts::UsageProvider;
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct ProviderEndpoints {
     bases: BTreeMap<Provider, String>,
+    anthropic_billing_base: Option<String>,
+    openai_billing_base: Option<String>,
     timeout: Duration,
 }
 
@@ -32,6 +36,8 @@ impl ProviderEndpoints {
     pub fn real() -> ProviderEndpoints {
         ProviderEndpoints {
             bases: BTreeMap::new(),
+            anthropic_billing_base: None,
+            openai_billing_base: None,
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -39,6 +45,18 @@ impl ProviderEndpoints {
     #[must_use]
     pub fn with(mut self, provider: Provider, base_url: String) -> ProviderEndpoints {
         self.bases.insert(provider, base_url);
+        self
+    }
+
+    #[must_use]
+    pub fn with_anthropic_billing_base(mut self, base_url: String) -> ProviderEndpoints {
+        self.anthropic_billing_base = Some(base_url);
+        self
+    }
+
+    #[must_use]
+    pub fn with_openai_billing_base(mut self, base_url: String) -> ProviderEndpoints {
+        self.openai_billing_base = Some(base_url);
         self
     }
 
@@ -58,6 +76,14 @@ impl ProviderEndpoints {
 
     pub(crate) fn base(&self, provider: Provider) -> Option<&str> {
         self.bases.get(&provider).map(String::as_str)
+    }
+
+    pub(crate) fn billing_base(&self, provider: UsageProvider) -> Option<&str> {
+        match provider {
+            UsageProvider::AnthropicPlatform => self.anthropic_billing_base.as_deref(),
+            UsageProvider::OpenAiPlatform => self.openai_billing_base.as_deref(),
+            _ => None,
+        }
     }
 
     pub(crate) fn timeout(&self) -> Duration {

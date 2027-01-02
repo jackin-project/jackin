@@ -788,6 +788,7 @@ async fn scripted_runner_rejects_git_and_unscripted_programs_naming_them() -> Te
         ScriptedProgram::Op => 3,
         ScriptedProgram::Security => 4,
         ScriptedProgram::Gh => 5,
+        ScriptedProgram::AgentBrowser => 6,
     };
     assert_eq!(variants(ScriptedProgram::Op), 3);
     Ok(())

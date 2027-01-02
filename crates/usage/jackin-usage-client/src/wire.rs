@@ -268,6 +268,7 @@ pub(crate) struct Fields {
     pub(crate) per_day: Option<f64>,
     pub(crate) age_seconds: Option<i64>,
     pub(crate) renew_command: Option<String>,
+    pub(crate) credit_source: Option<String>,
     pub(crate) lost: Option<bool>,
     pub(crate) unit: Option<String>,
     pub(crate) used: Option<Num>,

@@ -16,6 +16,7 @@ enum ProviderKind: String, Codable, CaseIterable, Sendable {
     case antigravity
     case opencode
     case openrouter
+    case anthropicPlatform
     case openaiPlatform
     case googleCloudBilling
     case other
@@ -33,6 +34,7 @@ enum ProviderKind: String, Codable, CaseIterable, Sendable {
         case .antigravity: "Antigravity"
         case .opencode: "OpenCode"
         case .openrouter: "OpenRouter"
+        case .anthropicPlatform: "Anthropic API"
         case .openaiPlatform: "OpenAI Platform"
         case .googleCloudBilling: "Google Cloud Billing"
         case .other: "Other"
@@ -41,6 +43,7 @@ enum ProviderKind: String, Codable, CaseIterable, Sendable {
 
     var jackinID: String? {
         switch self {
+        case .anthropicPlatform: "anthropic-platform"
         case .openaiPlatform: "openai-platform"
         case .googleCloudBilling: "google-cloud-billing"
         case .other: nil

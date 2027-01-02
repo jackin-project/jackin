@@ -258,6 +258,7 @@ enum JackinMapper {
         case "antigravity": .antigravity
         case "opencode": .opencode
         case "openrouter": .openrouter
+        case "anthropic-platform": .anthropicPlatform
         case "openai-platform": .openaiPlatform
         case "google-cloud-billing": .googleCloudBilling
         default: .other

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod accounts;
+pub mod admin_api;
 mod antigravity_quota;
 pub mod antigravity_statusline;
 pub mod browser;
@@ -24,6 +25,7 @@ pub mod local;
 mod model;
 pub mod onboarding;
 pub mod presentation;
+pub mod profile_capture;
 pub mod quota;
 mod request;
 pub mod resets;

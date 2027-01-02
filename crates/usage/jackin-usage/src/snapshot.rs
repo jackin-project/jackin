@@ -73,16 +73,9 @@ struct CaptureOffer {
 }
 
 fn currency_exponent(currency: &str) -> Option<u32> {
-    let code = currency.trim().to_ascii_uppercase();
-    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return None;
-    }
-    Some(match code.as_str() {
-        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "UGX" | "BIF" | "DJF" | "GNF" | "KMF" | "PYG"
-        | "RWF" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
-        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
-        _ => 2,
-    })
+    let code = currency.trim();
+    (code.len() == 3 && code.bytes().all(|b| b.is_ascii_alphabetic()))
+        .then(|| u32::from(credits::currency_exponent(code)))
 }
 
 pub const MAX_FUTURE_SKEW_SECS: i64 = 300;
@@ -153,7 +146,9 @@ fn insert_balance(
         }
     } else {
         let (key, default_label) = match provider {
-            UsageProvider::OpenAiPlatform => ("platformCredits", "API credit balance"),
+            UsageProvider::AnthropicPlatform | UsageProvider::OpenAiPlatform => {
+                ("platformCredits", "API credit balance")
+            }
             _ => ("cloudCredits", "Cloud credit balance"),
         };
         let mut resource = json!({
@@ -169,6 +164,17 @@ fn insert_balance(
             None => Value::Null,
         };
         settle(&mut resource)?;
+        if matches!(
+            provider,
+            UsageProvider::AnthropicPlatform | UsageProvider::OpenAiPlatform
+        ) {
+            resource["captured_at"] = json!(captured_at);
+            resource["credit_source"] = json!("profile");
+            resource["baseline_available_minor"] = json!(balance.available_minor);
+            if resource["credit_parts"].is_array() {
+                resource["baseline_credit_parts"] = resource["credit_parts"].clone();
+            }
+        }
         resources.insert(key.to_owned(), resource);
     }
     Ok(())
@@ -220,6 +226,15 @@ pub fn build_snapshot(
                 "capture payload identity is not a prepaid organization UUID; re-run jackin usage capture for the right organization",
             )
         })?)
+    } else if provider == UsageProvider::AnthropicPlatform {
+        let observed = crate::browser_capture::canonical_anthropic_org(identity);
+        let expected = crate::browser_capture::canonical_anthropic_org(expected_identity);
+        if observed.is_none() || observed != expected {
+            return Err(SnapshotImportError::auth(
+                "captured account does not match this account; re-run jackin usage capture for the right account",
+            ));
+        }
+        None
     } else {
         if identity != expected_identity {
             return Err(SnapshotImportError::auth(
@@ -227,6 +242,12 @@ pub fn build_snapshot(
             ));
         }
         None
+    };
+    let identity = if provider == UsageProvider::AnthropicPlatform {
+        crate::browser_capture::canonical_anthropic_org(identity)
+            .unwrap_or_else(|| identity.to_owned())
+    } else {
+        identity.to_owned()
     };
     let mut resources = serde_json::Map::new();
     if let Some(balance) = &parsed.balance {

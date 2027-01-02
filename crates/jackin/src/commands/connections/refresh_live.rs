@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use jackin_core::TerminalText;
 use jackin_usage::SkipReason;
+use jackin_usage::onboarding::RefreshPath;
 use jackin_usage::view::{Ctx, Line, Span, Tone, text};
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 use uuid::Uuid;
@@ -247,10 +249,9 @@ impl<'a> LiveRefresh<'a> {
         Ok(())
     }
 
-    pub(super) fn start_browser(&mut self, count: usize) {
-        let label = format!("Browser capture · waiting on extension ({count} accounts)");
+    pub(super) fn start_browser(&mut self, count: usize, paths: &BTreeSet<RefreshPath>) {
         self.progress.phase = Phase::Browser {
-            activity: Activity::new(label),
+            activity: Activity::new(browser_label(count, paths)),
             count,
         };
     }
@@ -560,6 +561,26 @@ impl Counts {
     }
 }
 
+fn browser_label(count: usize, paths: &BTreeSet<RefreshPath>) -> String {
+    let means = if paths.iter().all(|path| *path == RefreshPath::Extension) {
+        "waiting on extension".to_owned()
+    } else {
+        paths
+            .iter()
+            .map(|path| match path {
+                RefreshPath::AdminApi => "Admin API",
+                RefreshPath::Profile => "isolated profile",
+                RefreshPath::Extension => "extension",
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
+    };
+    format!(
+        "Browser capture · {means} ({})",
+        text::plural(count, "account")
+    )
+}
+
 fn active_line(spinner: &str, label: &str, elapsed: &str, columns: usize) -> Line {
     let mut spans = vec![Span::plain("  "), Span::strong(spinner), Span::plain("  ")];
     let used = spans.iter().map(Span::width).sum::<usize>();
@@ -633,3 +654,6 @@ fn wrapped_rows(line: &str, columns: usize) -> usize {
     }
     rows
 }
+
+#[cfg(test)]
+mod tests;

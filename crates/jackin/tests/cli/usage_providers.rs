@@ -110,6 +110,7 @@ async fn json_adds_the_info_array_and_keeps_the_provider_keys() -> TestResult {
                 "antigravity",
                 "opencode",
                 "openrouter",
+                "anthropic-platform",
                 "openai-platform",
                 "google-cloud-billing",
                 "boundless"

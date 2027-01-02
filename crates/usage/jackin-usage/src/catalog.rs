@@ -14,6 +14,7 @@ impl UsageProvider {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
+            Self::AnthropicPlatform => "Anthropic API",
             Self::ChatGpt => "OpenAI",
             Self::OpenAiPlatform => "OpenAI API",
             Self::Antigravity => "Google AI",
@@ -51,7 +52,8 @@ impl UsageProvider {
             Self::Muse => lower == "muse code account",
             Self::ChatGpt => lower == "chatgpt account",
             Self::Antigravity => matches!(lower.as_str(), "google account" | "antigravity account"),
-            Self::OpenAiPlatform
+            Self::AnthropicPlatform
+            | Self::OpenAiPlatform
             | Self::GoogleCloudBilling
             | Self::Claude
             | Self::Grok

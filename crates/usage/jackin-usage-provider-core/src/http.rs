@@ -49,6 +49,7 @@ pub trait ClaudeRequestBudget: Send + Sync {
 pub enum Auth<'a> {
     Bearer(&'a str),
     Raw(&'a str),
+    Header { name: &'a str, value: &'a str },
 }
 
 pub enum PostFields<'a> {
@@ -485,14 +486,19 @@ fn with_authorization(
     request: RequestBuilder,
     auth: Auth<'_>,
 ) -> Result<RequestBuilder, ProviderError> {
-    let text = match auth {
-        Auth::Bearer(token) => format!("Bearer {token}"),
-        Auth::Raw(token) => token.to_owned(),
+    let (name, text) = match auth {
+        Auth::Bearer(token) => (AUTHORIZATION, format!("Bearer {token}")),
+        Auth::Raw(token) => (AUTHORIZATION, token.to_owned()),
+        Auth::Header { name, value } => (
+            HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| ProviderError::Decode("a request header name is not valid"))?,
+            value.to_owned(),
+        ),
     };
     let mut value = HeaderValue::from_str(&text)
         .map_err(|_| ProviderError::Decode("the credential cannot be sent in a header"))?;
     value.set_sensitive(true);
-    Ok(request.header(AUTHORIZATION, value))
+    Ok(request.header(name, value))
 }
 
 fn with_header(

@@ -323,8 +323,8 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
       const res = runFake(args, { FAKE_JACKIN_SCENARIO: "all-providers" });
       expect(res.exitCode).toBe(0);
       const doc = parseJsonObjectOrThrow(res.stdout);
-      expect(requireArray(doc.providers, "providers").length).toBe(13);
-      expect(requireArray(doc.accounts, "accounts").length).toBe(13);
+      expect(requireArray(doc.providers, "providers").length).toBe(14);
+      expect(requireArray(doc.accounts, "accounts").length).toBe(14);
     }
 
     const byProvider = runFake(["usage", "refresh", "--provider", "claude", "--json"], {
@@ -352,7 +352,7 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
     expect(def.exitCode).toBe(0);
     const owner = parseJsonObjectOrThrow(def.stdout);
     const accounts = requireArray(owner.accounts, "owner-shape accounts");
-    expect(accounts.length).toBe(20);
+    expect(accounts.length).toBe(21);
     const counts = new Map<string, number>();
     for (const entry of accounts) {
       const provider = requireObject(requireObject(entry, "entry").account, "account").provider;
@@ -360,7 +360,7 @@ describe("fake-jackin CLI contract across all 14 scenarios", () => {
         counts.set(provider, (counts.get(provider) ?? 0) + 1);
       }
     }
-    expect(counts.size).toBe(13);
+    expect(counts.size).toBe(14);
     expect(counts.get("claude")).toBe(4);
     expect(counts.get("codex")).toBe(3);
     expect(counts.get("openai-platform")).toBe(3);

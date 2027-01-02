@@ -57,6 +57,8 @@ pub const EXPOSE_ALLOWLIST: &[&str] = &[
     "crates/usage/jackin-usage/src/onboarding/redemption.rs",
     "crates/usage/jackin-usage/src/quota.rs",
     "crates/usage/jackin-usage/src/resets.rs",
+    "crates/usage/jackin-usage/src/accounts.rs",
+    "crates/usage/jackin-usage/src/admin_api.rs",
 ];
 
 pub const TERMINAL_ENGINE_CRATES: &[&str] = &["termpane", "vt100"];

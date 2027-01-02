@@ -307,6 +307,7 @@ pub enum Program {
     Op,
     Security,
     Gh,
+    AgentBrowser,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -350,13 +351,20 @@ impl Program {
             Self::Op => "op",
             Self::Security => "security",
             Self::Gh => "gh",
+            Self::AgentBrowser => "agent-browser",
         }
     }
 
     pub fn leading_args(self) -> &'static [&'static str] {
         match self {
             Self::Docker(subcommand) => subcommand.argv(),
-            Self::Openshell | Self::Git | Self::Ssh | Self::Op | Self::Security | Self::Gh => &[],
+            Self::Openshell
+            | Self::Git
+            | Self::Ssh
+            | Self::Op
+            | Self::Security
+            | Self::Gh
+            | Self::AgentBrowser => &[],
         }
     }
 }

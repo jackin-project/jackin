@@ -107,8 +107,8 @@ rerun the recording, which converges (pass --allow-profile-change again if the p
 changed), before committing.
 
 Regenerating the fixtures:
-  1. Run on a machine whose jackin holds the pinned profile: 21 accounts across 14
-     providers (4 claude, 3 codex, 3 openai-platform, 1 boundless), 17 spend rows,
+  1. Run on a machine whose jackin holds the pinned profile: 22 accounts across 15
+     providers (4 claude, 3 codex, 3 openai-platform, 1 anthropic-platform, 1 boundless), 17 spend rows,
      13 reset grants, 3 accounts with history. tests/decode.rs, tests/values.rs and
      tests/drift.rs pin it.
   2. JACKIN_BIN=<path to jackin> bun tools/record-fixtures.ts
@@ -142,6 +142,7 @@ const DERIVED_TEXT = {
 } as const;
 
 const PROVIDER_IDS = [
+  "anthropic-platform",
   "antigravity",
   "boundless",
   "claude",
@@ -159,6 +160,7 @@ const PROVIDER_IDS = [
 ];
 
 const PROVIDER_NAMES = [
+  "Anthropic API",
   "Boundless",
   "Claude",
   "Google AI",
@@ -212,6 +214,7 @@ const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
   window: ["interval", "weekly"],
   state: ["eligible"],
   kind: RESET_KINDS,
+  credit_source: ["profile", "profile + admin API estimate"],
   clears: ["seven_day", "seven_day_overage_included"],
 };
 
@@ -352,6 +355,7 @@ const EXTRA_FIELDS: Extras = {
   authMethod: "text",
   auto_renew: "bool",
   claw_enabled: "bool",
+  credit_source: "text",
   currency: "text",
   model: "text",
   oldest_reset_at: "timestamp",

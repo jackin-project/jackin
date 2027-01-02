@@ -558,6 +558,14 @@ pub(super) fn format_matched_profiles(
 pub fn compact_account_label(provider: UsageProvider, provider_name: &str, label: &str) -> String {
     let trimmed = label.trim();
     let mut prefixes: Vec<&str> = match provider {
+        UsageProvider::AnthropicPlatform => {
+            vec![
+                "Anthropic Platform billing",
+                "Anthropic Platform",
+                "Anthropic API",
+                "Anthropic",
+            ]
+        }
         UsageProvider::OpenAiPlatform => {
             vec!["OpenAI Platform billing", "OpenAI Platform", "OpenAI"]
         }

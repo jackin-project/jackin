@@ -48,17 +48,18 @@ fn account<'a>(snapshot: &'a Snapshot, provider: &str) -> Result<&'a Account, Cl
 #[test]
 fn usage_fixture_decodes_every_provider_account_and_catalog_entry() -> Result<(), ClientError> {
     let snapshot = snapshot(USAGE)?;
-    assert_eq!(snapshot.accounts.len(), 21);
+    assert_eq!(snapshot.accounts.len(), 22);
     assert_eq!(count(&snapshot, "claude"), 4);
     assert_eq!(count(&snapshot, "codex"), 3);
     assert_eq!(count(&snapshot, "openai-platform"), 3);
+    assert_eq!(count(&snapshot, "anthropic-platform"), 1);
     let providers: BTreeSet<_> = snapshot
         .accounts
         .iter()
         .map(|a| a.provider.as_str().to_owned())
         .collect();
-    assert_eq!(providers.len(), 14);
-    assert_eq!(snapshot.providers.len(), 14);
+    assert_eq!(providers.len(), 15);
+    assert_eq!(snapshot.providers.len(), 15);
     assert!(
         snapshot
             .providers
@@ -182,7 +183,7 @@ fn empty_document_decodes_without_usage() -> Result<(), ClientError> {
     let snapshot = snapshot(EMPTY)?;
     assert!(snapshot.accounts.is_empty());
     assert!(!snapshot.has_usage);
-    assert_eq!(snapshot.providers.len(), 14);
+    assert_eq!(snapshot.providers.len(), 15);
     assert!(
         snapshot
             .providers
@@ -219,7 +220,7 @@ fn refresh_fixture_decodes_summary_and_every_outcome_state() -> Result<(), Clien
             summary.skipped,
             summary.failed
         ),
-        (21, 17, 2, 2)
+        (22, 18, 2, 2)
     );
     let skipped: Vec<_> = snapshot
         .accounts
@@ -350,7 +351,7 @@ fn evolved_resources_cover_unknown_kind_string_decimals_and_scalar_expiry()
 fn details_fixture_decodes_every_account() -> Result<(), ClientError> {
     let details = decode_details(DETAILS)?;
     let usage = snapshot(USAGE)?;
-    assert_eq!(details.len(), 21);
+    assert_eq!(details.len(), 22);
     let ids: BTreeSet<_> = details.iter().map(|d| d.account.as_uuid()).collect();
     let expected: BTreeSet<_> = usage.accounts.iter().map(|a| a.id.as_uuid()).collect();
     assert_eq!(ids, expected);

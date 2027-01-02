@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
@@ -104,6 +105,8 @@ pub enum UsageProvider {
     Antigravity,
     OpenCode,
     OpenRouter,
+    #[serde(rename = "anthropic-platform")]
+    AnthropicPlatform,
     #[serde(rename = "openai-platform")]
     OpenAiPlatform,
     #[serde(rename = "google-cloud-billing")]
@@ -112,7 +115,7 @@ pub enum UsageProvider {
 }
 
 impl UsageProvider {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Claude,
         Self::ChatGpt,
         Self::Muse,
@@ -124,6 +127,7 @@ impl UsageProvider {
         Self::Antigravity,
         Self::OpenCode,
         Self::OpenRouter,
+        Self::AnthropicPlatform,
         Self::OpenAiPlatform,
         Self::GoogleCloudBilling,
         Self::Boundless,
@@ -142,6 +146,7 @@ impl UsageProvider {
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
             Self::OpenRouter => "openrouter",
+            Self::AnthropicPlatform => "anthropic-platform",
             Self::OpenAiPlatform => "openai-platform",
             Self::GoogleCloudBilling => "google-cloud-billing",
             Self::Boundless => "boundless",
@@ -162,7 +167,9 @@ impl UsageProvider {
 
     pub const fn default_acquisition(self) -> AcquisitionMode {
         match self {
-            Self::OpenAiPlatform | Self::GoogleCloudBilling => AcquisitionMode::BrowserCapture,
+            Self::AnthropicPlatform | Self::OpenAiPlatform | Self::GoogleCloudBilling => {
+                AcquisitionMode::BrowserCapture
+            }
             Self::Claude
             | Self::ChatGpt
             | Self::Muse
@@ -231,18 +238,26 @@ impl CandidateIdentity {
     pub(super) fn parts(
         &self,
         provider: UsageProvider,
-    ) -> Result<(&'static str, Option<&str>), ConnectionError> {
+    ) -> Result<(&'static str, Option<Cow<'_, str>>), ConnectionError> {
         use UsageProvider::{
-            Antigravity, Boundless, ChatGpt, Claude, GoogleCloudBilling, Grok, Kimi, Mimo, MiniMax,
-            Muse, OpenAiPlatform, OpenCode, OpenRouter, Zai,
+            AnthropicPlatform, Antigravity, Boundless, ChatGpt, Claude, GoogleCloudBilling, Grok,
+            Kimi, Mimo, MiniMax, Muse, OpenAiPlatform, OpenCode, OpenRouter, Zai,
         };
         match (self, provider) {
             (
                 Self::OAuth(id),
                 Claude | ChatGpt | Muse | Grok | OpenCode | Kimi | MiniMax | Antigravity,
-            ) => Ok(("oauth", id.as_deref().filter(|id| !id.is_empty()))),
+            ) => Ok((
+                "oauth",
+                id.as_deref().filter(|id| !id.is_empty()).map(Cow::Borrowed),
+            )),
             (Self::ApiKey(key), Zai | OpenRouter | Mimo | MiniMax | Kimi | Boundless) => {
-                Ok(("key", Some(&key.0)))
+                Ok(("key", Some(Cow::Borrowed(&key.0))))
+            }
+            (Self::BrowserSnapshot(id), AnthropicPlatform) => {
+                let canonical = crate::browser_capture::canonical_anthropic_org(id)
+                    .ok_or(ConnectionError::Invalid)?;
+                Ok(("browser-snapshot", Some(Cow::Owned(canonical))))
             }
             (Self::BrowserSnapshot(id), OpenAiPlatform) => {
                 let id = id.trim();
@@ -258,7 +273,7 @@ impl CandidateIdentity {
                 if id.len() > 128 || !valid {
                     return Err(ConnectionError::Invalid);
                 }
-                Ok(("browser-snapshot", Some(id)))
+                Ok(("browser-snapshot", Some(Cow::Borrowed(id))))
             }
             (Self::BrowserSnapshot(id), GoogleCloudBilling) => {
                 let id = id.trim();
@@ -271,7 +286,7 @@ impl CandidateIdentity {
                 {
                     return Err(ConnectionError::Invalid);
                 }
-                Ok(("browser-snapshot", Some(id)))
+                Ok(("browser-snapshot", Some(Cow::Borrowed(id))))
             }
             _ => Err(ConnectionError::CredentialKind),
         }

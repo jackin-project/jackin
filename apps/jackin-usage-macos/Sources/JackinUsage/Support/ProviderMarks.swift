@@ -63,7 +63,7 @@ struct ProviderMonogram: Equatable, Sendable {
 
     private static let known: [ProviderKind: String] = [
         .claude: "Cl", .codex: "Cx", .muse: "Mu", .grok: "Gk", .kimi: "Ki", .zai: "Za", .minimax: "Mm", .mimo: "Mi",
-        .antigravity: "Ag", .opencode: "Oc", .openrouter: "Or", .openaiPlatform: "Op", .googleCloudBilling: "Gc",
+        .antigravity: "Ag", .opencode: "Oc", .openrouter: "Or", .openaiPlatform: "Op", .anthropicPlatform: "Ap", .googleCloudBilling: "Gc",
         .other: "Ot",
     ]
 

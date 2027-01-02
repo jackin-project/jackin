@@ -16,7 +16,7 @@ extension AccountHealth.Acquisition {
         switch self {
         case .polledApi: String(localized: "Updated by jackin")
         case .pushStatusLine: String(localized: "Pushed by the Antigravity status line")
-        case .browserCapture: String(localized: "Captured through the browser extension (valid 24 h)")
+        case .browserCapture: String(localized: "Captured from your provider account (valid 24 h)")
         case .unknown: nil
         }
     }

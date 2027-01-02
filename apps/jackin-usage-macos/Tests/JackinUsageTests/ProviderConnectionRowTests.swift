@@ -9,14 +9,14 @@ final class ProviderConnectionRowTests: XCTestCase {
         counts.flatMap { kind, count in (0..<count).map { Account(kind: kind, label: "\(kind.rawValue)-\($0)") } }
     }
 
-    func testThirteenProvidersInCatalogOrderWithTheirJackinIDs() {
+    func testFourteenProvidersInCatalogOrderWithTheirJackinIDs() {
         let rows = ProviderConnectionRow.rows(accounts: [])
 
-        XCTAssertEqual(rows.count, 13)
+        XCTAssertEqual(rows.count, 14)
         XCTAssertEqual(rows.first?.kind, .claude)
         XCTAssertEqual(rows.compactMap(\.kind.jackinID), [
             "claude", "codex", "muse", "grok", "kimi", "zai", "minimax", "mimo", "antigravity", "opencode", "openrouter",
-            "openai-platform", "google-cloud-billing",
+            "anthropic-platform", "openai-platform", "google-cloud-billing",
         ])
         XCTAssertFalse(rows.contains { $0.kind == .other })
     }
@@ -29,13 +29,13 @@ final class ProviderConnectionRowTests: XCTestCase {
         XCTAssertEqual(badge(.codex), "1 account")
         XCTAssertEqual(badge(.openaiPlatform), "3 accounts")
         XCTAssertEqual(badge(.grok), "Not connected")
-        XCTAssertEqual(rows.filter { $0.accountCount == 0 }.count, 10)
+        XCTAssertEqual(rows.filter { $0.accountCount == 0 }.count, 11)
     }
 
     func testAnAccountOfNoListedProviderAddsNoRow() {
         let rows = ProviderConnectionRow.rows(accounts: accounts([.other: 2]))
 
-        XCTAssertEqual(rows.count, 13)
+        XCTAssertEqual(rows.count, 14)
         XCTAssertTrue(rows.allSatisfy { $0.accountCount == 0 })
     }
 }

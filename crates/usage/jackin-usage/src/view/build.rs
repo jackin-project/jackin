@@ -121,6 +121,7 @@ pub fn build_from_bundle(
     let mut view = assemble(
         &bundle.settings,
         &sources(bundle, filter),
+        &authorized_sources(bundle, filter),
         filter
             .organization
             .as_ref()
@@ -133,6 +134,7 @@ pub fn build_from_bundle(
             assemble(
                 &bundle.settings,
                 &sources(bundle, &ViewFilter::default()),
+                &authorized_sources(bundle, &ViewFilter::default()),
                 None,
                 now,
                 utc_offset_secs,
@@ -144,19 +146,53 @@ pub fn build_from_bundle(
     view
 }
 
+fn source_from(
+    bundle: &SnapshotBundle,
+    index: usize,
+    account: &ConnectedAccount,
+    fetched_at: Option<i64>,
+    payload: Option<&Value>,
+    failure: Option<&RefreshFailure>,
+) -> Source {
+    Source {
+        index,
+        identity: bundle.identities.get(&account.id).cloned(),
+        account: account.clone(),
+        fetched_at,
+        payload: payload.cloned(),
+        failure: failure.cloned(),
+    }
+}
+
 fn sources(bundle: &SnapshotBundle, filter: &ViewFilter) -> Vec<Source> {
     bundle
         .selected(filter)
-        .map(
-            |(index, ((account, fetched_at, payload), failure))| Source {
+        .map(|(index, ((account, fetched_at, payload), failure))| {
+            source_from(
+                bundle,
                 index,
-                identity: bundle.identities.get(&account.id).cloned(),
-                account: account.clone(),
-                fetched_at: *fetched_at,
-                payload: payload.clone(),
-                failure: failure.clone(),
-            },
-        )
+                account,
+                *fetched_at,
+                payload.as_ref(),
+                failure.as_ref(),
+            )
+        })
+        .collect()
+}
+
+fn authorized_sources(bundle: &SnapshotBundle, filter: &ViewFilter) -> Vec<Source> {
+    bundle
+        .authorized(filter)
+        .map(|(index, ((account, fetched_at, payload), failure))| {
+            source_from(
+                bundle,
+                index,
+                account,
+                *fetched_at,
+                payload.as_ref(),
+                failure.as_ref(),
+            )
+        })
         .collect()
 }
 
@@ -167,6 +203,7 @@ fn threshold(remaining_percent: u8) -> UsedFraction {
 fn assemble(
     settings: &DashboardSettings,
     sources: &[Source],
+    link_sources: &[Source],
     organization: Option<String>,
     now: Timestamp,
     utc_offset_secs: i32,
@@ -179,6 +216,55 @@ fn assemble(
             .position(|listed| listed == provider)
             .unwrap_or(usize::MAX)
     });
+    let mut anthropic_by_org: std::collections::BTreeMap<String, Vec<&Source>> =
+        std::collections::BTreeMap::new();
+    let mut claude_org_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for source in link_sources {
+        match source.account.provider {
+            UsageProvider::AnthropicPlatform => {
+                if let Some(org) = source
+                    .identity
+                    .as_deref()
+                    .and_then(crate::credits::canonical_uuid)
+                {
+                    anthropic_by_org.entry(org).or_default().push(source);
+                }
+            }
+            UsageProvider::Claude => {
+                if let Some(org) = crate::credits::claude_primary_org(
+                    source.identity.as_deref(),
+                    source.payload.as_ref(),
+                ) {
+                    *claude_org_counts.entry(org).or_default() += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let linked_credits: std::collections::BTreeMap<Uuid, crate::credits::LinkedPlatformCredit> =
+        sources
+            .iter()
+            .filter(|source| source.account.provider == UsageProvider::Claude)
+            .filter_map(|source| {
+                let org = crate::credits::claude_primary_org(
+                    source.identity.as_deref(),
+                    source.payload.as_ref(),
+                )?;
+                if claude_org_counts.get(&org) != Some(&1) {
+                    return None;
+                }
+                let [platform] = anthropic_by_org.get(&org)?.as_slice() else {
+                    return None;
+                };
+                let credit = crate::credits::active_platform_credit(
+                    platform.payload.as_ref()?,
+                    platform.fetched_at,
+                    now.0,
+                )?;
+                Some((source.account.id, credit))
+            })
+            .collect();
     let mut groups = Vec::new();
     for provider in providers {
         let members: Vec<&Source> = sources
@@ -193,7 +279,7 @@ fn assemble(
             name: provider.display_name(),
             accounts: members
                 .iter()
-                .map(|source| quota(source, &members, settings, now))
+                .map(|source| quota(source, &members, &linked_credits, settings, now))
                 .collect(),
         });
     }
@@ -213,6 +299,7 @@ fn assemble(
 fn quota(
     source: &Source,
     members: &[&Source],
+    linked_credits: &std::collections::BTreeMap<Uuid, crate::credits::LinkedPlatformCredit>,
     settings: &DashboardSettings,
     now: Timestamp,
 ) -> AccountQuota {
@@ -311,6 +398,7 @@ fn quota(
             notes(
                 body,
                 source.account.provider,
+                linked_credits.get(&source.account.id),
                 source.fetched_at,
                 now,
                 hidden,
@@ -721,6 +809,7 @@ fn unavailable(resource: &Value) -> bool {
 fn notes(
     body: &Value,
     provider: UsageProvider,
+    linked_platform: Option<&crate::credits::LinkedPlatformCredit>,
     fetched_at: Option<i64>,
     now: Timestamp,
     hidden: &BTreeSet<String>,
@@ -732,10 +821,35 @@ fn notes(
     let projected = crate::credits::wallets_at(body, provider, now.0);
     let mut notes = balances(&projected, hidden);
     if let Some(credit) = credit.filter(|_| !hidden.contains("subscriptionApiCredits")) {
+        let use_platform = credit.source.is_none().then_some(linked_platform).flatten();
+        let (linked, incomplete, remaining_usd, expires_at, credit_source, read_at) =
+            if let Some(platform) = use_platform {
+                (
+                    true,
+                    false,
+                    Some(platform.remaining_usd),
+                    platform.expires_at.map(Timestamp),
+                    platform.credit_source.clone(),
+                    platform.fetched_at.map(Timestamp),
+                )
+            } else {
+                (
+                    credit.linked.is_some(),
+                    credit.guidance.is_some(),
+                    credit.remaining_usd,
+                    credit.expires_at.map(Timestamp),
+                    None,
+                    None,
+                )
+            };
         notes.push(Note::SubscriptionCredit {
             monthly_usd: credit.monthly_usd,
-            linked: credit.linked.is_some(),
-            incomplete: credit.guidance.is_some(),
+            linked,
+            incomplete,
+            remaining_usd,
+            expires_at,
+            credit_source,
+            read_at,
         });
     }
     notes.extend(offers(body, hidden));

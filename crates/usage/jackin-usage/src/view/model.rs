@@ -153,6 +153,10 @@ pub enum Note {
         monthly_usd: Option<u16>,
         linked: bool,
         incomplete: bool,
+        remaining_usd: Option<f64>,
+        expires_at: Option<Timestamp>,
+        credit_source: Option<String>,
+        read_at: Option<Timestamp>,
     },
     RemainingQuota {
         key: String,
@@ -427,7 +431,10 @@ impl UsageProvider {
     pub fn is_balance_only_provider(self) -> bool {
         matches!(
             self,
-            Self::OpenAiPlatform | Self::GoogleCloudBilling | Self::OpenRouter
+            Self::AnthropicPlatform
+                | Self::OpenAiPlatform
+                | Self::GoogleCloudBilling
+                | Self::OpenRouter
         )
     }
 }

@@ -73,9 +73,9 @@ final class QAScenariosTests: XCTestCase {
         let allMapped = JackinMapper.mapOverview(allOverview)
 
         let connectableKinds = Set(ProviderKind.connectable)
-        XCTAssertEqual(connectableKinds.count, 13)
+        XCTAssertEqual(connectableKinds.count, 14)
         XCTAssertFalse(connectableKinds.contains(.other))
-        XCTAssertEqual(allMapped.accounts.count, 13)
+        XCTAssertEqual(allMapped.accounts.count, 14)
         XCTAssertEqual(Set(allMapped.accounts.map(\.kind)), connectableKinds)
         for account in allMapped.accounts {
             XCTAssertFalse(allMapped.descriptors(for: account).isEmpty, account.label)
@@ -86,8 +86,8 @@ final class QAScenariosTests: XCTestCase {
         let ownerOverview = try JSONDecoder().decode(JackinWireOverview.self, from: XCTUnwrap(ownerShape.overviewData))
         let ownerMapped = JackinMapper.mapOverview(ownerOverview)
 
-        XCTAssertEqual(ownerMapped.accounts.count, 20)
-        XCTAssertEqual(ownerMapped.snapshotsByCardID.count, 20)
+        XCTAssertEqual(ownerMapped.accounts.count, 21)
+        XCTAssertEqual(ownerMapped.snapshotsByCardID.count, 21)
         var counts: [ProviderKind: Int] = [:]
         for account in ownerMapped.accounts {
             counts[account.kind, default: 0] += 1
