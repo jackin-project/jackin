@@ -229,9 +229,14 @@ pub enum UsageCommand {
         #[arg(long, help = "Print a structured JSON report")]
         json: bool,
     },
+    #[command(about = "Sign in interactively to an isolated browser profile for a usage account")]
+    Login {
+        #[arg(help = "Stable usage account ID")]
+        account: uuid::Uuid,
+    },
     #[command(
         about = "Capture or import a browser snapshot for a usage account",
-        long_about = "Capture OpenAI API or Google Cloud usage through the Jackin browser extension bridge. Pipe browser-capture JSON on stdin to import a snapshot, including prepaid credits for a Claude organization."
+        long_about = "Capture Anthropic API, OpenAI API, or Google Cloud usage from an isolated browser profile or the Jackin browser extension bridge. Pipe browser-capture JSON on stdin to import a snapshot, including prepaid credits for a Claude organization."
     )]
     Capture {
         #[arg(help = "Stable usage account ID")]
@@ -519,6 +524,18 @@ pub enum UsageAccountCommand {
             help = "Antigravity only: connect through the Antigravity CLI status line instead of Google sign-in"
         )]
         status_line: bool,
+        #[arg(
+            long,
+            help = "Anthropic API or OpenAI API only: attach an Admin API key (read from hidden prompt or stdin) for spend-delta refreshes"
+        )]
+        admin_key: bool,
+    },
+    #[command(
+        about = "Attach or replace the Admin API key for an Anthropic API or OpenAI API account"
+    )]
+    SetAdminKey {
+        #[arg(help = "Stable usage account ID")]
+        id: uuid::Uuid,
     },
     #[command(about = "Sign in again and keep the account settings")]
     Reconnect {

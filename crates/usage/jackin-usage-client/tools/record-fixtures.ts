@@ -142,6 +142,7 @@ const DERIVED_TEXT = {
 } as const;
 
 const PROVIDER_IDS = [
+  "anthropic-platform",
   "antigravity",
   "boundless",
   "claude",
@@ -159,6 +160,7 @@ const PROVIDER_IDS = [
 ];
 
 const PROVIDER_NAMES = [
+  "Anthropic API",
   "Boundless",
   "Claude",
   "Google AI",
@@ -212,6 +214,7 @@ const STATIC_VOCAB: Readonly<Record<string, readonly string[]>> = {
   window: ["interval", "weekly"],
   state: ["eligible"],
   kind: RESET_KINDS,
+  credit_source: ["profile", "profile + admin API"],
   clears: ["seven_day", "seven_day_overage_included"],
 };
 
@@ -352,6 +355,7 @@ const EXTRA_FIELDS: Extras = {
   authMethod: "text",
   auto_renew: "bool",
   claw_enabled: "bool",
+  credit_source: "text",
   currency: "text",
   model: "text",
   oldest_reset_at: "timestamp",

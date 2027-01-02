@@ -9,7 +9,7 @@ mod kimi_connection;
 mod minimax_connection;
 mod redemption;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +42,7 @@ pub struct OwnedLogin {
     endpoints: ProviderEndpoints,
     clock: Arc<dyn Clock>,
     vault: Arc<dyn crate::accounts::CredentialVault>,
+    runner: Option<Arc<dyn jackin_core::ProcessRunner>>,
     store_wait: std::time::Duration,
     minimax_host: Option<PathBuf>,
 }
@@ -351,7 +352,7 @@ fn core_provider(provider: UsageProvider) -> Result<Provider, ProviderError> {
         U::OpenCode => Provider::Opencode,
         U::OpenRouter => Provider::Openrouter,
         U::Boundless => Provider::Boundless,
-        U::OpenAiPlatform | U::GoogleCloudBilling => {
+        U::AnthropicPlatform | U::OpenAiPlatform | U::GoogleCloudBilling => {
             return Err(ProviderError::Unsupported(
                 "this account is updated from a browser snapshot, not a provider sign-in",
             ));
@@ -371,9 +372,16 @@ impl OwnedLogin {
             endpoints,
             clock,
             vault,
+            runner: None,
             store_wait: std::time::Duration::from_secs(30),
             minimax_host: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_runner(mut self, runner: Arc<dyn jackin_core::ProcessRunner>) -> Self {
+        self.runner = Some(runner);
+        self
     }
 
     #[must_use]
@@ -602,6 +610,7 @@ impl OwnedLogin {
                 .into());
             }
             let identity_label = match provider {
+                UsageProvider::AnthropicPlatform => "Anthropic organization ID",
                 UsageProvider::OpenAiPlatform => "OpenAI organization ID",
                 _ => "Google billing account ID",
             };
@@ -876,6 +885,246 @@ impl OwnedLogin {
         })
     }
 
+    pub async fn login_browser_account(
+        &self,
+        id: Uuid,
+        cancel: &CancellationToken,
+    ) -> Result<(), LoginError> {
+        let (account, identity) = self
+            .with_registry(move |db| {
+                let account = db
+                    .list()?
+                    .into_iter()
+                    .find(|account| account.id == id)
+                    .ok_or(ConnectionError::Changed)?;
+                let identity = db.identities()?.remove(&id);
+                Ok((account, identity))
+            })
+            .await?;
+        if account.acquisition != AcquisitionMode::BrowserCapture {
+            return Err(ProviderError::Unsupported(
+                "browser login is only supported for browser-capture accounts",
+            )
+            .into());
+        }
+        let runner = self.runner.as_deref().ok_or_else(|| {
+            LoginError::Capture("browser profile runner is not configured".to_owned())
+        })?;
+        crate::profile_capture::run_login(
+            runner,
+            self.database(),
+            id,
+            account.provider,
+            identity.as_deref(),
+            cancel,
+        )
+        .await
+    }
+
+    async fn capture_via_profile_account(
+        &self,
+        account: &ConnectedAccount,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SkipReason>, LoginError> {
+        let id = account.id;
+        let runner = self.runner.as_deref().ok_or_else(|| {
+            LoginError::Capture("browser profile runner is not configured".to_owned())
+        })?;
+        let (expected_identity, revision) = self
+            .with_registry(move |db| {
+                let identity = db
+                    .identities()?
+                    .remove(&id)
+                    .ok_or(ConnectionError::Invalid)?;
+                let revision = db.browser_refresh_revision(id)?;
+                Ok((identity, revision))
+            })
+            .await?;
+        let now = self.clock.now().0;
+        let attempt = crate::profile_capture::capture(
+            runner,
+            self.database(),
+            id,
+            account.provider,
+            &expected_identity,
+            now,
+            cancel,
+        )
+        .await?;
+        match attempt {
+            crate::profile_capture::CaptureAttempt::Ready(bytes) => {
+                self.import_browser_snapshot(id, &bytes).await?;
+                Ok(None)
+            }
+            crate::profile_capture::CaptureAttempt::AuthRequired(message) => {
+                if let Some(revision) = revision {
+                    let recorded = message.clone();
+                    let _res = self
+                        .with_registry(move |mut db| {
+                            db.record_browser_failure(
+                                id,
+                                &revision,
+                                now,
+                                FailureKind::Authentication,
+                                None,
+                                &recorded,
+                            )
+                        })
+                        .await;
+                }
+                Err(LoginError::Capture(message))
+            }
+            crate::profile_capture::CaptureAttempt::Failed {
+                kind,
+                retry_after,
+                message,
+            } => {
+                if let Some(revision) = revision {
+                    let recorded = message.clone();
+                    let _res = self
+                        .with_registry(move |mut db| {
+                            db.record_browser_failure(
+                                id,
+                                &revision,
+                                now,
+                                kind,
+                                retry_after,
+                                &recorded,
+                            )
+                        })
+                        .await;
+                }
+                Err(LoginError::Capture(message))
+            }
+        }
+    }
+
+    async fn admin_http(&self, provider: UsageProvider) -> Result<Http, LoginError> {
+        let http = self.base_http().await?;
+        Ok(match self.endpoints.billing_base(provider) {
+            Some(base) => http.with_base(base)?,
+            None => http,
+        })
+    }
+
+    async fn refresh_admin_api_account(
+        &self,
+        account: &ConnectedAccount,
+        trigger: RefreshTrigger,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SkipReason>, LoginError> {
+        if cancel.is_cancelled() {
+            return Err(LoginError::Cancelled);
+        }
+        let id = account.id;
+        let now = self.clock.now().0;
+        let manual = trigger != RefreshTrigger::Scheduled;
+        let (key_bytes, version, snapshot, failure) = self
+            .with_registry(move |db| {
+                let key = db.admin_key(id)?;
+                let version = db.version(id)?;
+                let snapshot = db
+                    .snapshots()?
+                    .into_iter()
+                    .find(|(row, _, _)| row.id == id)
+                    .and_then(|(_, _, value)| value);
+                let failure = db.failure(id)?;
+                Ok((key, version, snapshot, failure))
+            })
+            .await?;
+        let Some(key_bytes) = key_bytes else {
+            return Ok(Some(SkipReason::BrowserOnDemandOnly));
+        };
+        if let Some(failure) = failure
+            && failure.holds(now, manual)
+        {
+            return if manual {
+                Err(LoginError::Wait(failure.retry_at))
+            } else {
+                Ok(Some(SkipReason::RateLimitHold {
+                    retry_at: failure.retry_at,
+                }))
+            };
+        }
+        let Some(snapshot) = snapshot else {
+            return if manual {
+                Err(LoginError::Capture(format!(
+                    "capture a browser baseline first; run jackin usage capture {id}"
+                )))
+            } else {
+                Ok(Some(SkipReason::BrowserOnDemandOnly))
+            };
+        };
+        let resource = &snapshot["resources"]["platformCredits"];
+        let Some(baseline_at) = resource["captured_at"]
+            .as_i64()
+            .or_else(|| snapshot["captured_at"].as_i64())
+        else {
+            return if manual {
+                Err(LoginError::Capture(format!(
+                    "capture a browser baseline first; run jackin usage capture {id}"
+                )))
+            } else {
+                Ok(Some(SkipReason::BrowserOnDemandOnly))
+            };
+        };
+        if resource["baseline_available_minor"].as_f64().is_none() {
+            return if manual {
+                Err(LoginError::Capture(format!(
+                    "capture a browser baseline first; run jackin usage capture {id}"
+                )))
+            } else {
+                Ok(Some(SkipReason::BrowserOnDemandOnly))
+            };
+        }
+        let currency = resource["currency"]
+            .as_str()
+            .unwrap_or("USD")
+            .to_ascii_uppercase();
+        let key_str = std::str::from_utf8(key_bytes.expose())
+            .map_err(|_| LoginError::Encoding)?
+            .to_owned();
+        let key = Secret::new(key_str);
+        let http = self.admin_http(account.provider).await?;
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(LoginError::Cancelled),
+            res = crate::admin_api::fetch_spend_minor(
+                account.provider,
+                &http,
+                &key,
+                &currency,
+                baseline_at,
+                now,
+            ) => res,
+        };
+        match result {
+            Ok(spend_minor) => {
+                let updated = crate::admin_api::apply_spend_delta(&snapshot, spend_minor, now)
+                    .ok_or_else(|| {
+                        LoginError::Capture(
+                            "could not apply Admin API spend delta to browser baseline".to_owned(),
+                        )
+                    })?;
+                self.with_registry(move |db| db.put_snapshot(id, version, now, &updated))
+                    .await?;
+                Ok(None)
+            }
+            Err(provider_err) => {
+                let err = LoginError::Provider(provider_err);
+                if let Some((kind, retry_after)) = err.failure_class() {
+                    let message = err.to_string();
+                    let _recorded = self
+                        .with_registry(move |mut db| {
+                            db.record_refresh_failure(id, version, now, kind, retry_after, &message)
+                        })
+                        .await;
+                }
+                Err(err)
+            }
+        }
+    }
+
     pub async fn capture_browser_account(
         &self,
         id: Uuid,
@@ -890,6 +1139,17 @@ impl OwnedLogin {
                     .ok_or(ConnectionError::Changed)
             })
             .await?;
+        if account.provider == UsageProvider::AnthropicPlatform
+            || crate::profile_capture::profile_exists(self.database(), id)
+        {
+            if let Some(progress) = progress {
+                let _sent = progress
+                    .send("Capturing billing page with isolated browser profile".to_owned())
+                    .await;
+            }
+            let _skipped = self.capture_via_profile_account(&account, cancel).await?;
+            return Ok(());
+        }
         if let Some(progress) = progress {
             let _sent = progress
                 .send("Checking connected browser extension".to_owned())
@@ -919,6 +1179,40 @@ impl OwnedLogin {
         }
     }
 
+    fn browser_refresh_eligibility(
+        &self,
+        ids: &[Uuid],
+        now: i64,
+        manual: bool,
+    ) -> Result<(BTreeMap<Uuid, i64>, BTreeSet<Uuid>), ConnectionError> {
+        let Some(db) = self.open_read_only_registry()? else {
+            return Ok((BTreeMap::new(), BTreeSet::new()));
+        };
+        let admin_ids = db.admin_key_account_ids()?;
+        let ready_admin = db
+            .snapshots()?
+            .iter()
+            .filter_map(|(row, _, value)| {
+                let snapshot = value.as_ref()?;
+                let has_baseline =
+                    snapshot["resources"]["platformCredits"]["baseline_available_minor"]
+                        .as_f64()
+                        .is_some();
+                (ids.contains(&row.id) && admin_ids.contains(&row.id) && has_baseline)
+                    .then_some(row.id)
+            })
+            .collect();
+        let mut held = BTreeMap::new();
+        for &id in ids {
+            if let Some(failure) = db.failure(id)?
+                && failure.holds(now, manual)
+            {
+                held.insert(id, failure.retry_at);
+            }
+        }
+        Ok((held, ready_admin))
+    }
+
     pub async fn refresh_browser_accounts(
         &self,
         accounts: &[ConnectedAccount],
@@ -937,25 +1231,16 @@ impl OwnedLogin {
         let now = self.clock.now().0;
         let check_ids: Vec<_> = browser_accounts.iter().map(|account| account.id).collect();
         let service = self.clone();
-        let held = tokio::task::spawn_blocking(move || {
-            let Some(db) = service.open_read_only_registry()? else {
-                return Ok::<_, ConnectionError>(BTreeMap::new());
-            };
-            let mut map = BTreeMap::new();
-            for id in check_ids {
-                if let Some(failure) = db.failure(id)?
-                    && failure.holds(now, manual)
-                {
-                    map.insert(id, failure.retry_at);
-                }
-            }
-            Ok(map)
+        let (held, admin_ready) = tokio::task::spawn_blocking(move || {
+            service.browser_refresh_eligibility(&check_ids, now, manual)
         })
         .await
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
         let mut outcomes = BTreeMap::new();
+        let mut admin_accounts = Vec::new();
+        let mut profile_accounts = Vec::new();
         let mut dispatch_accounts = Vec::new();
         for account in browser_accounts {
             if let Some(&retry_at) = held.get(&account.id) {
@@ -967,11 +1252,27 @@ impl OwnedLogin {
                         Ok(Some(SkipReason::RateLimitHold { retry_at }))
                     },
                 );
+            } else if admin_ready.contains(&account.id) {
+                admin_accounts.push(account);
             } else if !manual {
                 outcomes.insert(account.id, Ok(Some(SkipReason::BrowserOnDemandOnly)));
+            } else if account.provider == UsageProvider::AnthropicPlatform
+                || crate::profile_capture::profile_exists(self.database(), account.id)
+            {
+                profile_accounts.push(account);
             } else {
                 dispatch_accounts.push(account);
             }
+        }
+        for account in admin_accounts {
+            let outcome = self
+                .refresh_admin_api_account(&account, trigger, cancel)
+                .await;
+            outcomes.insert(account.id, outcome);
+        }
+        for account in profile_accounts {
+            let outcome = self.capture_via_profile_account(&account, cancel).await;
+            outcomes.insert(account.id, outcome);
         }
         if dispatch_accounts.is_empty() {
             return outcomes;
@@ -1065,7 +1366,8 @@ impl OwnedLogin {
                     .ok_or(ConnectionError::Changed)?;
                 if !matches!(
                     account.provider,
-                    UsageProvider::OpenAiPlatform
+                    UsageProvider::AnthropicPlatform
+                        | UsageProvider::OpenAiPlatform
                         | UsageProvider::GoogleCloudBilling
                         | UsageProvider::Claude
                 ) {
@@ -1079,7 +1381,19 @@ impl OwnedLogin {
                     .find(|(row, _, _)| row.id == id)
                     .map_or((None, None), |(_, fetched, value)| (fetched, value));
                 let last_fetched_at = (account.provider != UsageProvider::Claude)
-                    .then_some(existing_fetched)
+                    .then(|| {
+                        if matches!(
+                            account.provider,
+                            UsageProvider::AnthropicPlatform | UsageProvider::OpenAiPlatform
+                        ) {
+                            existing
+                                .as_ref()
+                                .and_then(|value| value["captured_at"].as_i64())
+                                .or(existing_fetched)
+                        } else {
+                            existing_fetched
+                        }
+                    })
                     .flatten();
                 let identity_org = expected
                     .split('/')

@@ -338,6 +338,7 @@ macro_rules! measure {
             per_day: wire.per_day,
             age_seconds: wire.age_seconds,
             renew_command: trimmed_non_empty(wire.renew_command),
+            credit_source: trimmed_non_empty(wire.credit_source),
             lost: wire.lost,
         }
     }};

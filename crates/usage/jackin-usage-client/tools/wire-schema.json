@@ -475,6 +475,12 @@
             "null"
           ]
         },
+        "credit_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "currency": {
           "type": [
             "string",

@@ -690,6 +690,78 @@ fn public_credit(
     Some(reading)
 }
 
+pub fn apply_anthropic_credit_links(
+    accounts: &mut [AccountExport],
+    identities: &std::collections::BTreeMap<Uuid, String>,
+    snapshots: &std::collections::BTreeMap<Uuid, (Option<i64>, &Value)>,
+    now: i64,
+) {
+    let mut anthropic_by_org: std::collections::BTreeMap<String, Vec<Uuid>> =
+        std::collections::BTreeMap::new();
+    let mut claude_org_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for entry in accounts.iter() {
+        let id = entry.account.id;
+        let identity = identities.get(&id).map(String::as_str);
+        let payload = snapshots.get(&id).map(|(_, value)| *value);
+        match entry.account.provider {
+            UsageProvider::AnthropicPlatform => {
+                if let Some(org) = identity.and_then(credits::canonical_uuid) {
+                    anthropic_by_org.entry(org).or_default().push(id);
+                }
+            }
+            UsageProvider::Claude => {
+                if let Some(org) = credits::claude_primary_org(identity, payload) {
+                    *claude_org_counts.entry(org).or_default() += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    for entry in accounts.iter_mut() {
+        if entry.account.provider != UsageProvider::Claude {
+            continue;
+        }
+        let id = entry.account.id;
+        let Some(org) = credits::claude_primary_org(
+            identities.get(&id).map(String::as_str),
+            snapshots.get(&id).map(|(_, value)| *value),
+        ) else {
+            continue;
+        };
+        if claude_org_counts.get(&org) != Some(&1) {
+            continue;
+        }
+        let Some([platform_id]) = anthropic_by_org.get(&org).map(Vec::as_slice) else {
+            continue;
+        };
+        let Some(&(fetched_at, payload)) = snapshots.get(platform_id) else {
+            continue;
+        };
+        let Some(credit) = credits::active_platform_credit(payload, fetched_at, now) else {
+            continue;
+        };
+        let Some(usage) = entry.usage.as_mut() else {
+            continue;
+        };
+        let Some(target) = usage["subscription_api_credit"].as_object_mut() else {
+            continue;
+        };
+        if target.get("linked").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        target.insert("linked".to_owned(), json!(true));
+        target.insert("remaining_usd".to_owned(), json!(credit.remaining_usd));
+        target.remove("guidance");
+        if let Some(expires_at) = credit.expires_at {
+            target.insert("expires_at".to_owned(), json!(expires_at));
+        }
+        if let Some(at) = credit.fetched_at {
+            target.insert("fetched_at".to_owned(), json!(at));
+        }
+    }
+}
+
 fn public_extra_usage_cap(cap: &Value) -> Option<Value> {
     let limit = cap["limit"]
         .as_f64()
@@ -769,6 +841,11 @@ fn public_resource(resource: &Value, fetched_at: Option<i64>, now: i64) -> Optio
         ) = resource["status"].as_str()
         {
             reading["status"] = status.into();
+        }
+        if let Some(credit_source @ ("profile" | "profile + admin API")) =
+            resource["credit_source"].as_str()
+        {
+            reading["credit_source"] = credit_source.into();
         }
     }
     for (field, alias) in [

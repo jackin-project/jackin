@@ -32,9 +32,10 @@ impl UsageProviderKey {
             UsageProvider::Antigravity => 8,
             UsageProvider::OpenCode => 9,
             UsageProvider::OpenRouter => 10,
-            UsageProvider::OpenAiPlatform => 11,
-            UsageProvider::GoogleCloudBilling => 12,
-            UsageProvider::Boundless => 13,
+            UsageProvider::AnthropicPlatform => 11,
+            UsageProvider::OpenAiPlatform => 12,
+            UsageProvider::GoogleCloudBilling => 13,
+            UsageProvider::Boundless => 14,
         })
     }
 }

@@ -391,6 +391,24 @@ pub(super) fn emit(
                 now.0,
             ));
         }
+        let raw_snapshots: std::collections::BTreeMap<
+            uuid::Uuid,
+            (Option<i64>, &serde_json::Value),
+        > = bundle
+            .entries
+            .iter()
+            .filter_map(|((account, fetched_at, payload), _)| {
+                payload
+                    .as_ref()
+                    .map(|value| (account.id, (*fetched_at, value)))
+            })
+            .collect();
+        jackin_usage::export::apply_anthropic_credit_links(
+            &mut rows,
+            &bundle.identities,
+            &raw_snapshots,
+            now.0,
+        );
     }
     scope_balance_commands(filter, &mut rows);
     if rows.is_empty() && filter.narrows() {

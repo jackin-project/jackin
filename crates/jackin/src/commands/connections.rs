@@ -237,6 +237,7 @@ pub(super) async fn account(
         region,
         auth,
         status_line,
+        admin_key,
     } = command
     {
         let provider = providers::connector(&provider)?;
@@ -250,11 +251,50 @@ pub(super) async fn account(
                 "--status-line cannot be combined with --auth".into(),
             ));
         }
-        return connect(app, provider, auth, region.as_deref(), None, status_line).await;
+        if admin_key
+            && !matches!(
+                provider,
+                UsageProvider::AnthropicPlatform | UsageProvider::OpenAiPlatform
+            )
+        {
+            return Err(CommandError::Argument(
+                "--admin-key applies only to anthropic-platform and openai-platform".into(),
+            ));
+        }
+        let key = if admin_key {
+            Some(read_admin_key(app, provider).await?)
+        } else {
+            None
+        };
+        let id = connect(app, provider, auth, region.as_deref(), None, status_line).await?;
+        if let Some(key) = key {
+            service(app)?
+                .with_registry(move |mut db| {
+                    db.set_admin_key(&jackin_core::CriticalWrite::begin(), id, &key)
+                })
+                .await
+                .map_err(failure)?;
+        }
+        return Ok(());
     }
     let mut db = service(app)?.with_registry(Ok).await.map_err(failure)?;
     match command {
         UsageAccountCommand::Ls(_) | UsageAccountCommand::Connect { .. } => Ok(()),
+        UsageAccountCommand::SetAdminKey { id } => {
+            let account = db
+                .list()
+                .map_err(failure)?
+                .into_iter()
+                .find(|row| row.id == id)
+                .ok_or_else(|| CommandError::Argument("unknown usage account".into()))?;
+            let key = read_admin_key(app, account.provider).await?;
+            service(app)?
+                .with_registry(move |mut db| {
+                    db.set_admin_key(&jackin_core::CriticalWrite::begin(), id, &key)
+                })
+                .await
+                .map_err(failure)
+        }
         UsageAccountCommand::Hub(command) => hub(app, &mut db, command).await,
         UsageAccountCommand::ReplaceKey { id, region } => {
             if !db
@@ -306,7 +346,9 @@ async fn reconnect(
         .into_iter()
         .find(|row| row.id == id)
         .ok_or_else(|| CommandError::Argument("unknown usage account".into()))?;
-    connect(app, current.provider, auth, region, Some(id), false).await
+    connect(app, current.provider, auth, region, Some(id), false)
+        .await
+        .map(|_| ())
 }
 
 fn service(app: &App) -> Result<OwnedLogin, CommandError> {
@@ -320,7 +362,30 @@ fn service_with_database(app: &App, database: PathBuf) -> OwnedLogin {
         Arc::clone(&app.deps.host.clock),
         Arc::clone(&app.deps.usage_vault),
     )
+    .with_runner(Arc::clone(&app.deps.host.runner))
     .with_minimax_host_from_home(app.deps.host.home.as_path())
+}
+
+async fn read_admin_key(app: &mut App, provider: UsageProvider) -> Result<Secret, CommandError> {
+    if !matches!(
+        provider,
+        UsageProvider::AnthropicPlatform | UsageProvider::OpenAiPlatform
+    ) {
+        return Err(CommandError::Argument(
+            "Admin API keys apply only to anthropic-platform and openai-platform".into(),
+        ));
+    }
+    let raw = if app.terminal.is_some() {
+        hidden_input(app, "Admin API key (hidden, Esc cancels): ", false).await?
+    } else if !std::io::stdin().is_terminal() {
+        let input = read_usage_stdin(&app.cancel, "Admin API key exceeds 1 MiB").await?;
+        input_secret(&input, false)?
+    } else {
+        return Err(CommandError::NoTerminal);
+    };
+    jackin_usage::admin_api::validate_admin_key(provider, &raw).map_err(|_| {
+        CommandError::Argument("invalid Admin API key prefix for this provider".into())
+    })
 }
 
 async fn connect(
@@ -330,7 +395,7 @@ async fn connect(
     region: Option<&str>,
     replace: Option<Uuid>,
     status_line: bool,
-) -> Result<(), CommandError> {
+) -> Result<Uuid, CommandError> {
     if app.terminal.is_none() {
         return Err(CommandError::NoTerminal);
     }
@@ -346,9 +411,10 @@ async fn connect(
     let id = tokio::select! {
         biased;
         result=async { if status_line { service.connect_antigravity_statusline(replace,send,&cancel).await } else { service.connect_with_auth(provider,auth,region,replace,send,&cancel).await } }=>result.map_err(|e|if matches!(e,LoginError::Cancelled){cancelled()}else{failure(e)})?,
-        result=drive=>{cancel.cancel();return result;}
+        result=drive=>{cancel.cancel();return match result { Err(err) => Err(err), Ok(()) => Err(cancelled()) };}
     };
-    app.io.line(&id.to_string())
+    app.io.line(&id.to_string())?;
+    Ok(id)
 }
 
 async fn handle_prompt(app: &mut App, prompt: LoginPrompt) -> Result<(), CommandError> {
@@ -518,6 +584,7 @@ pub(super) async fn usage(app: &mut App, command: UsageCommand) -> Result<(), Co
         }
         UsageCommand::App(args) => super::usage_app::run(app, args).await,
         UsageCommand::BrowserBridge(args) => browser_bridge(app, args).await,
+        UsageCommand::Login { account } => login_profile(app, account).await,
         UsageCommand::Capture { account } => capture(app, account).await,
         UsageCommand::Refresh {
             filter,
@@ -606,6 +673,23 @@ async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), Co
     }
 }
 
+async fn login_profile(app: &mut App, account: Uuid) -> Result<(), CommandError> {
+    let owned = service(app)?;
+    owned
+        .login_browser_account(account, &app.cancel)
+        .await
+        .map_err(|error| {
+            if matches!(error, LoginError::Cancelled) {
+                cancelled()
+            } else {
+                failure(error)
+            }
+        })?;
+    app.io.line(&format!(
+        "browser profile ready; run jackin usage capture {account}"
+    ))
+}
+
 async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
     const CAPTURED: &str = "snapshot captured; jackin usage refresh will update this account while the browser extension is connected";
     let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
@@ -632,10 +716,12 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
     }
     if !matches!(
         row.provider,
-        UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+        UsageProvider::AnthropicPlatform
+            | UsageProvider::OpenAiPlatform
+            | UsageProvider::GoogleCloudBilling
     ) {
         return Err(CommandError::Argument(
-            "browser capture is only supported for OpenAI API, Google Cloud, and Claude prepaid credits"
+            "browser capture is only supported for Anthropic API, OpenAI API, Google Cloud, and Claude prepaid credits"
                 .into(),
         ));
     }

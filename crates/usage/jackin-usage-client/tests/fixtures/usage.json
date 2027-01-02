@@ -917,6 +917,35 @@
           }
         }
       }
+    },
+    {
+      "account": {
+        "email": null,
+        "id": "00000000-0000-4000-8000-000000000026",
+        "label": "account-12",
+        "provider": "anthropic-platform"
+      },
+      "acquisition": "browser_capture",
+      "freshness": "fresh",
+      "stale": false,
+      "fetched_at": 1796855834,
+      "expires_at": 1796942234,
+      "outcome": {
+        "state": "ok"
+      },
+      "usage": {
+        "resources": {
+          "platformCredits": {
+            "available": 20000,
+            "credit_source": "profile + admin API",
+            "currency": "USD",
+            "expires_at": 1798850880,
+            "exponent": 2,
+            "kind": "balance",
+            "unit": "usd"
+          }
+        }
+      }
     }
   ],
   "spend_priority": [
@@ -1396,6 +1425,12 @@
       "account_count": 1,
       "id": "openrouter",
       "name": "OpenRouter",
+      "status": "connected"
+    },
+    {
+      "account_count": 1,
+      "id": "anthropic-platform",
+      "name": "Anthropic API",
       "status": "connected"
     },
     {

@@ -741,6 +741,12 @@
       "status": "connected"
     },
     {
+      "account_count": 1,
+      "id": "anthropic-platform",
+      "name": "Anthropic API",
+      "status": "connected"
+    },
+    {
       "account_count": 3,
       "id": "openai-platform",
       "name": "OpenAI API",

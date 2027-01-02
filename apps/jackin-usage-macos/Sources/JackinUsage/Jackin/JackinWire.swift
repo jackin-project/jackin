@@ -364,6 +364,7 @@ struct WireResource: Decodable, Sendable {
     let label: String?
     let state: String?
     let detail: String?
+    let creditSource: String?
 
     enum CodingKeys: String, CodingKey {
         case kind
@@ -390,6 +391,7 @@ struct WireResource: Decodable, Sendable {
         case label
         case state
         case detail
+        case creditSource = "credit_source"
     }
 
     init(from decoder: Decoder) throws {
@@ -418,6 +420,7 @@ struct WireResource: Decodable, Sendable {
         label = try c.decodeIfPresent(String.self, forKey: .label)
         state = try c.decodeIfPresent(String.self, forKey: .state)
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        creditSource = try c.decodeIfPresent(String.self, forKey: .creditSource)
     }
 }
 

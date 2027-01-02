@@ -96,6 +96,13 @@ CREATE TABLE IF NOT EXISTS usage_proxy(id INTEGER PRIMARY KEY CHECK(id=1),slot T
 CREATE TABLE IF NOT EXISTS hubs(id TEXT PRIMARY KEY,address TEXT UNIQUE NOT NULL,slot TEXT NOT NULL,refused INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS mirrors(id TEXT PRIMARY KEY,hub TEXT NOT NULL,login TEXT NOT NULL,auth_index TEXT NOT NULL,workspace TEXT, UNIQUE(hub,login));
 CREATE TRIGGER IF NOT EXISTS clear_mirror AFTER DELETE ON accounts BEGIN DELETE FROM mirrors WHERE id=OLD.id; END;
+CREATE TABLE IF NOT EXISTS admin_keys (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    slot TEXT UNIQUE NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS clear_removed_admin_key AFTER DELETE ON accounts BEGIN
+    DELETE FROM admin_keys WHERE account_id = OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS retired_slots (slot TEXT PRIMARY KEY);
 ";
 const JOINED_COLUMNS: &str = "accounts.id, accounts.provider, accounts.label, accounts.position, accounts.preferences, accounts.kind, accounts.email, accounts.email_source";
@@ -245,7 +252,8 @@ impl AccountRegistry {
                 AND NOT EXISTS(SELECT 1 FROM pragma_table_info('refresh_failures') WHERE name='failed_at'))
              OR (EXISTS(SELECT 1 FROM pragma_table_info('accounts'))
                 AND (NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email')
-                     OR NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email_source')))",
+                     OR NOT EXISTS(SELECT 1 FROM pragma_table_info('accounts') WHERE name='email_source')))
+             OR NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_keys')",
             [],
             |row| row.get(0),
         )?)
@@ -517,6 +525,7 @@ impl AccountRegistry {
     ) -> Result<Uuid, ConnectionError> {
         let label = sanitize_label(provider, label, email.map(|(value, _)| value));
         let (kind, identity) = identity.parts(provider)?;
+        let identity = identity.as_deref();
         let email_value = email.map(|(value, _)| value.as_str());
         let email_source = email.map(|(_, source)| source.as_str());
         let id = Uuid::new_v4();
@@ -573,7 +582,9 @@ impl AccountRegistry {
         let label = sanitize_label(provider, label, email.map(|(value, _)| value));
         let candidate = CandidateIdentity::BrowserSnapshot(identity.to_owned());
         let (kind, identity) = candidate.parts(provider)?;
-        let identity = identity.ok_or(ConnectionError::CredentialKind)?.to_owned();
+        let identity = identity
+            .ok_or(ConnectionError::CredentialKind)?
+            .into_owned();
         let email_value = email.map(|(value, _)| value.as_str());
         let email_source = email.map(|(_, source)| source.as_str());
         let id = Uuid::new_v4();
@@ -654,6 +665,7 @@ impl AccountRegistry {
                 .ok_or(ConnectionError::Changed)?;
             let provider = provider.parse()?;
             let (kind, candidate) = identity.parts(provider)?;
+            let candidate = candidate.as_deref();
             let same_account = known
                 .as_deref()
                 .zip(candidate)
@@ -720,6 +732,7 @@ impl AccountRegistry {
                 .ok_or(ConnectionError::Changed)?;
             let provider = provider.parse()?;
             let (kind_name, candidate) = grant.identity.parts(provider)?;
+            let candidate = candidate.as_deref();
             if converts_statusline(provider, &old_kind, kind_name) {
                 convert_statusline(tx, id, expected, slot, known.as_deref(), candidate)?;
             } else {
@@ -989,6 +1002,104 @@ impl AccountRegistry {
         Ok(())
     }
 
+    pub fn set_admin_key(
+        &mut self,
+        write: &CriticalWrite,
+        id: Uuid,
+        key: &jackin_core::Secret,
+    ) -> Result<(), ConnectionError> {
+        let provider: UsageProvider = self
+            .db
+            .query_row(
+                "SELECT provider FROM accounts WHERE id=?1",
+                [id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or(ConnectionError::Changed)?
+            .parse()?;
+        let validated = crate::admin_api::validate_admin_key(provider, key)?;
+        let secret = SecretBytes::new(validated.expose().as_bytes().to_vec());
+        self.install(write, &secret, |tx, slot| {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND kind='browser-snapshot')",
+                [id.to_string()],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(ConnectionError::CredentialKind);
+            }
+            tx.execute(
+                "INSERT INTO retired_slots SELECT slot FROM admin_keys WHERE account_id=?1",
+                [id.to_string()],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO admin_keys(account_id, slot) VALUES (?1, ?2)",
+                params![id.to_string(), slot.to_string()],
+            )?;
+            Ok(())
+        })
+        .map(|_| ())
+    }
+
+    pub fn admin_key(&self, id: Uuid) -> Result<Option<SecretBytes>, ConnectionError> {
+        let slot: Option<Uuid> = self
+            .db
+            .query_row(
+                "SELECT slot FROM admin_keys WHERE account_id=?1",
+                [id.to_string()],
+                |row| uuid(row, 0),
+            )
+            .optional()?;
+        let Some(slot) = slot else {
+            return Ok(None);
+        };
+        match self.vault.load(slot) {
+            Ok(secret) => Ok(Some(secret)),
+            Err(ConnectionError::MissingCredential) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn has_admin_key(&self, id: Uuid) -> Result<bool, ConnectionError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM admin_keys WHERE account_id=?1)",
+            [id.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn admin_key_account_ids(
+        &self,
+    ) -> Result<std::collections::BTreeSet<Uuid>, ConnectionError> {
+        let mut stmt = self.db.prepare("SELECT account_id FROM admin_keys")?;
+        let rows = stmt
+            .query_map([], |row| uuid(row, 0))?
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn clear_admin_key(&mut self, id: Uuid) -> Result<(), ConnectionError> {
+        let _lock = self.mutation_lock(Some(self.lock_wait))?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let retired = tx.execute(
+            "INSERT INTO retired_slots SELECT slot FROM admin_keys WHERE account_id=?1",
+            [id.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM admin_keys WHERE account_id=?1",
+            [id.to_string()],
+        )?;
+        tx.commit()?;
+        if retired == 0 {
+            return Ok(());
+        }
+        self.drain_retired()
+            .map_err(|_| ConnectionError::RemovedPendingCleanup)
+    }
+
     pub fn remove(&mut self, id: Uuid) -> Result<(), ConnectionError> {
         let _lock = self.mutation_lock(Some(self.lock_wait))?;
         if self.hub_link(id)?.is_some() {
@@ -998,13 +1109,17 @@ impl AccountRegistry {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = id.to_string();
+        let retire_admin = tx.execute(
+            "INSERT INTO retired_slots SELECT slot FROM admin_keys WHERE account_id=?1",
+            [&id],
+        )?;
         let retire = tx.execute(
             "INSERT INTO retired_slots SELECT slot FROM accounts WHERE id=?1 AND kind != 'statusline'",
             [&id],
         )?;
         changed(tx.execute("DELETE FROM accounts WHERE id=?1", [&id])?)?;
         tx.commit()?;
-        if retire == 0 {
+        if retire == 0 && retire_admin == 0 {
             return Ok(());
         }
         self.drain_retired()

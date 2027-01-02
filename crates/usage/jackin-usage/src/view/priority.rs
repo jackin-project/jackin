@@ -541,7 +541,10 @@ fn balance_route(
         SpendRoute::Browser
     } else if matches!(
         provider,
-        UsageProvider::OpenAiPlatform | UsageProvider::OpenRouter | UsageProvider::Claude
+        UsageProvider::AnthropicPlatform
+            | UsageProvider::OpenAiPlatform
+            | UsageProvider::OpenRouter
+            | UsageProvider::Claude
     ) || key == "prepaidCredits"
         || key.starts_with("prepaidCredits/")
         || label.to_ascii_lowercase().starts_with("prepaid")

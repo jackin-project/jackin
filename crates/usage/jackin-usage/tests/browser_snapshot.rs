@@ -225,7 +225,7 @@ fn browser_capture_merge_metadata_defaults_safely_when_omitted() -> Result<()> {
 }
 
 #[test]
-fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
+fn browser_snapshot_kind_is_gated_to_the_browser_providers() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.db");
     let mut db = registry(&path)?;
@@ -241,7 +241,9 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
         let added = db.add(&write, provider, None, "x", &snapshot, &secret);
         if matches!(
             provider,
-            UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+            UsageProvider::AnthropicPlatform
+                | UsageProvider::OpenAiPlatform
+                | UsageProvider::GoogleCloudBilling
         ) {
             assert!(added.is_ok(), "{provider}");
         } else {
@@ -256,6 +258,7 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
         CandidateIdentity::api_key(&Secret::new("sk-fixture".into())),
     ] {
         for provider in [
+            UsageProvider::AnthropicPlatform,
             UsageProvider::OpenAiPlatform,
             UsageProvider::GoogleCloudBilling,
         ] {
@@ -264,6 +267,19 @@ fn browser_snapshot_kind_is_gated_to_the_two_new_providers() -> Result<()> {
                 Err(ConnectionError::CredentialKind)
             ));
         }
+    }
+    for identity in ["", "  ", "org-..", "user@example.com", "not-an-org"] {
+        assert!(matches!(
+            db.add(
+                &write,
+                UsageProvider::AnthropicPlatform,
+                None,
+                "x",
+                &CandidateIdentity::BrowserSnapshot(identity.into()),
+                &secret
+            ),
+            Err(ConnectionError::Invalid)
+        ));
     }
     for identity in ["", "  "] {
         for provider in [

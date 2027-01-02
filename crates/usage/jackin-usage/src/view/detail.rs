@@ -138,7 +138,8 @@ pub fn footer(account: &AccountQuota, view: &UsageView, ctx: &Ctx) -> Vec<Line> 
     if provider.is_some_and(|p| {
         matches!(
             p,
-            crate::accounts::UsageProvider::OpenAiPlatform
+            crate::accounts::UsageProvider::AnthropicPlatform
+                | crate::accounts::UsageProvider::OpenAiPlatform
                 | crate::accounts::UsageProvider::GoogleCloudBilling
         )
     }) && let Some(identity) = account

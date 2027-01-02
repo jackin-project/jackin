@@ -74,6 +74,12 @@
         "account_count": 1
       },
       {
+        "id": "anthropic-platform",
+        "name": "Anthropic API",
+        "status": "connected",
+        "account_count": 1
+      },
+      {
         "id": "openai-platform",
         "name": "OpenAI API",
         "status": "connected",
@@ -983,6 +989,35 @@
               "available": 13609,
               "exponent": 2,
               "expires_at": 1799386149
+            }
+          }
+        }
+      },
+      {
+        "account": {
+          "id": "10000015-0000-4000-8000-000000000015",
+          "provider": "anthropic-platform",
+          "email": null,
+          "label": "Console"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1796855834,
+        "expires_at": 1796942234,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "available": 20000,
+              "credit_source": "profile + admin API",
+              "currency": "USD",
+              "expires_at": 1798850880,
+              "exponent": 2,
+              "kind": "balance",
+              "unit": "usd"
             }
           }
         }
@@ -2465,6 +2500,39 @@
         "details": [
           "Provider · openai-platform",
           "Label · platform-org-3"
+        ]
+      },
+      {
+        "account": {
+          "id": "10000015-0000-4000-8000-000000000015",
+          "provider": "anthropic-platform",
+          "email": null,
+          "label": "Console"
+        },
+        "acquisition": "browser_capture",
+        "freshness": "fresh",
+        "stale": false,
+        "fetched_at": 1796855834,
+        "expires_at": 1796942234,
+        "outcome": {
+          "state": "ok"
+        },
+        "usage": {
+          "resources": {
+            "platformCredits": {
+              "available": 20000,
+              "credit_source": "profile + admin API",
+              "currency": "USD",
+              "expires_at": 1798850880,
+              "exponent": 2,
+              "kind": "balance",
+              "unit": "usd"
+            }
+          }
+        },
+        "details": [
+          "Provider · anthropic-platform",
+          "Source · profile + admin API"
         ]
       }
     ]

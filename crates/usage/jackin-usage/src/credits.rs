@@ -594,6 +594,90 @@ pub(crate) fn losses(resource: &Value) -> Vec<Cow<'_, Value>> {
     rows
 }
 
+pub(crate) fn canonical_uuid(raw: &str) -> Option<String> {
+    Uuid::parse_str(raw.trim())
+        .ok()
+        .map(|id| id.hyphenated().to_string())
+}
+
+pub(crate) fn claude_primary_org(
+    identity: Option<&str>,
+    snapshot: Option<&Value>,
+) -> Option<String> {
+    identity
+        .and_then(|value| value.split_once('/').map(|(_, org)| org))
+        .and_then(canonical_uuid)
+        .or_else(|| {
+            snapshot
+                .and_then(|body| body["prepaidPrimary"].as_str())
+                .and_then(canonical_uuid)
+        })
+        .or_else(|| {
+            snapshot
+                .and_then(|body| body["profileOrg"].as_str())
+                .and_then(canonical_uuid)
+        })
+}
+
+pub(crate) struct LinkedPlatformCredit {
+    pub(crate) remaining_usd: f64,
+    pub(crate) expires_at: Option<i64>,
+    pub(crate) fetched_at: Option<i64>,
+    pub(crate) credit_source: Option<String>,
+}
+
+pub(crate) fn active_platform_credit(
+    snapshot: &Value,
+    fetched_at: Option<i64>,
+    now: i64,
+) -> Option<LinkedPlatformCredit> {
+    let projected = wallets_at(snapshot, UsageProvider::AnthropicPlatform, now);
+    let resource = projected["resources"].get("platformCredits")?;
+    if !resource.is_object() {
+        return None;
+    }
+    let unit = resource["currency"]
+        .as_str()
+        .or_else(|| resource["unit"].as_str())?;
+    if !unit.eq_ignore_ascii_case("usd") {
+        return None;
+    }
+    let raw_available = resource["available"].as_f64()?;
+    if !raw_available.is_finite() || raw_available < 0.0 {
+        return None;
+    }
+    let exponent = resource["exponent"]
+        .as_u64()
+        .filter(|n| *n <= 9)
+        .unwrap_or(2);
+    let scale = 10_f64.powi(i32::try_from(exponent).unwrap_or(2));
+    let remaining_usd = raw_available / scale;
+    let expires_at = resource["expires_at"]
+        .as_i64()
+        .or_else(|| resource["expiresAt"].as_i64())
+        .filter(|at| *at > now);
+    if raw_available > 0.0
+        && resource["amount_at_risk_verified"] != false
+        && expires_at.is_none()
+        && resource["expires_at"].as_i64().is_some_and(|at| at <= now)
+    {
+        return None;
+    }
+    let credit_source = resource["credit_source"]
+        .as_str()
+        .filter(|source| matches!(*source, "profile" | "profile + admin API"))
+        .map(str::to_owned);
+    Some(LinkedPlatformCredit {
+        remaining_usd,
+        expires_at,
+        fetched_at: resource["admin_synced_at"]
+            .as_i64()
+            .or_else(|| resource["captured_at"].as_i64())
+            .or(fetched_at),
+        credit_source,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

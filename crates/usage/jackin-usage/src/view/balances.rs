@@ -425,6 +425,23 @@ pub fn balance_rows(view: &UsageView) -> Vec<BalanceRow> {
 }
 
 pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(String, BalanceRow)> {
+    let linked_anthropic_orgs: std::collections::BTreeSet<String> =
+        view.groups
+            .iter()
+            .filter(|group| group.provider == UsageProvider::AnthropicPlatform)
+            .flat_map(|group| &group.accounts)
+            .filter(|account| {
+                account.notes.iter().any(
+                    |note| matches!(note, Note::Balance { key, .. } if key == "platformCredits"),
+                )
+            })
+            .filter_map(|account| {
+                account
+                    .identity
+                    .as_deref()
+                    .and_then(credits::canonical_uuid)
+            })
+            .collect();
     let mut deduplicated: BTreeMap<(&str, Uuid), RowBucket> = BTreeMap::new();
     for group in &view.groups {
         for (index, account) in group.accounts.iter().enumerate() {
@@ -433,11 +450,24 @@ pub(super) fn selected_rows(view: &UsageView, include_inline: bool) -> Vec<(Stri
             let rank = account_rank(account, index);
             let mut account_rows = Vec::new();
             for note in &account.notes {
-                if !include_inline
-                    && is_sub
-                    && let Note::Balance { key, .. } = note
-                    && accounts::is_subscription_extra_balance(key)
-                {
+                let skip_balance = match note {
+                    Note::Balance {
+                        key, credit_wallet, ..
+                    } => {
+                        let inline_extra = !include_inline
+                            && is_sub
+                            && accounts::is_subscription_extra_balance(key);
+                        let linked_prepaid = group.provider == UsageProvider::Claude
+                            && credits::is_prepaid_key(key)
+                            && credit_wallet
+                                .as_deref()
+                                .and_then(credits::canonical_uuid)
+                                .is_some_and(|wallet| linked_anthropic_orgs.contains(&wallet));
+                        inline_extra || linked_prepaid
+                    }
+                    _ => false,
+                };
+                if skip_balance {
                     continue;
                 }
                 if let Some((key, identity, row)) = build_balance_row(view, group, account, note) {

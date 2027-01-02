@@ -214,6 +214,7 @@ impl JackinBackend {
             Arc::clone(&self.inputs.host.clock),
             Arc::clone(&self.inputs.vault),
         )
+        .with_runner(Arc::clone(&self.inputs.host.runner))
         .with_minimax_host_from_home(Path::new(&self.inputs.home)))
     }
 

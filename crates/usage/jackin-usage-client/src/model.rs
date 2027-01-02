@@ -268,6 +268,7 @@ macro_rules! measures {
             pub per_day: Option<f64>,
             pub age_seconds: Option<i64>,
             pub renew_command: Option<String>,
+            pub credit_source: Option<String>,
             pub lost: Option<bool>,
         }
     )+};

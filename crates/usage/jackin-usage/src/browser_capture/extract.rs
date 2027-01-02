@@ -10,6 +10,8 @@ use url::Url;
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PageSnapshot {
     pub url: String,
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -52,37 +54,56 @@ fn parse_https_host(url: &str, expected_host: &str) -> Option<Url> {
 }
 
 pub fn detect_auth_or_challenge(page: &PageSnapshot) -> AuthGate {
-    let Ok(url) = Url::parse(&page.url) else {
-        return AuthGate::Clear;
-    };
-    let path = url.path().to_ascii_lowercase();
-    if url.host_str() == Some("challenges.cloudflare.com")
-        || path.starts_with("/signin/challenge")
-        || path.starts_with("/cdn-cgi/challenge-platform")
-    {
-        return AuthGate::Challenge(
-            "anti-bot verification challenge encountered; complete sign-in interactively",
-        );
+    if let Ok(url) = Url::parse(&page.url) {
+        let path = url.path().to_ascii_lowercase();
+        if url.host_str() == Some("challenges.cloudflare.com")
+            || path.starts_with("/signin/challenge")
+            || path.starts_with("/cdn-cgi/challenge-platform")
+        {
+            return AuthGate::Challenge(
+                "anti-bot verification challenge encountered; complete sign-in interactively",
+            );
+        }
+        if matches!(
+            url.host_str(),
+            Some("auth.openai.com" | "auth0.openai.com" | "accounts.google.com")
+        ) || [
+            "/signin",
+            "/login",
+            "/sign-in",
+            "/servicelogin",
+            "/onboarding/login",
+            "/auth",
+            "/sso",
+            "/oauth",
+        ]
+        .iter()
+        .any(|prefix| {
+            path == *prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        }) {
+            return AuthGate::LoginRequired("browser session is signed out; sign in again");
+        }
     }
-    if matches!(
-        url.host_str(),
-        Some("auth.openai.com" | "auth0.openai.com" | "accounts.google.com")
-    ) || [
-        "/signin",
-        "/login",
-        "/sign-in",
-        "/servicelogin",
-        "/onboarding/login",
-        "/auth",
-    ]
-    .iter()
-    .any(|prefix| {
-        path == *prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|suffix| suffix.starts_with('/'))
-    }) {
-        return AuthGate::LoginRequired("browser session is signed out; sign in again");
+    if let Some(text) = page.text.as_deref() {
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("verify you are human")
+            || lower.contains("checking your browser before accessing")
+            || lower.contains("attention required! | cloudflare")
+        {
+            return AuthGate::Challenge(
+                "anti-bot verification challenge encountered; complete sign-in interactively",
+            );
+        }
+        if lower.contains("continue with google")
+            || lower.contains("continue with email")
+            || lower.contains("sign in to claude")
+            || lower.contains("log in to claude")
+        {
+            return AuthGate::LoginRequired("browser session is signed out; sign in again");
+        }
     }
     AuthGate::Clear
 }
@@ -738,4 +759,649 @@ pub fn extract_google_cloud_billing(
         payload["offer"] = json!({"kind": "free-trial-upgrade", "state": "eligible"});
     }
     ready(&payload)
+}
+
+fn anthropic_console_url(url: &str) -> Option<Url> {
+    parse_https_host(url, "platform.claude.com")
+        .or_else(|| parse_https_host(url, "console.anthropic.com"))
+}
+
+fn anthropic_org_from_path(url: &Url) -> Option<(&str, &str)> {
+    let path = clean_path(url);
+    let rest = path
+        .strip_prefix("/api/organizations/")
+        .or_else(|| path.strip_prefix("/organizations/"))?;
+    let (org, suffix) = rest.split_once('/').unwrap_or((rest, ""));
+    (!org.is_empty()).then_some((org, suffix))
+}
+
+fn is_anthropic_credit_suffix(suffix: &str) -> bool {
+    matches!(
+        suffix,
+        "prepaid/credits"
+            | "credits"
+            | "billing/credits"
+            | "billing/credit_balance"
+            | "promotional_credits"
+            | "billing/promotional_credits"
+    )
+}
+
+fn anthropic_org_conflict<'a>(value: &'a Value, expected: &str) -> Option<&'a str> {
+    [
+        "active_org_id",
+        "org_id",
+        "organization_id",
+        "organization_uuid",
+        "uuid",
+    ]
+    .iter()
+    .filter_map(|key| value[*key].as_str())
+    .find(|org| {
+        crate::browser_capture::canonical_anthropic_org(org)
+            .is_none_or(|canonical| canonical != expected)
+    })
+}
+
+fn parse_month(word: &str) -> Option<time::Month> {
+    use time::Month;
+    match word.to_ascii_lowercase().as_str() {
+        "jan" | "january" => Some(Month::January),
+        "feb" | "february" => Some(Month::February),
+        "mar" | "march" => Some(Month::March),
+        "apr" | "april" => Some(Month::April),
+        "may" => Some(Month::May),
+        "jun" | "june" => Some(Month::June),
+        "jul" | "july" => Some(Month::July),
+        "aug" | "august" => Some(Month::August),
+        "sep" | "sept" | "september" => Some(Month::September),
+        "oct" | "october" => Some(Month::October),
+        "nov" | "november" => Some(Month::November),
+        "dec" | "december" => Some(Month::December),
+        _ => None,
+    }
+}
+
+fn parse_gmt_offset(token: &str) -> Option<time::UtcOffset> {
+    let upper = token.trim().to_ascii_uppercase();
+    if upper == "UTC" || upper == "GMT" || upper == "Z" {
+        return Some(time::UtcOffset::UTC);
+    }
+    let rest = upper
+        .strip_prefix("GMT")
+        .or_else(|| upper.strip_prefix("UTC"))?;
+    let (sign, digits) = if let Some(after) = rest.strip_prefix('+') {
+        (1_i8, after)
+    } else {
+        let after = rest.strip_prefix('-')?;
+        (-1_i8, after)
+    };
+    let (hours, minutes) = match digits.split_once(':') {
+        Some((h, m)) => (h.parse::<i8>().ok()?, m.parse::<i8>().ok()?),
+        None => (digits.parse::<i8>().ok()?, 0_i8),
+    };
+    if !(0..=23).contains(&hours) || !(0..=59).contains(&minutes) {
+        return None;
+    }
+    time::UtcOffset::from_hms(sign * hours, sign * minutes, 0).ok()
+}
+
+fn parse_console_datetime(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    if let Ok(dt) =
+        time::OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
+    {
+        return Some(dt.unix_timestamp());
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() < 6 {
+        return None;
+    }
+    let month = parse_month(tokens[0])?;
+    let day = tokens[1].trim_end_matches(',').parse::<u8>().ok()?;
+    let year = tokens[2].trim_end_matches(',').parse::<i32>().ok()?;
+    if !tokens[3].eq_ignore_ascii_case("at") {
+        return None;
+    }
+    let (hour_str, minute_str) = tokens[4].split_once(':')?;
+    let mut hour = hour_str.parse::<u8>().ok()?;
+    let minute = minute_str.parse::<u8>().ok()?;
+    if !(1..=12).contains(&hour) || minute >= 60 {
+        return None;
+    }
+    match tokens[5].to_ascii_uppercase().as_str() {
+        "AM" => {
+            if hour == 12 {
+                hour = 0;
+            }
+        }
+        "PM" => {
+            if hour != 12 {
+                hour += 12;
+            }
+        }
+        _ => return None,
+    }
+    let offset_token = tokens.get(6)?;
+    let offset = parse_gmt_offset(offset_token)?;
+    let date = time::Date::from_calendar_date(year, month, day).ok()?;
+    let clock = time::Time::from_hms(hour, minute, 0).ok()?;
+    Some(
+        time::PrimitiveDateTime::new(date, clock)
+            .assume_offset(offset)
+            .unix_timestamp(),
+    )
+}
+
+fn parse_json_epoch_strict(value: &Value) -> Result<Option<i64>, &'static str> {
+    match value {
+        Value::Null => Ok(None),
+        Value::Number(number) => number
+            .as_i64()
+            .map(Some)
+            .ok_or("Anthropic credit expiry timestamp is invalid"),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            parse_console_datetime(trimmed)
+                .map(Some)
+                .ok_or("Anthropic credit expiry date could not be parsed")
+        }
+        _ => Err("Anthropic credit expiry timestamp is invalid"),
+    }
+}
+
+fn parse_anthropic_minor_value(value: &Value) -> Result<Option<f64>, &'static str> {
+    let inner = if value["amount"].is_object() {
+        &value["amount"]
+    } else {
+        value
+    };
+    let candidate = [
+        "remaining_amount_minor_units",
+        "remaining_minor",
+        "balance_minor",
+        "amount_minor",
+        "total_minor",
+    ]
+    .iter()
+    .find_map(|key| inner.get(*key).filter(|v| !v.is_null()))
+    .or_else(|| {
+        value
+            .get("amount")
+            .filter(|v| v.is_number() || v.is_string())
+    });
+    let Some(raw) = candidate else {
+        return Ok(None);
+    };
+    let parsed = match raw {
+        Value::Number(num) => num.as_f64(),
+        Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|amount| amount.is_finite())
+    .ok_or("Anthropic credit amount is invalid")?;
+    if parsed < 0.0 {
+        return Err("Anthropic credit amount cannot be negative");
+    }
+    Ok(Some(parsed))
+}
+
+fn parse_anthropic_json_response(
+    expected_org: &str,
+    response: &CapturedResponse,
+    now: i64,
+) -> ExtractOutcome {
+    if let Some(failure) = status_outcome(response.status) {
+        return failure;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(&response.body) else {
+        return parse_error("Anthropic credit response is not valid JSON");
+    };
+    if let Some(other) = anthropic_org_conflict(&value, expected_org) {
+        return mismatch(other);
+    }
+    let container = if value["prepaid"].is_object() {
+        &value["prepaid"]
+    } else {
+        &value
+    };
+    let tranches: Vec<&Value> = ["tranches", "promo_tranches"]
+        .iter()
+        .flat_map(|key| container[*key].as_array().into_iter().flatten())
+        .collect();
+    let entries: Vec<&Value> = ["credits", "grants", "items", "balances"]
+        .iter()
+        .find_map(|key| container[*key].as_array())
+        .map_or_default(|rows| rows.iter().collect());
+    let rows = if tranches.is_empty() {
+        &entries
+    } else {
+        &tranches
+    };
+    let has_list = [
+        "tranches",
+        "promo_tranches",
+        "credits",
+        "grants",
+        "items",
+        "balances",
+    ]
+    .iter()
+    .any(|key| container[*key].is_array());
+    let currency = container["currency"]
+        .as_str()
+        .or_else(|| container["balance"]["currency"].as_str())
+        .or_else(|| {
+            rows.iter().find_map(|row| {
+                row["currency"]
+                    .as_str()
+                    .or_else(|| row["amount"]["currency"].as_str())
+            })
+        })
+        .and_then(currency)
+        .unwrap_or_else(|| "USD".to_owned());
+    let mut active_parts = Vec::new();
+    let mut active_sum = 0.0_f64;
+    let mut grants_valid = has_list;
+    for row in rows {
+        if let Some(row_currency) = row["currency"]
+            .as_str()
+            .or_else(|| row["amount"]["currency"].as_str())
+            && !row_currency.eq_ignore_ascii_case(&currency)
+        {
+            return parse_error("Anthropic credit response mixes currencies");
+        }
+        let amount = match parse_anthropic_minor_value(row) {
+            Ok(Some(amount)) => amount,
+            Ok(None) => {
+                grants_valid = false;
+                continue;
+            }
+            Err(message) => return parse_error(message),
+        };
+        let expires_at = match ["expires_at", "expiry_at", "expiresAt", "ends_at"]
+            .iter()
+            .find_map(|key| row.get(*key).filter(|v| !v.is_null()))
+            .map(parse_json_epoch_strict)
+            .transpose()
+        {
+            Ok(Some(Some(at))) => at,
+            Ok(None | Some(None)) => {
+                if amount > 0.0 {
+                    active_sum = match crate::credits::checked_add_finite(active_sum, amount) {
+                        Some(sum) => sum,
+                        None => return parse_error("Anthropic credit balance is out of range"),
+                    };
+                }
+                continue;
+            }
+            Err(message) => return parse_error(message),
+        };
+        if amount > 0.0 && expires_at > now {
+            active_sum = match crate::credits::checked_add_finite(active_sum, amount) {
+                Some(sum) => sum,
+                None => return parse_error("Anthropic credit balance is out of range"),
+            };
+            active_parts.push(json!({"available": amount, "expires_at": expires_at}));
+        }
+    }
+    let explicit_total = match parse_anthropic_minor_value(container) {
+        Ok(Some(total)) => Some(total),
+        Ok(None) => match parse_anthropic_minor_value(&container["balance"]) {
+            Ok(Some(total)) => Some(total),
+            Ok(None) => match container.get("total_available").filter(|v| !v.is_null()) {
+                Some(raw) => match raw
+                    .as_f64()
+                    .filter(|major| major.is_finite() && *major >= 0.0)
+                {
+                    Some(major) => Some(scale_to_minor(major, &currency)),
+                    None => return parse_error("Anthropic credit balance is invalid"),
+                },
+                None => None,
+            },
+            Err(message) => return parse_error(message),
+        },
+        Err(message) => return parse_error(message),
+    };
+    if explicit_total.is_some_and(|total| !total.is_finite() || total < 0.0) {
+        return parse_error("Anthropic credit balance cannot be negative");
+    }
+    let available_minor = match explicit_total {
+        Some(total) => total,
+        None if has_list => active_sum,
+        None => return parse_error("Anthropic credit response has no valid available balance"),
+    };
+    let credit_parts = crate::credits::bound_raw_parts(active_parts, now);
+    let expires_at = credit_parts
+        .iter()
+        .filter_map(|part| part["expires_at"].as_i64())
+        .filter(|at| *at > now)
+        .min();
+    let grants_verified = (has_list && grants_valid && active_sum <= available_minor + 1e-6)
+        || available_minor == 0.0;
+    let mut payload = json!({
+        "source": "browser-snapshot",
+        "identity": expected_org,
+        "captured_at": now,
+        "balance": {
+            "available_minor": available_minor,
+            "currency": currency,
+            "expires_at": expires_at,
+            "label": "API credit balance",
+        },
+        "trial_active": false,
+        "grants_verified": grants_verified,
+        "offer_probe": "inconclusive",
+    });
+    if has_list {
+        payload["balance"]["credit_parts"] = json!(credit_parts);
+    }
+    ready(&payload)
+}
+
+#[derive(Clone, Debug)]
+struct ParsedMoney {
+    minor: f64,
+    currency: &'static str,
+}
+
+fn scan_money_tokens(line: &str) -> Result<Vec<ParsedMoney>, &'static str> {
+    let mut results = Vec::new();
+    let bytes = line.as_bytes();
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        let negative_prefix = bytes[index] == b'-'
+            && index + 1 < bytes.len()
+            && matches!(bytes[index + 1], b'$' | 0xE2 | 0xC2);
+        let start_sym = if negative_prefix { index + 1 } else { index };
+        let (currency, sym_len, preceded_neg) = if bytes[start_sym] == b'$' {
+            (
+                "USD",
+                1,
+                negative_prefix || (index > 0 && bytes[index - 1] == b'-'),
+            )
+        } else if line[start_sym..].starts_with('€') {
+            ("EUR", '€'.len_utf8(), negative_prefix)
+        } else if line[start_sym..].starts_with('£') {
+            ("GBP", '£'.len_utf8(), negative_prefix)
+        } else if line[start_sym..].starts_with('¥') {
+            ("JPY", '¥'.len_utf8(), negative_prefix)
+        } else {
+            index += 1;
+            continue;
+        };
+        let mut cursor = start_sym + sym_len;
+        let inner_neg = bytes.get(cursor) == Some(&b'-');
+        if inner_neg {
+            cursor += 1;
+        }
+        let num_start = cursor;
+        while cursor < bytes.len()
+            && (bytes[cursor].is_ascii_digit() || matches!(bytes[cursor], b',' | b'.'))
+        {
+            cursor += 1;
+        }
+        let raw_num = &line[num_start..cursor];
+        if raw_num.is_empty() || !raw_num.bytes().any(|b| b.is_ascii_digit()) {
+            index = cursor;
+            continue;
+        }
+        if preceded_neg || inner_neg {
+            return Err("Anthropic credit balance cannot be negative");
+        }
+        let normalized = raw_num.replace(',', "");
+        let major = normalized
+            .parse::<f64>()
+            .ok()
+            .filter(|val| val.is_finite() && *val >= 0.0)
+            .ok_or("Anthropic credit balance amount is invalid")?;
+        let minor = scale_to_minor(major, currency);
+        if !minor.is_finite() {
+            return Err("Anthropic credit balance amount is out of range");
+        }
+        results.push(ParsedMoney { minor, currency });
+        index = cursor;
+    }
+    Ok(results)
+}
+
+fn find_expiry_date_in_line(line: &str) -> Result<Option<i64>, &'static str> {
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = if let Some(pos) = lower.find("expires ") {
+        Some(trimmed[pos + "expires ".len()..].trim())
+    } else if let Some(pos) = lower.find("expiring ") {
+        Some(trimmed[pos + "expiring ".len()..].trim())
+    } else if lower.contains(" at ")
+        && [
+            "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        ]
+        .iter()
+        .any(|month| {
+            lower
+                .split_whitespace()
+                .next()
+                .is_some_and(|first| first.starts_with(month))
+        })
+    {
+        Some(trimmed)
+    } else {
+        None
+    };
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    let slice = candidate
+        .split('·')
+        .next()
+        .unwrap_or(candidate)
+        .trim()
+        .trim_start_matches("on ")
+        .trim();
+    if let Some(parsed) = parse_console_datetime(slice) {
+        return Ok(Some(parsed));
+    }
+    Err("Anthropic promotional credit expiry date could not be parsed")
+}
+
+fn parse_anthropic_dom_text(expected_org: &str, text: &str, now: i64) -> ExtractOutcome {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut saw_billing_section = false;
+    let mut seen_currency: Option<&'static str> = None;
+    let mut record_currency = |code: &'static str| -> Result<(), &'static str> {
+        if let Some(existing) = seen_currency {
+            if existing != code {
+                return Err("Anthropic billing page mixes currencies");
+            }
+        } else {
+            seen_currency = Some(code);
+        }
+        Ok(())
+    };
+    let mut first_amount = |text: &str| -> Result<Option<f64>, &'static str> {
+        let tokens = scan_money_tokens(text)?;
+        let Some(first) = tokens.first() else {
+            return Ok(None);
+        };
+        record_currency(first.currency)?;
+        Ok(Some(first.minor))
+    };
+    let mut cash_minor: Option<f64> = None;
+    let mut promo_available_minor: Option<f64> = None;
+    let mut promo_section = false;
+    let mut pending_amount: Option<f64> = None;
+    let mut promo_parts: Vec<(i64, f64)> = Vec::new();
+    let mut saw_missing_grant_date = false;
+    for (idx, line) in lines.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if lower == "promotional credits" || lower.starts_with("promotional credits ") {
+            saw_billing_section = true;
+            promo_section = true;
+            continue;
+        }
+        if lower == "credit balance" || lower.starts_with("credit balance ") {
+            saw_billing_section = true;
+            let found = match first_amount(line) {
+                Ok(found) => found,
+                Err(message) => return parse_error(message),
+            };
+            let found = match (found, lines.get(idx + 1)) {
+                (Some(amount), _) => Some(amount),
+                (None, Some(next_line)) => match first_amount(next_line) {
+                    Ok(found) => found,
+                    Err(message) => return parse_error(message),
+                },
+                (None, None) => None,
+            };
+            if let Some(amount) = found {
+                cash_minor = Some(amount);
+            }
+            continue;
+        }
+        if lower.contains("promotional credit") && lower.contains("available") {
+            saw_billing_section = true;
+            match first_amount(line) {
+                Ok(Some(amount)) => promo_available_minor = Some(amount),
+                Ok(None) => {}
+                Err(message) => return parse_error(message),
+            }
+            continue;
+        }
+        if !promo_section {
+            continue;
+        }
+        if matches!(
+            lower.as_str(),
+            "payment methods" | "invoices" | "billing history" | "auto-reload" | "spend limit"
+        ) {
+            promo_section = false;
+            continue;
+        }
+        let amount = match first_amount(line) {
+            Ok(amount) => amount,
+            Err(message) => return parse_error(message),
+        };
+        if let Some(amount) = amount {
+            pending_amount = Some(amount);
+        }
+        match find_expiry_date_in_line(line) {
+            Ok(Some(expires_at)) => {
+                if let Some(amount) = pending_amount.take()
+                    && amount > 0.0
+                    && expires_at > now
+                {
+                    promo_parts.push((expires_at, amount));
+                }
+            }
+            Ok(None) => {
+                if amount.is_none() && lower.contains("expired") {
+                    pending_amount = None;
+                }
+            }
+            Err(message) => return parse_error(message),
+        }
+    }
+    if pending_amount.is_some_and(|amount| amount > 0.0) {
+        saw_missing_grant_date = true;
+    }
+    if !saw_billing_section {
+        return ExtractOutcome::Pending;
+    }
+    let currency = seen_currency.unwrap_or("USD");
+    let active_promo_sum = promo_parts.iter().try_fold(0.0_f64, |sum, (_, amount)| {
+        crate::credits::checked_add_finite(sum, *amount)
+    });
+    let Some(active_promo_sum) = active_promo_sum else {
+        return parse_error("Anthropic promotional credits are out of range");
+    };
+    let promo_total = promo_available_minor.unwrap_or(active_promo_sum);
+    let Some(available_minor) =
+        crate::credits::checked_add_finite(cash_minor.unwrap_or(0.0), promo_total)
+    else {
+        return parse_error("Anthropic credit balance is out of range");
+    };
+    let raw_parts: Vec<Value> = promo_parts
+        .iter()
+        .map(|(expires_at, amount)| json!({"available": amount, "expires_at": expires_at}))
+        .collect();
+    let credit_parts = crate::credits::bound_raw_parts(raw_parts, now);
+    let expires_at = promo_parts.iter().map(|(at, _)| *at).min();
+    let grants_verified = if available_minor == 0.0 || promo_total == 0.0 {
+        true
+    } else {
+        !saw_missing_grant_date && (active_promo_sum - promo_total).abs() <= 0.5
+    };
+    let mut payload = json!({
+        "source": "browser-snapshot",
+        "identity": expected_org,
+        "captured_at": now,
+        "balance": {
+            "available_minor": available_minor,
+            "currency": currency,
+            "expires_at": expires_at,
+            "label": "API credit balance",
+        },
+        "trial_active": false,
+        "grants_verified": grants_verified,
+        "offer_probe": "inconclusive",
+    });
+    if !credit_parts.is_empty() || promo_total == 0.0 {
+        payload["balance"]["credit_parts"] = json!(credit_parts);
+    }
+    ready(&payload)
+}
+
+pub fn extract_anthropic_platform(
+    expected_org: &str,
+    page: &PageSnapshot,
+    responses: &[CapturedResponse],
+    now: i64,
+) -> ExtractOutcome {
+    let Some(expected_org) = crate::browser_capture::canonical_anthropic_org(expected_org) else {
+        return parse_error("expected Anthropic organization ID is invalid");
+    };
+    if let Some(outcome) = auth_outcome(page) {
+        return outcome;
+    }
+    let Some(page_url) = anthropic_console_url(&page.url) else {
+        return ExtractOutcome::Pending;
+    };
+    if let Some((path_org, _)) = anthropic_org_from_path(&page_url) {
+        let matches = crate::browser_capture::canonical_anthropic_org(path_org)
+            .is_some_and(|canonical| canonical == expected_org);
+        if !matches {
+            return mismatch(path_org);
+        }
+    }
+    for response in responses.iter().rev() {
+        if response.request_method != "GET" {
+            continue;
+        }
+        let Some(url) = anthropic_console_url(&response.url) else {
+            continue;
+        };
+        let Some((resp_org, suffix)) = anthropic_org_from_path(&url) else {
+            continue;
+        };
+        if !is_anthropic_credit_suffix(suffix) {
+            continue;
+        }
+        let matches = crate::browser_capture::canonical_anthropic_org(resp_org)
+            .is_some_and(|canonical| canonical == expected_org);
+        if !matches {
+            return mismatch(resp_org);
+        }
+        return parse_anthropic_json_response(&expected_org, response, now);
+    }
+    match page.text.as_deref() {
+        Some(text) => parse_anthropic_dom_text(&expected_org, text, now),
+        None => ExtractOutcome::Pending,
+    }
 }

@@ -657,6 +657,7 @@ fn keeps_saved_resets(provider: UsageProvider) -> bool {
         | UsageProvider::Antigravity
         | UsageProvider::OpenCode
         | UsageProvider::OpenRouter
+        | UsageProvider::AnthropicPlatform
         | UsageProvider::OpenAiPlatform
         | UsageProvider::GoogleCloudBilling
         | UsageProvider::Boundless => false,

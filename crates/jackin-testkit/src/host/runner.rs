@@ -29,6 +29,7 @@ pub enum ScriptedProgram {
     Op,
     Security,
     Gh,
+    AgentBrowser,
 }
 
 impl ScriptedProgram {
@@ -40,6 +41,7 @@ impl ScriptedProgram {
             Program::Op => Some(ScriptedProgram::Op),
             Program::Security => Some(ScriptedProgram::Security),
             Program::Gh => Some(ScriptedProgram::Gh),
+            Program::AgentBrowser => Some(ScriptedProgram::AgentBrowser),
             Program::Git => None,
         }
     }

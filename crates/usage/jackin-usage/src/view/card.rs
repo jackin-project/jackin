@@ -427,7 +427,9 @@ pub(super) fn account_subtitle(
         .filter(|p| {
             matches!(
                 p,
-                UsageProvider::OpenAiPlatform | UsageProvider::GoogleCloudBilling
+                UsageProvider::AnthropicPlatform
+                    | UsageProvider::OpenAiPlatform
+                    | UsageProvider::GoogleCloudBilling
             )
         })
         .and(account.identity.as_deref())
@@ -720,22 +722,18 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             monthly_usd,
             linked,
             incomplete,
-        } => {
-            let mut parts = Vec::new();
-            if let Some(amount) = monthly_usd {
-                parts.push(format!(
-                    "{} monthly",
-                    text::money(f64::from(*amount), super::model::Currency::USD)
-                ));
-            }
-            if *linked {
-                parts.push("linked".to_owned());
-            }
-            if *incomplete {
-                parts.push(crate::quota::claude::BILLING_GUIDANCE.to_owned());
-            }
-            ("API credits".to_owned(), parts)
-        }
+            remaining_usd,
+            expires_at,
+            credit_source,
+        } => subscription_credit_parts(
+            *monthly_usd,
+            *linked,
+            *incomplete,
+            *remaining_usd,
+            *expires_at,
+            credit_source.as_deref(),
+            view,
+        ),
         Note::RemainingQuota {
             label,
             amount,
@@ -860,6 +858,48 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             (label.clone(), parts)
         }
     }
+}
+
+fn subscription_credit_parts(
+    monthly_usd: Option<u16>,
+    linked: bool,
+    incomplete: bool,
+    remaining_usd: Option<f64>,
+    expires_at: Option<Timestamp>,
+    credit_source: Option<&str>,
+    view: &UsageView,
+) -> (String, Vec<String>) {
+    let mut parts = Vec::new();
+    if let Some(amount) = monthly_usd {
+        parts.push(format!(
+            "{} monthly",
+            text::money(f64::from(amount), super::model::Currency::USD)
+        ));
+    }
+    if let Some(remaining) = remaining_usd {
+        parts.push(format!(
+            "{} left",
+            text::money(remaining, super::model::Currency::USD)
+        ));
+    }
+    if let Some(at) = expires_at {
+        parts.push(super::balances::expiry_phrase(
+            at,
+            None,
+            view.now,
+            view.utc_offset_secs,
+        ));
+    }
+    if let Some(source) = credit_source {
+        parts.push(source.to_owned());
+    }
+    if linked {
+        parts.push("linked".to_owned());
+    }
+    if incomplete {
+        parts.push(crate::quota::claude::BILLING_GUIDANCE.to_owned());
+    }
+    ("API credits".to_owned(), parts)
 }
 
 fn offer_parts(
