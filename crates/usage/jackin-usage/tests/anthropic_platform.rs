@@ -1675,12 +1675,35 @@ async fn an_incomplete_cost_report_fails_and_keeps_the_snapshot() -> Result<()> 
         ),
     ] {
         let body = report.to_string();
-        let (base, server) = spawn_http_server(move |_, _| (200, vec![], body.clone())).await?;
+        let healthy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let served_healthy = Arc::clone(&healthy);
+        let healthy_anthropic = json!({
+            "data": [{"starting_at": today(), "results": [{"amount": "0.00", "currency": "USD"}]}],
+            "has_more": false
+        })
+        .to_string();
+        let healthy_openai = json!({
+            "data": [{"start_time": NOW, "results": [{"amount": {"value": 0.0, "currency": "usd"}}]}],
+            "has_more": false
+        })
+        .to_string();
+        let (base, server) = spawn_http_server(move |path, _| {
+            match (
+                served_healthy.load(Ordering::SeqCst),
+                path.contains("cost_report"),
+            ) {
+                (true, true) => (200, vec![], healthy_anthropic.clone()),
+                (true, false) => (200, vec![], healthy_openai.clone()),
+                (false, _) => (200, vec![], body.clone()),
+            }
+        })
+        .await?;
         let endpoints = ProviderEndpoints::real()
             .with_anthropic_billing_base(base.clone())
             .with_openai_billing_base(base);
         let test = harness(endpoints)?;
         let id = admin_account(&test, provider, identity).await?;
+        healthy.store(false, Ordering::SeqCst);
         let before = stored_snapshot(&test.path, id)?;
         let account = registry(&test.path)?.list()?;
         let results = test
@@ -1699,10 +1722,21 @@ async fn an_incomplete_cost_report_fails_and_keeps_the_snapshot() -> Result<()> 
 
 #[tokio::test]
 async fn a_refused_admin_key_falls_back_to_the_profile_only_on_manual_refresh() -> Result<()> {
-    let status = Arc::new(AtomicUsize::new(401));
+    let status = Arc::new(AtomicUsize::new(200));
     let served = Arc::clone(&status);
     let (base, server) = spawn_http_server(move |_, _| {
         let status = u16::try_from(served.load(Ordering::SeqCst)).unwrap_or(500);
+        if status == 200 {
+            return (
+                status,
+                vec![],
+                json!({
+                    "data": [{"starting_at": today(), "results": [{"amount": "0.00", "currency": "USD"}]}],
+                    "has_more": false
+                })
+                .to_string(),
+            );
+        }
         (status, vec![], json!({"error": "refused"}).to_string())
     })
     .await?;
@@ -1711,6 +1745,7 @@ async fn a_refused_admin_key_falls_back_to_the_profile_only_on_manual_refresh() 
         .with_openai_billing_base(base);
     let test = harness(endpoints)?;
     let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    status.store(401, Ordering::SeqCst);
     install_browser(&test.runner, anthropic_page("Credit balance\n$33.00"));
     let cancel = CancellationToken::new();
     let account = registry(&test.path)?.list()?;
@@ -1955,16 +1990,20 @@ async fn explicit_openai_capture_stays_on_the_extension_path() -> Result<()> {
 
 #[tokio::test]
 async fn replacing_an_admin_key_clears_the_authentication_hold() -> Result<()> {
-    let status = Arc::new(AtomicUsize::new(401));
+    let status = Arc::new(AtomicUsize::new(200));
     let served = Arc::clone(&status);
+    let replaced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let served_replaced = Arc::clone(&replaced);
     let (base, server) = spawn_http_server(move |_, req| {
         if served.load(Ordering::SeqCst) == 401 {
             return (401, vec![], json!({"error": "unauthorized"}).to_string());
         }
-        assert!(
+        if served_replaced.load(Ordering::SeqCst) {
+            assert!(
             req.to_ascii_lowercase()
                 .contains("x-api-key: sk-ant-admin-replaced")
         );
+        }
         (
             200,
             vec![],
@@ -1978,6 +2017,7 @@ async fn replacing_an_admin_key_clears_the_authentication_hold() -> Result<()> {
     .await?;
     let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
     let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    status.store(401, Ordering::SeqCst);
     let account = registry(&test.path)?.list()?;
     let cancel = CancellationToken::new();
     test.service
@@ -2000,6 +2040,7 @@ async fn replacing_an_admin_key_clears_the_authentication_hold() -> Result<()> {
         })
         .await?;
     assert!(registry(&test.path)?.failure(id)?.is_none());
+    replaced.store(true, Ordering::SeqCst);
     status.store(200, Ordering::SeqCst);
     let results = test
         .service
@@ -2166,6 +2207,264 @@ async fn forced_profile_capture_failure_does_not_hold_scheduled_admin_refresh() 
         .await
     else {
         return Err("expected forced profile capture to fail".into());
+    };
+    assert!(!error.to_string().is_empty(), "{error}");
+    assert_eq!(stored_snapshot(&test.path, id)?, before);
+    assert!(registry(&test.path)?.failure(id)?.is_none());
+    let account = registry(&test.path)?.list()?;
+    let results = test
+        .service
+        .refresh_browser_accounts(
+            &account,
+            RefreshTrigger::Scheduled,
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_refresh_without_a_capture_time_spend_baseline_requires_a_fresh_capture() -> Result<()>
+{
+    let spend = Arc::new(AtomicUsize::new(2000));
+    let served = Arc::clone(&spend);
+    let (base, server) = spawn_http_server(move |_, _| {
+        let cents = served.load(Ordering::SeqCst);
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"starting_at": today(), "results": [{"amount": format!("{cents}.00"), "currency": "USD"}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = add_account(&test.service, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    let cancel = CancellationToken::new();
+    install_browser(&test.runner, anthropic_page("Credit balance\n$100.00"));
+    assert_eq!(
+        test.service
+            .capture_browser_account(id, None, &cancel)
+            .await?,
+        RefreshPath::Profile
+    );
+    let captured = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        captured["resources"]["platformCredits"]["available"],
+        10000.0
+    );
+    assert_eq!(
+        captured["resources"]["platformCredits"]["baseline_available_minor"],
+        10000.0
+    );
+    assert_eq!(
+        captured["resources"]["platformCredits"]["baseline_spend_minor"],
+        Value::Null
+    );
+
+    test.service
+        .with_registry(move |mut db| {
+            db.set_admin_key(
+                &CriticalWrite::begin(),
+                id,
+                &Secret::new("sk-ant-admin-test".to_owned()),
+            )
+        })
+        .await?;
+    let account = registry(&test.path)?.list()?;
+    let manual = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    match manual.get(&id) {
+        Some(Err(LoginError::Capture(message))) => {
+            assert!(message.contains("fresh browser baseline"), "{message}");
+        }
+        other => return Err(format!("expected a fresh-capture error, got {other:?}").into()),
+    }
+    assert_eq!(stored_snapshot(&test.path, id)?, captured);
+
+    let scheduled = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Scheduled, &cancel)
+        .await;
+    assert!(matches!(
+        scheduled.get(&id),
+        Some(Ok(Some(SkipReason::BrowserOnDemandOnly)))
+    ));
+    assert_eq!(stored_snapshot(&test.path, id)?, captured);
+
+    install_browser(&test.runner, anthropic_page("Credit balance\n$80.00"));
+    assert_eq!(
+        test.service
+            .capture_browser_account(id, None, &cancel)
+            .await?,
+        RefreshPath::AdminApi
+    );
+    let recaptured = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        recaptured["resources"]["platformCredits"]["available"],
+        8000.0
+    );
+    assert_eq!(
+        recaptured["resources"]["platformCredits"]["baseline_spend_minor"],
+        2000.0
+    );
+    spend.store(2500, Ordering::SeqCst);
+    let refreshed = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(matches!(refreshed.get(&id), Some(Ok(None))));
+    assert_eq!(
+        stored_snapshot(&test.path, id)?["resources"]["platformCredits"]["available"],
+        7500.0
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_refresh_without_a_capture_time_spend_baseline_stays_refused_on_later_days()
+-> Result<()> {
+    let captured_at = NOW - 5 * DAY;
+    let capture_day = captured_at - captured_at % DAY;
+    let next_day = capture_day + DAY;
+    let bucket = |at: i64, cents: usize| json!({"starting_at": Timestamp(at).rfc3339(), "results": [{"amount": format!("{cents}.00"), "currency": "USD"}]});
+    let body = json!({
+        "data": [bucket(capture_day, 2000), bucket(next_day, 1000), bucket(NOW - NOW % DAY, 500)],
+        "has_more": false
+    })
+    .to_string();
+    let (base, server) = spawn_http_server(move |_, _| (200, vec![], body.clone())).await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = add_account(&test.service, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    test.service
+        .import_browser_snapshot(
+            id,
+            &anthropic_snapshot(
+                ORG_UUID,
+                captured_at,
+                10000,
+                json!([{"available": 10000.0, "expires_at": NOW + 20 * DAY}]),
+            ),
+        )
+        .await?;
+    let captured = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        captured["resources"]["platformCredits"]["baseline_spend_minor"],
+        Value::Null
+    );
+    test.service
+        .with_registry(move |mut db| {
+            db.set_admin_key(
+                &CriticalWrite::begin(),
+                id,
+                &Secret::new("sk-ant-admin-test".to_owned()),
+            )
+        })
+        .await?;
+    let account = registry(&test.path)?.list()?;
+    let cancel = CancellationToken::new();
+    let manual = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(matches!(manual.get(&id), Some(Err(LoginError::Capture(_)))));
+    assert_eq!(stored_snapshot(&test.path, id)?, captured);
+    let scheduled = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Scheduled, &cancel)
+        .await;
+    assert!(matches!(
+        scheduled.get(&id),
+        Some(Ok(Some(SkipReason::BrowserOnDemandOnly)))
+    ));
+    assert_eq!(stored_snapshot(&test.path, id)?, captured);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn forced_profile_failed_capture_does_not_hold_scheduled_admin_refresh() -> Result<()> {
+    let (base, server) = spawn_http_server(move |_, _| {
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"starting_at": today(), "results": [{"amount": "0.00", "currency": "USD"}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    let mut page = FakePage::new(ANTHROPIC_BILLING, "Credit balance\n$99.00");
+    page.requests = vec![org_request(OTHER_ORG_UUID, 200)];
+    install_browser(&test.runner, page);
+    let before = stored_snapshot(&test.path, id)?;
+    let Err(error) = test
+        .service
+        .capture_browser_account(id, None, &CancellationToken::new())
+        .await
+    else {
+        return Err("expected forced profile capture to fail".into());
+    };
+    assert!(!error.to_string().is_empty(), "{error}");
+    assert_eq!(stored_snapshot(&test.path, id)?, before);
+    assert!(registry(&test.path)?.failure(id)?.is_none());
+    let account = registry(&test.path)?.list()?;
+    let results = test
+        .service
+        .refresh_browser_accounts(
+            &account,
+            RefreshTrigger::Scheduled,
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn forced_import_failure_does_not_hold_scheduled_admin_refresh() -> Result<()> {
+    let (base, server) = spawn_http_server(move |_, _| {
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"starting_at": today(), "results": [{"amount": "0.00", "currency": "USD"}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    let before = stored_snapshot(&test.path, id)?;
+    let Err(error) = test
+        .service
+        .import_browser_snapshot(
+            id,
+            &anthropic_snapshot(
+                OTHER_ORG_UUID,
+                NOW,
+                9900,
+                json!([{"available": 9900.0, "expires_at": NOW + 20 * DAY}]),
+            ),
+        )
+        .await
+    else {
+        return Err("expected forced import to fail".into());
     };
     assert!(!error.to_string().is_empty(), "{error}");
     assert_eq!(stored_snapshot(&test.path, id)?, before);

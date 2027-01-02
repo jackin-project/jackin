@@ -1084,6 +1084,18 @@ impl OwnedLogin {
                 Ok(Some(SkipReason::BrowserOnDemandOnly))
             };
         }
+        if resource["baseline_spend_minor"]
+            .as_f64()
+            .is_none_or(|value| !(value.is_finite() && value >= 0.0))
+        {
+            return if manual {
+                Err(LoginError::Capture(format!(
+                    "capture a fresh browser baseline now that the Admin API key is attached; run jackin usage capture {id}"
+                )))
+            } else {
+                Ok(Some(SkipReason::BrowserOnDemandOnly))
+            };
+        }
         let currency = resource["currency"]
             .as_str()
             .unwrap_or("USD")
@@ -1108,19 +1120,6 @@ impl OwnedLogin {
         match result {
             Ok(days) => {
                 let expected = snapshot.clone();
-                let snapshot = if snapshot["resources"]["platformCredits"]["baseline_spend_minor"]
-                    .as_f64()
-                    .is_none()
-                {
-                    crate::admin_api::record_baseline_spend(&snapshot, &days, baseline_at)
-                        .ok_or_else(|| {
-                            LoginError::Capture(
-                                "could not record Admin API spend at browser baseline".to_owned(),
-                            )
-                        })?
-                } else {
-                    snapshot
-                };
                 let updated = crate::admin_api::apply_spend_delta(&snapshot, &days, now)
                     .ok_or_else(|| {
                         LoginError::Capture(

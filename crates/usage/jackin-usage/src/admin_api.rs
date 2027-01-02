@@ -288,8 +288,7 @@ pub(crate) fn apply_spend_delta(snapshot: &Value, days: &[DailySpend], now: i64)
         .or_else(|| snapshot["captured_at"].as_i64())?;
     let baseline_spend = resource["baseline_spend_minor"]
         .as_f64()
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .unwrap_or(0.0);
+        .filter(|value| value.is_finite() && *value >= 0.0)?;
     let mut parts: Vec<(i64, f64)> = resource["baseline_credit_parts"]
         .as_array()
         .into_iter()
