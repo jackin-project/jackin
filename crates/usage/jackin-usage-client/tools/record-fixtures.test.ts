@@ -493,7 +493,7 @@ test("F9: --help documents the regeneration procedure and the pinned profile", a
   const { stdout, code } = await run(["--help"]);
   expect(code).toBe(0);
   expect(stdout).toContain("--allow-profile-change");
-  expect(stdout).toContain("21 accounts");
+  expect(stdout).toContain("22 accounts");
   expect(stdout).toContain("JACKIN_BIN");
 });
 

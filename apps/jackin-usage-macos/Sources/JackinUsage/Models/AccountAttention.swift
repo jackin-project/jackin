@@ -105,7 +105,7 @@ struct AccountAttention: Identifiable, Equatable, Sendable {
         case .reconnect, .retry, .notice:
             if let message, !message.isEmpty { lines.append(message) }
         case .recapture:
-            lines.append(String(localized: "Open the browser with the Jackin extension signed in"))
+            lines.append(String(localized: "Run jackin usage login <account ID> to sign in, then refresh"))
         case .waitForStatusLine:
             lines.append(String(localized: "Waiting for the next status line update"))
         case .rateLimitHold:

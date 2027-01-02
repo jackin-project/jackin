@@ -34,12 +34,12 @@ final class AccountAttentionTests: XCTestCase {
         XCTAssertEqual(attention.lines(now: now), ["Sign in again."])
     }
 
-    func testRecaptureAsksForTheBrowserAndOffersRefresh() throws {
+    func testRecaptureAsksForABrowserSignInAndOffersRefresh() throws {
         let attention = try XCTUnwrap(make(failed(.recapture)))
         XCTAssertEqual(attention.note, .recapture)
         XCTAssertEqual(attention.action, .refresh(providerID: id))
         XCTAssertEqual(attention.actionTitle, "Refresh")
-        XCTAssertEqual(attention.lines(now: now), ["Open the browser with the Jackin extension signed in"])
+        XCTAssertEqual(attention.lines(now: now), ["Run jackin usage login <account ID> to sign in, then refresh"])
         XCTAssertTrue(attention.countsAsAttention)
     }
 
