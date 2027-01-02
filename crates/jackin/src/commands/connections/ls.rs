@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use jackin_usage::accounts::AccountRegistry;
+use jackin_usage::onboarding::{RefreshPath, browser_refresh_paths};
+use jackin_usage::profile_capture::profile_ready;
 use jackin_usage::view::text;
 use jackin_usage::view::{
     AccountQuota, Attention, Ctx, Line, ProviderGroup, Span, Tone, UsageView, build,
 };
 use jackin_usage::{AcquisitionMode, FreshnessState, LastOutcome, RecoveryAction};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use uuid::Uuid;
 
 use super::overview::context;
 use super::{database, failure, organization_filter};
@@ -28,11 +32,10 @@ pub(super) async fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), Comman
     let filter = organization_filter(app, args.org.as_ref()).await?;
     let now = app.deps.host.clock.now();
     let offset = app.deps.host.clock.utc_offset_secs();
-    let registry = AccountRegistry::open_read_only_with_vault(
-        &database(app)?,
-        Arc::clone(&app.deps.usage_vault),
-    )
-    .map_err(failure)?;
+    let database = database(app)?;
+    let registry =
+        AccountRegistry::open_read_only_with_vault(&database, Arc::clone(&app.deps.usage_vault))
+            .map_err(failure)?;
     let Some(db) = registry else {
         if filter.narrows() {
             return Err(CommandError::Argument("no matching usage account".into()));
@@ -77,7 +80,29 @@ pub(super) async fn show(app: &mut App, args: &UsageLsArgs) -> Result<(), Comman
             .collect::<Result<_, CommandError>>()?;
         return app.io.json(&rows);
     }
-    app.io.lines(&table(&view, args.wide, context(app)))
+    let accounts = db.list().map_err(failure)?;
+    let routes = routes(
+        &database,
+        browser_refresh_paths(&db, &database, &accounts).map_err(failure)?,
+    );
+    app.io
+        .lines(&table(&view, &routes, args.wide, context(app)))
+}
+
+#[derive(Clone, Copy)]
+struct Route {
+    path: RefreshPath,
+    signed_in: bool,
+}
+
+fn routes(database: &std::path::Path, paths: BTreeMap<Uuid, RefreshPath>) -> BTreeMap<Uuid, Route> {
+    paths
+        .into_iter()
+        .map(|(id, path)| {
+            let signed_in = path != RefreshPath::Profile || profile_ready(database, id);
+            (id, Route { path, signed_in })
+        })
+        .collect()
 }
 
 fn none_connected() -> Vec<Line> {
@@ -210,6 +235,8 @@ fn grid(header: Vec<Vec<Span>>, body: Vec<Vec<Vec<Span>>>) -> Vec<Line> {
 
 const RECONNECT_HINT: &str = "jackin account usage reconnect <id>";
 const CAPTURE_HINT: &str = "jackin usage capture <id>";
+const LOGIN_HINT: &str = "jackin usage login <id>";
+const REFRESH_COMMAND: &str = "jackin usage refresh";
 const LS_WIDE: &str = "jackin account usage ls --wide";
 const RM_HINT: &str = "jackin account usage rm <id>";
 
@@ -269,7 +296,62 @@ fn summary(view: &UsageView, ctx: Ctx) -> Vec<Line> {
     )
 }
 
-fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
+fn capture_footnote(
+    view: &UsageView,
+    routes: &BTreeMap<Uuid, Route>,
+    ctx: Ctx,
+) -> Option<Vec<Line>> {
+    let waiting: Vec<Route> = view
+        .accounts()
+        .filter(|(_, quota)| {
+            !matches!(quota.freshness, FreshnessState::Fresh { .. })
+                && matches!(quota.outcome, LastOutcome::Ok)
+        })
+        .filter_map(|(_, quota)| routes.get(&quota.id).copied())
+        .collect();
+    let paths: BTreeSet<RefreshPath> = waiting.iter().map(|route| route.path).collect();
+    if paths.is_empty() {
+        return None;
+    }
+    if paths.iter().all(|path| *path == RefreshPath::Extension) {
+        return Some(indented(
+            &format!(
+                "browser-capture accounts refresh while the browser extension is connected; capture with {CAPTURE_HINT}"
+            ),
+            &[CAPTURE_HINT.to_owned()],
+            Tone::Dim,
+            ctx,
+        ));
+    }
+    let means: Vec<&str> = paths
+        .iter()
+        .map(|path| match path {
+            RefreshPath::AdminApi => "the Admin API",
+            RefreshPath::Profile => "the isolated browser profile",
+            RefreshPath::Extension => "the connected browser extension",
+        })
+        .collect();
+    let mut note = format!(
+        "browser-capture accounts refresh with {REFRESH_COMMAND} through {}; capture with {CAPTURE_HINT}",
+        means.join(" or ")
+    );
+    if waiting.iter().any(|route| !route.signed_in) {
+        note.push_str("; sign in to the profile first with ");
+        note.push_str(LOGIN_HINT);
+    }
+    Some(indented(
+        &note,
+        &[
+            REFRESH_COMMAND.to_owned(),
+            CAPTURE_HINT.to_owned(),
+            LOGIN_HINT.to_owned(),
+        ],
+        Tone::Dim,
+        ctx,
+    ))
+}
+
+fn footnotes(view: &UsageView, routes: &BTreeMap<Uuid, Route>, wide: bool, ctx: Ctx) -> Vec<Line> {
     let ls_wide = text::scoped_command(LS_WIDE, view.organization.as_deref());
     let mut lines = Vec::new();
     let mut duplicated = false;
@@ -381,21 +463,7 @@ fn footnotes(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
             ctx,
         ));
     }
-    let captured = view.accounts().any(|(_, quota)| {
-        quota.acquisition == AcquisitionMode::BrowserCapture
-            && !matches!(quota.freshness, FreshnessState::Fresh { .. })
-            && matches!(quota.outcome, LastOutcome::Ok)
-    });
-    if captured {
-        lines.extend(indented(
-            &format!(
-                "browser-capture accounts refresh while the browser extension is connected; capture with {CAPTURE_HINT}"
-            ),
-            &[CAPTURE_HINT.to_owned()],
-            Tone::Dim,
-            ctx,
-        ));
-    }
+    lines.extend(capture_footnote(view, routes, ctx).into_iter().flatten());
     if duplicated && !wide {
         lines.extend(indented(
             &format!("IDs: {ls_wide} · remove one: {RM_HINT}"),
@@ -449,7 +517,7 @@ fn missing_email_footnotes(
     }
 }
 
-pub(super) fn table(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
+fn table(view: &UsageView, routes: &BTreeMap<Uuid, Route>, wide: bool, ctx: Ctx) -> Vec<Line> {
     if view.account_count() == 0 {
         return none_connected();
     }
@@ -465,6 +533,6 @@ pub(super) fn table(view: &UsageView, wide: bool, ctx: Ctx) -> Vec<Line> {
     let mut lines = grid(header, body);
     lines.push(Line::blank());
     lines.extend(summary(view, ctx));
-    lines.extend(footnotes(view, wide, ctx));
+    lines.extend(footnotes(view, routes, wide, ctx));
     lines
 }

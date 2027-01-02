@@ -220,6 +220,95 @@ async fn ls_shows_browser_capture_flag_and_refresh_guidance() -> TestResult {
     .await
 }
 
+#[tokio::test]
+async fn ls_refresh_guidance_names_the_path_each_waiting_account_uses() -> TestResult {
+    use jackin_core::{Clock, CriticalWrite, Secret};
+    use jackin_usage::accounts::{AccountRegistry, UsageProvider};
+    use jackin_usage::profile_capture::ensure_private_profile_dir;
+
+    guard(async {
+        let world = World::builder().build()?;
+        let now = world.clock.now().0;
+        let harness = Harness::new(&world);
+        let path = harness
+            .config_path
+            .as_path()
+            .parent()
+            .ok_or("config dir")?
+            .join(DATABASE_PATH);
+        let mut db = AccountRegistry::with_vault(&path, Arc::clone(&harness.usage_vault))?;
+        let anthropic = db.add_browser_snapshot_account(
+            UsageProvider::AnthropicPlatform,
+            None,
+            "Console",
+            "5f0c8a52-6f0e-4a6e-9d43-1f2b7d0a9c11",
+        )?;
+        let guidance = async || -> Result<String, Failure> {
+            let ran = harness.run(&["account", "usage", "ls"]).await?;
+            ran.ok()?;
+            Ok(ran.stdout.split_whitespace().collect::<Vec<_>>().join(" "))
+        };
+
+        let signed_out = guidance().await?;
+        assert!(
+            signed_out.contains("through the isolated browser profile; capture with"),
+            "{signed_out}"
+        );
+        assert!(
+            signed_out.contains("sign in to the profile first with jackin usage login <id>"),
+            "{signed_out}"
+        );
+        assert!(!signed_out.contains("extension"), "{signed_out}");
+
+        let openai = db.add_browser_snapshot_account(
+            UsageProvider::OpenAiPlatform,
+            None,
+            "Platform",
+            "org-ls-route",
+        )?;
+        let mixed = guidance().await?;
+        assert!(
+            mixed.contains(
+                "through the isolated browser profile or the connected browser extension"
+            ),
+            "{mixed}"
+        );
+
+        let profile = ensure_private_profile_dir(&path, openai)?;
+        std::fs::write(profile.join("jackin-login-verified"), b"")?;
+        let verified = guidance().await?;
+        assert!(
+            verified.contains("through the isolated browser profile; capture with"),
+            "{verified}"
+        );
+        assert!(!verified.contains("extension"), "{verified}");
+
+        db.set_admin_key(
+            &CriticalWrite::begin(),
+            anthropic,
+            &Secret::new("sk-ant-admin01-test".into()),
+        )?;
+        let version = db.version(anthropic)?;
+        db.put_snapshot(
+            anthropic,
+            version,
+            now - 7 * 24 * 60 * 60,
+            &serde_json::json!({
+                "resources": {
+                    "platformCredits": {"baseline_available_minor": 1000.0}
+                }
+            }),
+        )?;
+        let admin = guidance().await?;
+        assert!(
+            admin.contains("through the Admin API or the isolated browser profile"),
+            "{admin}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 fn seed_initial_set_email_accounts(
     db_path: &std::path::Path,
     vault: Arc<dyn jackin_usage::accounts::CredentialVault>,

@@ -1197,20 +1197,7 @@ impl OwnedLogin {
         let Some(db) = self.open_read_only_registry()? else {
             return Ok((BTreeMap::new(), BTreeSet::new()));
         };
-        let admin_ids = db.admin_key_account_ids()?;
-        let ready_admin = db
-            .snapshots()?
-            .iter()
-            .filter_map(|(row, _, value)| {
-                let snapshot = value.as_ref()?;
-                let has_baseline =
-                    snapshot["resources"]["platformCredits"]["baseline_available_minor"]
-                        .as_f64()
-                        .is_some();
-                (ids.contains(&row.id) && admin_ids.contains(&row.id) && has_baseline)
-                    .then_some(row.id)
-            })
-            .collect();
+        let ready_admin = admin_ready_ids(&db, ids)?;
         let mut held = BTreeMap::new();
         for &id in ids {
             if let Some(failure) = db.failure(id)?
@@ -1261,16 +1248,15 @@ impl OwnedLogin {
                         Ok(Some(SkipReason::RateLimitHold { retry_at }))
                     },
                 );
-            } else if admin_ready.contains(&account.id) {
-                admin_accounts.push(account);
-            } else if !manual {
-                outcomes.insert(account.id, Ok(Some(SkipReason::BrowserOnDemandOnly)));
-            } else if account.provider == UsageProvider::AnthropicPlatform
-                || crate::profile_capture::profile_ready(self.database(), account.id)
-            {
-                profile_accounts.push(account);
             } else {
-                dispatch_accounts.push(account);
+                match browser_path(self.database(), &account, &admin_ready) {
+                    RefreshPath::AdminApi => admin_accounts.push(account),
+                    _ if !manual => {
+                        outcomes.insert(account.id, Ok(Some(SkipReason::BrowserOnDemandOnly)));
+                    }
+                    RefreshPath::Profile => profile_accounts.push(account),
+                    RefreshPath::Extension => dispatch_accounts.push(account),
+                }
             }
         }
         for account in admin_accounts {
@@ -1924,7 +1910,55 @@ fn persist_discovered_identity(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+fn admin_ready_ids(db: &AccountRegistry, ids: &[Uuid]) -> Result<BTreeSet<Uuid>, ConnectionError> {
+    let admin_ids = db.admin_key_account_ids()?;
+    Ok(db
+        .snapshots()?
+        .iter()
+        .filter_map(|(row, _, value)| {
+            let snapshot = value.as_ref()?;
+            let has_baseline = snapshot["resources"]["platformCredits"]["baseline_available_minor"]
+                .as_f64()
+                .is_some();
+            (ids.contains(&row.id) && admin_ids.contains(&row.id) && has_baseline).then_some(row.id)
+        })
+        .collect())
+}
+
+fn browser_path(
+    database: &Path,
+    account: &ConnectedAccount,
+    admin_ready: &BTreeSet<Uuid>,
+) -> RefreshPath {
+    if admin_ready.contains(&account.id) {
+        RefreshPath::AdminApi
+    } else if account.provider == UsageProvider::AnthropicPlatform
+        || crate::profile_capture::profile_ready(database, account.id)
+    {
+        RefreshPath::Profile
+    } else {
+        RefreshPath::Extension
+    }
+}
+
+pub fn browser_refresh_paths(
+    db: &AccountRegistry,
+    database: &Path,
+    accounts: &[ConnectedAccount],
+) -> Result<BTreeMap<Uuid, RefreshPath>, ConnectionError> {
+    let browser: Vec<&ConnectedAccount> = accounts
+        .iter()
+        .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
+        .collect();
+    let ids: Vec<Uuid> = browser.iter().map(|account| account.id).collect();
+    let admin_ready = admin_ready_ids(db, &ids)?;
+    Ok(browser
+        .into_iter()
+        .map(|account| (account.id, browser_path(database, account, &admin_ready)))
+        .collect())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RefreshPath {
     AdminApi,
     Profile,

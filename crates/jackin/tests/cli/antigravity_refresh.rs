@@ -1525,7 +1525,7 @@ async fn run_live_browser_case(cols: u16, rows: u16) -> Result<(), Failure> {
             .live_frames()
             .iter()
             .flatten()
-            .any(|line| line.contains("Browser capture")),
+            .any(|line| line.contains("Browser capture · waiting")),
         "{:?}",
         recorder.live_frames()
     );

@@ -28,7 +28,8 @@ use jackin_usage::accounts::{AccountRegistry, ConnectedAccount, UsageProvider};
 use jackin_usage::browser_bridge::{install_native_messaging_hosts, run_browser_bridge_host};
 use jackin_usage::dashboard::DashboardMemory;
 use jackin_usage::onboarding::{
-    LoginError, LoginPrompt, OwnedLogin, RefreshPath, RefreshTrigger, open_browser,
+    LoginError, LoginPrompt, OwnedLogin, RefreshPath, RefreshTrigger, browser_refresh_paths,
+    open_browser,
 };
 use jackin_usage::state::AcquisitionMode;
 use jackin_usage::view::{self, Ctx, ViewFilter};
@@ -1334,7 +1335,9 @@ impl RefreshRun<'_> {
         }
         let before = browser_snapshot_state(self.db, &browser_ids(accounts)).map_err(failure)?;
         if let Some(live) = self.output.live() {
-            live.start_browser(accounts.len());
+            let paths =
+                browser_refresh_paths(self.db, self.owned.database(), accounts).map_err(failure)?;
+            live.start_browser(accounts.len(), &paths.into_values().collect());
         }
         let work =
             self.owned
