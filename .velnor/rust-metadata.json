@@ -2391,6 +2391,16 @@
               "requires_features": false
             },
             {
+              "name": "anthropic_platform",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage/tests/anthropic_platform.rs",
+              "requires_features": false
+            },
+            {
               "name": "antigravity_statusline",
               "kinds": [
                 "test"
@@ -3307,6 +3317,16 @@
               "requires_features": false
             },
             {
+              "name": "credit_source",
+              "kinds": [
+                "test"
+              ],
+              "tests": true,
+              "doctest": false,
+              "source": "crates/usage/jackin-usage-client/tests/credit_source.rs",
+              "requires_features": false
+            },
+            {
               "name": "decode",
               "kinds": [
                 "test"
@@ -3615,5 +3635,5 @@
     "crates/usage/jackin-usage/Cargo.toml": "e0ac4eea10b0326abc49ed4313bc0243ce27325e0a0208a5f4b19d949328d192",
     "crates/xtask/Cargo.toml": "e217101d9818122d7dd6056ad57f3d644b213c7c1dcc048125f68957624dcb6d"
   },
-  "layout": "f9f87585bb53c65a8134a880fd49a4dfc3918b78df39a13e8f3e9125564247d4"
+  "layout": "7eba5be72702b8cb2664c1a741ac448d4c737d231bfb11809bc13972b740db5b"
 }
