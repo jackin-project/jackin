@@ -245,12 +245,51 @@ pub(crate) async fn fetch_daily_spend(
     ))
 }
 
+fn capture_day_bounds(captured_at: i64) -> (i64, i64) {
+    let start = captured_at - captured_at.rem_euclid(DAY_SECS);
+    (start, start + DAY_SECS)
+}
+
+fn on_capture_day(starting_at: i64, captured_at: i64) -> bool {
+    let (start, end) = capture_day_bounds(captured_at);
+    starting_at >= start && starting_at < end
+}
+
+pub(crate) fn capture_day_spend(days: &[DailySpend], captured_at: i64) -> Option<f64> {
+    let mut total = 0.0_f64;
+    for day in days {
+        if on_capture_day(day.starting_at, captured_at) {
+            total = credits::checked_add_finite(total, day.minor)?;
+        }
+    }
+    Some(total)
+}
+
+pub(crate) fn record_baseline_spend(
+    snapshot: &Value,
+    days: &[DailySpend],
+    captured_at: i64,
+) -> Option<Value> {
+    let mut updated = snapshot.clone();
+    let resource = updated.pointer_mut("/resources/platformCredits")?;
+    let total = capture_day_spend(days, captured_at)?;
+    resource["baseline_spend_minor"] = json!(total);
+    Some(updated)
+}
+
 pub(crate) fn apply_spend_delta(snapshot: &Value, days: &[DailySpend], now: i64) -> Option<Value> {
     let mut updated = snapshot.clone();
     let resource = updated.pointer_mut("/resources/platformCredits")?;
     let baseline = resource["baseline_available_minor"]
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.0)?;
+    let captured_at = resource["captured_at"]
+        .as_i64()
+        .or_else(|| snapshot["captured_at"].as_i64())?;
+    let baseline_spend = resource["baseline_spend_minor"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(0.0);
     let mut parts: Vec<(i64, f64)> = resource["baseline_credit_parts"]
         .as_array()
         .into_iter()
@@ -266,8 +305,13 @@ pub(crate) fn apply_spend_delta(snapshot: &Value, days: &[DailySpend], now: i64)
     parts.sort_by_key(|(at, _)| *at);
     let mut spend = 0.0_f64;
     for day in days {
-        spend = credits::checked_add_finite(spend, day.minor)?;
-        let mut to_drain = day.minor;
+        let day_spend = if on_capture_day(day.starting_at, captured_at) {
+            (day.minor - baseline_spend).max(0.0)
+        } else {
+            day.minor
+        };
+        spend = credits::checked_add_finite(spend, day_spend)?;
+        let mut to_drain = day_spend;
         for (at, left) in &mut parts {
             if *at > day.starting_at {
                 let drained = left.min(to_drain);

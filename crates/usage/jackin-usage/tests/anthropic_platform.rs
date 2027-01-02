@@ -5,7 +5,7 @@ use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{
-    Arc,
+    Arc, Condvar, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -249,7 +249,11 @@ async fn spawn_http_server(
                     .unwrap_or("/")
                     .to_owned();
                 let headers_part = req.as_ref().to_owned();
-                let (status, headers, body) = handler(path, headers_part);
+                let Ok((status, headers, body)) =
+                    tokio::task::spawn_blocking(move || handler(path, headers_part)).await
+                else {
+                    return;
+                };
                 let reason = match status {
                     200 => "OK",
                     401 => "Unauthorized",
@@ -366,11 +370,7 @@ fn anthropic_platform_canonicalizes_identities_and_rejects_invalid_ones() -> Res
     Ok(())
 }
 
-#[test]
-fn anthropic_platform_links_matching_primary_org_without_double_counting_balances() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("usage/accounts.sqlite3");
-    let mut db = registry(&path)?;
+fn seed_linked_accounts(db: &mut AccountRegistry) -> Result<(Uuid, Uuid, Uuid)> {
     let write = CriticalWrite::begin();
     let secret = SecretBytes::new(b"claude-token".to_vec());
     let claude_id = db.add_with_snapshot(
@@ -441,6 +441,38 @@ fn anthropic_platform_links_matching_primary_org_without_double_counting_balance
         None,
     )?;
     db.put_snapshot(platform_id, db.version(platform_id)?, NOW, &platform_snap)?;
+    Ok((claude_id, other_claude_id, platform_id))
+}
+
+fn snapshot_maps(
+    bundle: &jackin_usage::accounts::SnapshotBundle,
+) -> std::collections::BTreeMap<Uuid, (Option<i64>, &Value)> {
+    bundle
+        .entries
+        .iter()
+        .filter_map(|((account, fetched, payload), _)| {
+            payload
+                .as_ref()
+                .map(|value| (account.id, (*fetched, value)))
+        })
+        .collect()
+}
+
+fn authorized_link_accounts(
+    bundle: &jackin_usage::accounts::SnapshotBundle,
+) -> Vec<(Uuid, UsageProvider)> {
+    bundle
+        .authorized(&ViewFilter::default())
+        .map(|(_, ((account, _, _), _))| (account.id, account.provider))
+        .collect()
+}
+
+#[test]
+fn anthropic_platform_links_matching_primary_org_without_double_counting_balances() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let mut db = registry(&path)?;
+    let (claude_id, other_claude_id, platform_id) = seed_linked_accounts(&mut db)?;
     let view = view::build(&db, &ViewFilter::default(), Timestamp(NOW), 0)?;
     let balance_rows = view::balance_rows(&view);
     assert_eq!(balance_rows.len(), 1);
@@ -476,14 +508,15 @@ fn anthropic_platform_links_matching_primary_org_without_double_counting_balance
             export_account(account, *fetched, payload.as_ref(), LastOutcome::Ok, NOW)
         })
         .collect();
-    let raw_snaps = bundle
-        .entries
-        .iter()
-        .filter_map(|((account, fetched, payload), _)| {
-            payload.as_ref().map(|v| (account.id, (*fetched, v)))
-        })
-        .collect();
-    apply_anthropic_credit_links(&mut exported, &bundle.identities, &raw_snaps, NOW);
+    let raw_snaps = snapshot_maps(&bundle);
+    let link_accounts = authorized_link_accounts(&bundle);
+    apply_anthropic_credit_links(
+        &mut exported,
+        &bundle.identities,
+        &raw_snaps,
+        &link_accounts,
+        NOW,
+    );
     let claude_export = exported
         .iter()
         .find(|entry| entry.account.id == claude_id)
@@ -512,6 +545,52 @@ fn anthropic_platform_links_matching_primary_org_without_double_counting_balance
             .as_ref()
             .and_then(|u| u["subscription_api_credit"]["linked"].as_bool())
             .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn claude_provider_filter_keeps_anthropic_credit_links() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let mut db = registry(&path)?;
+    let (claude_id, _, _) = seed_linked_accounts(&mut db)?;
+    let filter = ViewFilter {
+        provider: Some(UsageProvider::Claude),
+        ..ViewFilter::default()
+    };
+    let filtered = view::build(&db, &filter, Timestamp(NOW), 0)?;
+    let (_, filtered_claude) = filtered
+        .account(claude_id)
+        .ok_or("missing filtered claude")?;
+    assert!(filtered_claude.notes.iter().any(|note| matches!(
+        note,
+        Note::SubscriptionCredit {
+            linked: true,
+            remaining_usd: Some(rem),
+            ..
+        } if (*rem - 200.0).abs() < 1e-6
+    )));
+    let bundle = db.snapshot_bundle()?;
+    let mut filtered_export: Vec<_> = bundle
+        .selected(&filter)
+        .map(|(_, ((account, fetched, payload), _))| {
+            export_account(account, *fetched, payload.as_ref(), LastOutcome::Ok, NOW)
+        })
+        .collect();
+    apply_anthropic_credit_links(
+        &mut filtered_export,
+        &bundle.identities,
+        &snapshot_maps(&bundle),
+        &authorized_link_accounts(&bundle),
+        NOW,
+    );
+    assert_eq!(
+        filtered_export[0]
+            .usage
+            .as_ref()
+            .and_then(|u| u["subscription_api_credit"]["linked"].as_bool()),
+        Some(true)
     );
     Ok(())
 }
@@ -559,6 +638,14 @@ fn extract_anthropic_dom_needs_an_observed_org_and_dated_grants() -> Result<()> 
         assert_eq!(payload["balance"]["available_minor"], 0.0);
         assert_eq!(payload["grants_verified"], verified);
     }
+    let loading = PageSnapshot {
+        url: ANTHROPIC_BILLING.to_owned(),
+        text: Some("Credit balance\nLoading…".to_owned()),
+    };
+    assert_eq!(
+        extract_anthropic_platform(ORG_UUID, &loading, &seen, NOW),
+        ExtractOutcome::Pending
+    );
     Ok(())
 }
 
@@ -841,12 +928,14 @@ fn today() -> String {
 
 async fn spawn_admin_servers(
     mode: Arc<AtomicUsize>,
+    spend: Arc<AtomicUsize>,
 ) -> Result<(
     String,
     String,
     tokio::task::JoinHandle<()>,
     tokio::task::JoinHandle<()>,
 )> {
+    let anthropic_spend = Arc::clone(&spend);
     let (anthropic_base, server_a) = spawn_http_server(move |path, req| {
         let current = mode.load(Ordering::SeqCst);
         if current == 1 {
@@ -866,12 +955,13 @@ async fn spawn_admin_servers(
             req.to_ascii_lowercase()
                 .contains("x-api-key: sk-ant-admin-test")
         );
+        let live = anthropic_spend.load(Ordering::SeqCst) != 0;
         if path.contains("page=p2") {
             (
                 200,
                 vec![],
                 json!({
-                    "data": [{"starting_at": today(), "results": [{"amount": "1000.00", "currency": "USD"}]}],
+                    "data": [{"starting_at": today(), "results": [{"amount": if live { "1000.00" } else { "0.00" }, "currency": "USD"}]}],
                     "has_more": false
                 })
                 .to_string(),
@@ -881,7 +971,7 @@ async fn spawn_admin_servers(
                 200,
                 vec![],
                 json!({
-                    "data": [{"starting_at": today(), "results": [{"amount": "5000.00", "currency": "USD"}]}],
+                    "data": [{"starting_at": today(), "results": [{"amount": if live { "5000.00" } else { "0.00" }, "currency": "USD"}]}],
                     "has_more": true,
                     "next_page": "p2"
                 })
@@ -890,17 +980,19 @@ async fn spawn_admin_servers(
         }
     })
     .await?;
+    let openai_spend = Arc::clone(&spend);
     let (openai_base, server_o) = spawn_http_server(move |path, req| {
         assert!(
             req.to_ascii_lowercase()
                 .contains("authorization: bearer sk-admin-test")
         );
+        let live = openai_spend.load(Ordering::SeqCst) != 0;
         if path.contains("page=o2") {
             (
                 200,
                 vec![],
                 json!({
-                    "data": [{"start_time": NOW, "results": [{"amount": {"value": 12.5, "currency": "usd"}}]}],
+                    "data": [{"start_time": NOW, "results": [{"amount": {"value": if live { 12.5 } else { 0.0 }, "currency": "usd"}}]}],
                     "has_more": false
                 })
                 .to_string(),
@@ -910,7 +1002,7 @@ async fn spawn_admin_servers(
                 200,
                 vec![],
                 json!({
-                    "data": [{"start_time": NOW, "results": [{"amount": {"value": 25.0, "currency": "usd"}}]}],
+                    "data": [{"start_time": NOW, "results": [{"amount": {"value": if live { 25.0 } else { 0.0 }, "currency": "usd"}}]}],
                     "has_more": true,
                     "next_page": "o2"
                 })
@@ -1083,8 +1175,9 @@ async fn seed_admin_accounts(service: &OwnedLogin, t1: i64, t2: i64) -> Result<(
 async fn admin_api_drains_fifo_idempotently_with_zero_browser_calls_and_keeps_snapshot_on_errors()
 -> Result<()> {
     let mode = Arc::new(AtomicUsize::new(0));
+    let spend = Arc::new(AtomicUsize::new(0));
     let (anthropic_base, openai_base, server_a, server_o) =
-        spawn_admin_servers(Arc::clone(&mode)).await?;
+        spawn_admin_servers(Arc::clone(&mode), Arc::clone(&spend)).await?;
 
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("usage/accounts.sqlite3");
@@ -1103,6 +1196,7 @@ async fn admin_api_drains_fifo_idempotently_with_zero_browser_calls_and_keeps_sn
     let t1 = NOW + 5 * DAY;
     let t2 = NOW + 20 * DAY;
     let (anthropic_id, openai_id, no_key_id) = seed_admin_accounts(&service, t1, t2).await?;
+    spend.store(1, Ordering::SeqCst);
 
     let accounts = registry(&path)?.list()?;
     let cancel = CancellationToken::new();
@@ -1455,7 +1549,7 @@ async fn spend_drains_a_grant_only_before_it_lapses_and_unused_credit_leaves_the
         assert_eq!(resource["available"], 13000.0);
         assert_eq!(
             resource["expired_parts"],
-            json!([{"available": 4000.0, "expires_at": lapses}])
+            json!([{"available": 5000.0, "expires_at": lapses}])
         );
     }
     assert!(shown(NOW)?.contains("130"), "{}", shown(NOW)?);
@@ -1633,6 +1727,243 @@ async fn a_refused_admin_key_falls_back_to_the_profile_only_on_manual_refresh() 
         .await;
     assert!(matches!(results.get(&openai), Some(Err(_))));
     assert_eq!(test.runner.seen().len(), calls);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn same_day_pre_capture_spend_does_not_drain_the_browser_baseline() -> Result<()> {
+    let spend = Arc::new(AtomicUsize::new(1000));
+    let served = Arc::clone(&spend);
+    let (base, server) = spawn_http_server(move |_, _| {
+        let cents = served.load(Ordering::SeqCst);
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"starting_at": today(), "results": [{"amount": format!("{cents}.00"), "currency": "USD"}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    let after_import = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        after_import["resources"]["platformCredits"]["available"],
+        20000.0
+    );
+    assert_eq!(
+        after_import["resources"]["platformCredits"]["baseline_spend_minor"],
+        1000.0
+    );
+    let account = registry(&test.path)?.list()?;
+    let cancel = CancellationToken::new();
+    let results = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
+    let after_refresh = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        after_refresh["resources"]["platformCredits"]["available"],
+        20000.0
+    );
+    spend.store(1500, Ordering::SeqCst);
+    let later = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(matches!(later.get(&id), Some(Ok(None))));
+    let drained = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        drained["resources"]["platformCredits"]["available"],
+        19500.0
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn admin_refresh_does_not_overwrite_a_concurrent_baseline_capture() -> Result<()> {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::clone(&seen);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let hold = Arc::clone(&gate);
+    let (base, server) = spawn_http_server(move |_, _| {
+        if entered.fetch_add(1, Ordering::SeqCst) > 0 {
+            let (lock, ready) = hold.as_ref();
+            let mut released = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !*released {
+                released = ready
+                    .wait(released)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"starting_at": today(), "results": [{"amount": "0.00", "currency": "USD"}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    let account = registry(&test.path)?.list()?;
+    let service = test.service.clone();
+    let refresh = tokio::spawn(async move {
+        service
+            .refresh_browser_accounts(&account, RefreshTrigger::Manual, &CancellationToken::new())
+            .await
+    });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while seen.load(Ordering::SeqCst) < 2 {
+        if tokio::time::Instant::now() > deadline {
+            return Err("admin refresh did not reach the cost report".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let import_service = test.service.clone();
+    let import = tokio::spawn(async move {
+        import_service
+            .import_browser_snapshot(
+                id,
+                &anthropic_snapshot(
+                    ORG_UUID,
+                    NOW,
+                    30000,
+                    json!([{"available": 30000.0, "expires_at": NOW + 20 * DAY}]),
+                ),
+            )
+            .await
+    });
+    let path = test.path.clone();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let baseline =
+            stored_snapshot(&path, id)?["resources"]["platformCredits"]["baseline_available_minor"]
+                .as_f64();
+        if baseline == Some(30000.0) {
+            break;
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err("concurrent capture did not store the new baseline".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    {
+        let (lock, ready) = gate.as_ref();
+        let mut released = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *released = true;
+        ready.notify_all();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), import)
+        .await
+        .map_err(|_| "concurrent capture import hung")???;
+    let refresh_result = tokio::time::timeout(std::time::Duration::from_secs(5), refresh)
+        .await
+        .map_err(|_| "admin refresh hung")??;
+    assert!(matches!(refresh_result.get(&id), Some(Err(_))));
+    let snapshot = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        snapshot["resources"]["platformCredits"]["baseline_available_minor"],
+        30000.0
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_openai_capture_stays_on_the_extension_path() -> Result<()> {
+    let (base, server) = spawn_http_server(move |_, _| {
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"start_time": NOW, "results": [{"amount": {"value": 0.0, "currency": "usd"}}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_openai_billing_base(base))?;
+    let id = admin_account(&test, UsageProvider::OpenAiPlatform, "org-openai-test").await?;
+    let before = stored_snapshot(&test.path, id)?;
+    let Err(error) = test
+        .service
+        .capture_browser_account(id, None, &CancellationToken::new())
+        .await
+    else {
+        return Err("expected explicit capture to require the extension".into());
+    };
+    assert!(error.to_string().contains("extension"), "{error}");
+    assert_eq!(stored_snapshot(&test.path, id)?, before);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacing_an_admin_key_clears_the_authentication_hold() -> Result<()> {
+    let status = Arc::new(AtomicUsize::new(401));
+    let served = Arc::clone(&status);
+    let (base, server) = spawn_http_server(move |_, req| {
+        if served.load(Ordering::SeqCst) == 401 {
+            return (401, vec![], json!({"error": "unauthorized"}).to_string());
+        }
+        assert!(
+            req.to_ascii_lowercase()
+                .contains("x-api-key: sk-ant-admin-replaced")
+        );
+        (
+            200,
+            vec![],
+            json!({
+                "data": [{"starting_at": today(), "results": [{"amount": "0.00", "currency": "USD"}]}],
+                "has_more": false
+            })
+            .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    let account = registry(&test.path)?.list()?;
+    let cancel = CancellationToken::new();
+    test.service
+        .refresh_browser_accounts(&account, RefreshTrigger::Scheduled, &cancel)
+        .await;
+    assert_eq!(
+        registry(&test.path)?
+            .failure(id)?
+            .ok_or("missing failure")?
+            .kind,
+        FailureKind::Authentication
+    );
+    test.service
+        .with_registry(move |mut db| {
+            db.set_admin_key(
+                &CriticalWrite::begin(),
+                id,
+                &Secret::new("sk-ant-admin-replaced".to_owned()),
+            )
+        })
+        .await?;
+    assert!(registry(&test.path)?.failure(id)?.is_none());
+    status.store(200, Ordering::SeqCst);
+    let results = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Scheduled, &cancel)
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
     server.abort();
     Ok(())
 }

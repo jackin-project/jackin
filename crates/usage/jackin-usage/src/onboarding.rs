@@ -1102,14 +1102,30 @@ impl OwnedLogin {
         };
         match result {
             Ok(days) => {
+                let expected = snapshot.clone();
+                let snapshot = if snapshot["resources"]["platformCredits"]["baseline_spend_minor"]
+                    .as_f64()
+                    .is_none()
+                {
+                    crate::admin_api::record_baseline_spend(&snapshot, &days, baseline_at)
+                        .ok_or_else(|| {
+                            LoginError::Capture(
+                                "could not record Admin API spend at browser baseline".to_owned(),
+                            )
+                        })?
+                } else {
+                    snapshot
+                };
                 let updated = crate::admin_api::apply_spend_delta(&snapshot, &days, now)
                     .ok_or_else(|| {
                         LoginError::Capture(
                             "could not apply Admin API spend delta to browser baseline".to_owned(),
                         )
                     })?;
-                self.with_registry(move |db| db.put_snapshot(id, version, now, &updated))
-                    .await?;
+                self.with_registry(move |db| {
+                    db.put_snapshot_if_unchanged(id, version, &expected, now, &updated)
+                })
+                .await?;
                 Ok(None)
             }
             Err(provider_err) => {
@@ -1165,10 +1181,11 @@ impl OwnedLogin {
                 .await;
         }
         let mut outcomes = self
-            .refresh_browser_accounts(
+            .refresh_browser_accounts_with(
                 std::slice::from_ref(&account),
                 RefreshTrigger::Manual,
                 cancel,
+                true,
             )
             .await;
         if cancel.is_cancelled() {
@@ -1215,6 +1232,17 @@ impl OwnedLogin {
         trigger: RefreshTrigger,
         cancel: &CancellationToken,
     ) -> BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
+        self.refresh_browser_accounts_with(accounts, trigger, cancel, false)
+            .await
+    }
+
+    async fn refresh_browser_accounts_with(
+        &self,
+        accounts: &[ConnectedAccount],
+        trigger: RefreshTrigger,
+        cancel: &CancellationToken,
+        force_browser: bool,
+    ) -> BTreeMap<Uuid, Result<Option<SkipReason>, LoginError>> {
         let browser_accounts: Vec<_> = accounts
             .iter()
             .filter(|account| account.acquisition == AcquisitionMode::BrowserCapture)
@@ -1249,7 +1277,7 @@ impl OwnedLogin {
                     },
                 );
             } else {
-                match browser_path(self.database(), &account, &admin_ready) {
+                match browser_path(self.database(), &account, &admin_ready, force_browser) {
                     RefreshPath::AdminApi => admin_accounts.push(account),
                     _ if !manual => {
                         outcomes.insert(account.id, Ok(Some(SkipReason::BrowserOnDemandOnly)));
@@ -1304,6 +1332,11 @@ impl OwnedLogin {
             .await;
         let bridge_outcomes = owned.refresh_via_bridge(&dispatch_accounts, cancel).await;
         outcomes.extend(bridge_outcomes);
+        for account in &dispatch_accounts {
+            if matches!(outcomes.get(&account.id), Some(Ok(None))) {
+                self.record_capture_spend(account.id).await;
+            }
+        }
         let Ok(revisions) = revisions else {
             return outcomes;
         };
@@ -1452,7 +1485,10 @@ impl OwnedLogin {
             })
             .await;
         match result {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.record_capture_spend(id).await;
+                Ok(())
+            }
             Err(LoginError::Store(ConnectionError::Invalid)) => Err(LoginError::Capture(
                 captured
                     .lock()
@@ -1462,6 +1498,72 @@ impl OwnedLogin {
             )),
             Err(other) => Err(other),
         }
+    }
+
+    async fn record_capture_spend(&self, id: Uuid) {
+        let loaded = self
+            .with_registry(move |db| {
+                let account = db
+                    .list()?
+                    .into_iter()
+                    .find(|row| row.id == id)
+                    .ok_or(ConnectionError::Changed)?;
+                let key = db.admin_key(id)?;
+                let version = db.version(id)?;
+                let stored = db.snapshots()?.into_iter().find(|(row, _, _)| row.id == id);
+                let fetched_at = stored.as_ref().and_then(|(_, fetched, _)| *fetched);
+                let snapshot = stored.and_then(|(_, _, value)| value);
+                Ok((account.provider, key, version, fetched_at, snapshot))
+            })
+            .await;
+        let Ok((provider, Some(key_bytes), version, Some(fetched_at), Some(snapshot))) = loaded
+        else {
+            return;
+        };
+        if !matches!(
+            provider,
+            UsageProvider::AnthropicPlatform | UsageProvider::OpenAiPlatform
+        ) {
+            return;
+        }
+        let resource = &snapshot["resources"]["platformCredits"];
+        if resource["baseline_spend_minor"].as_f64().is_some() {
+            return;
+        }
+        let Some(captured_at) = resource["captured_at"]
+            .as_i64()
+            .or_else(|| snapshot["captured_at"].as_i64())
+        else {
+            return;
+        };
+        let Ok(key_str) = std::str::from_utf8(key_bytes.expose()) else {
+            return;
+        };
+        let key = Secret::new(key_str.to_owned());
+        let Ok(http) = self.admin_http(provider).await else {
+            return;
+        };
+        let currency = resource["currency"]
+            .as_str()
+            .unwrap_or("USD")
+            .to_ascii_uppercase();
+        let now = self.clock.now().0;
+        let Ok(days) =
+            crate::admin_api::fetch_daily_spend(provider, &http, &key, &currency, captured_at, now)
+                .await
+        else {
+            return;
+        };
+        let Some(updated) = crate::admin_api::record_baseline_spend(&snapshot, &days, captured_at)
+        else {
+            return;
+        };
+        let expected = snapshot;
+        let _written = self
+            .with_registry(move |db| {
+                db.put_snapshot_if_unchanged(id, version, &expected, fetched_at, &updated)
+            })
+            .await;
     }
 
     pub async fn refresh(
@@ -1929,8 +2031,9 @@ fn browser_path(
     database: &Path,
     account: &ConnectedAccount,
     admin_ready: &BTreeSet<Uuid>,
+    force_browser: bool,
 ) -> RefreshPath {
-    if admin_ready.contains(&account.id) {
+    if !force_browser && admin_ready.contains(&account.id) {
         RefreshPath::AdminApi
     } else if account.provider == UsageProvider::AnthropicPlatform
         || crate::profile_capture::profile_ready(database, account.id)
@@ -1954,7 +2057,12 @@ pub fn browser_refresh_paths(
     let admin_ready = admin_ready_ids(db, &ids)?;
     Ok(browser
         .into_iter()
-        .map(|account| (account.id, browser_path(database, account, &admin_ready)))
+        .map(|account| {
+            (
+                account.id,
+                browser_path(database, account, &admin_ready, false),
+            )
+        })
         .collect())
 }
 

@@ -694,17 +694,17 @@ pub fn apply_anthropic_credit_links(
     accounts: &mut [AccountExport],
     identities: &std::collections::BTreeMap<Uuid, String>,
     snapshots: &std::collections::BTreeMap<Uuid, (Option<i64>, &Value)>,
+    link_accounts: &[(Uuid, UsageProvider)],
     now: i64,
 ) {
     let mut anthropic_by_org: std::collections::BTreeMap<String, Vec<Uuid>> =
         std::collections::BTreeMap::new();
     let mut claude_org_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
-    for entry in accounts.iter() {
-        let id = entry.account.id;
+    for &(id, provider) in link_accounts {
         let identity = identities.get(&id).map(String::as_str);
         let payload = snapshots.get(&id).map(|(_, value)| *value);
-        match entry.account.provider {
+        match provider {
             UsageProvider::AnthropicPlatform => {
                 if let Some(org) = identity.and_then(credits::canonical_uuid) {
                     anthropic_by_org.entry(org).or_default().push(id);

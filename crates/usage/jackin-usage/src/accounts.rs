@@ -217,6 +217,16 @@ impl SnapshotBundle {
             .enumerate()
             .filter(|(_, ((account, _, _), _))| filter.admits(account))
     }
+
+    pub fn authorized<'a>(
+        &'a self,
+        filter: &'a ViewFilter,
+    ) -> impl Iterator<Item = (usize, &'a (StoredSnapshot, Option<RefreshFailure>))> + 'a {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, ((account, _, _), _))| filter.admits_organization(account))
+    }
 }
 
 impl AccountRegistry {
@@ -1037,6 +1047,12 @@ impl AccountRegistry {
                 "INSERT OR REPLACE INTO admin_keys(account_id, slot) VALUES (?1, ?2)",
                 params![id.to_string(), slot.to_string()],
             )?;
+            let kind = serde_json::to_string(&FailureKind::Authentication)
+                .map_err(|_| ConnectionError::Changed)?;
+            tx.execute(
+                "DELETE FROM refresh_failures WHERE id=?1 AND kind=?2",
+                params![id.to_string(), kind],
+            )?;
             Ok(())
         })
         .map(|_| ())
@@ -1179,6 +1195,34 @@ impl AccountRegistry {
         payload: &Value,
     ) -> Result<(), ConnectionError> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        write_snapshot(&tx, id, expected, fetched_at, payload)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn put_snapshot_if_unchanged(
+        &self,
+        id: Uuid,
+        expected: CredentialVersion,
+        expected_snapshot: &Value,
+        fetched_at: i64,
+        payload: &Value,
+    ) -> Result<(), ConnectionError> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let current: Option<Option<String>> = tx
+            .query_row(
+                "SELECT snapshot FROM accounts WHERE id=?1 AND slot=?2",
+                params![id.to_string(), expected.0.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current = current
+            .flatten()
+            .map(|raw| serde_json::from_str::<Value>(&raw).map_err(|error| bad(0, error)))
+            .transpose()?;
+        if current.as_ref() != Some(expected_snapshot) {
+            return Err(ConnectionError::Changed);
+        }
         write_snapshot(&tx, id, expected, fetched_at, payload)?;
         tx.commit()?;
         Ok(())

@@ -1337,6 +1337,9 @@ fn parse_anthropic_dom_text(expected_org: &str, text: &str, now: i64) -> Extract
     if !saw_billing_section {
         return ExtractOutcome::Pending;
     }
+    if cash_minor.is_none() && promo_available_minor.is_none() && promo_parts.is_empty() {
+        return ExtractOutcome::Pending;
+    }
     let currency = seen_currency.unwrap_or("USD");
     let active_promo_sum = promo_parts.iter().try_fold(0.0_f64, |sum, (_, amount)| {
         crate::credits::checked_add_finite(sum, *amount)

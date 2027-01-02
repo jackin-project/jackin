@@ -403,10 +403,15 @@ pub(super) fn emit(
                     .map(|value| (account.id, (*fetched_at, value)))
             })
             .collect();
+        let link_accounts: Vec<_> = bundle
+            .authorized(filter)
+            .map(|(_, ((account, _, _), _))| (account.id, account.provider))
+            .collect();
         jackin_usage::export::apply_anthropic_credit_links(
             &mut rows,
             &bundle.identities,
             &raw_snapshots,
+            &link_accounts,
             now.0,
         );
     }

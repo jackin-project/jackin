@@ -121,6 +121,7 @@ pub fn build_from_bundle(
     let mut view = assemble(
         &bundle.settings,
         &sources(bundle, filter),
+        &authorized_sources(bundle, filter),
         filter
             .organization
             .as_ref()
@@ -133,6 +134,7 @@ pub fn build_from_bundle(
             assemble(
                 &bundle.settings,
                 &sources(bundle, &ViewFilter::default()),
+                &authorized_sources(bundle, &ViewFilter::default()),
                 None,
                 now,
                 utc_offset_secs,
@@ -144,19 +146,53 @@ pub fn build_from_bundle(
     view
 }
 
+fn source_from(
+    bundle: &SnapshotBundle,
+    index: usize,
+    account: &ConnectedAccount,
+    fetched_at: Option<i64>,
+    payload: Option<&Value>,
+    failure: Option<&RefreshFailure>,
+) -> Source {
+    Source {
+        index,
+        identity: bundle.identities.get(&account.id).cloned(),
+        account: account.clone(),
+        fetched_at,
+        payload: payload.cloned(),
+        failure: failure.cloned(),
+    }
+}
+
 fn sources(bundle: &SnapshotBundle, filter: &ViewFilter) -> Vec<Source> {
     bundle
         .selected(filter)
-        .map(
-            |(index, ((account, fetched_at, payload), failure))| Source {
+        .map(|(index, ((account, fetched_at, payload), failure))| {
+            source_from(
+                bundle,
                 index,
-                identity: bundle.identities.get(&account.id).cloned(),
-                account: account.clone(),
-                fetched_at: *fetched_at,
-                payload: payload.clone(),
-                failure: failure.clone(),
-            },
-        )
+                account,
+                *fetched_at,
+                payload.as_ref(),
+                failure.as_ref(),
+            )
+        })
+        .collect()
+}
+
+fn authorized_sources(bundle: &SnapshotBundle, filter: &ViewFilter) -> Vec<Source> {
+    bundle
+        .authorized(filter)
+        .map(|(index, ((account, fetched_at, payload), failure))| {
+            source_from(
+                bundle,
+                index,
+                account,
+                *fetched_at,
+                payload.as_ref(),
+                failure.as_ref(),
+            )
+        })
         .collect()
 }
 
@@ -167,6 +203,7 @@ fn threshold(remaining_percent: u8) -> UsedFraction {
 fn assemble(
     settings: &DashboardSettings,
     sources: &[Source],
+    link_sources: &[Source],
     organization: Option<String>,
     now: Timestamp,
     utc_offset_secs: i32,
@@ -183,7 +220,7 @@ fn assemble(
         std::collections::BTreeMap::new();
     let mut claude_org_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
-    for source in sources {
+    for source in link_sources {
         match source.account.provider {
             UsageProvider::AnthropicPlatform => {
                 if let Some(org) = source
