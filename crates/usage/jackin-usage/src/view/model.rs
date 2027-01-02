@@ -156,6 +156,7 @@ pub enum Note {
         remaining_usd: Option<f64>,
         expires_at: Option<Timestamp>,
         credit_source: Option<String>,
+        read_at: Option<Timestamp>,
     },
     RemainingQuota {
         key: String,

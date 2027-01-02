@@ -842,7 +842,7 @@ fn public_resource(resource: &Value, fetched_at: Option<i64>, now: i64) -> Optio
         {
             reading["status"] = status.into();
         }
-        if let Some(credit_source @ ("profile" | "profile + admin API")) =
+        if let Some(credit_source @ ("profile" | crate::admin_api::ADMIN_CREDIT_SOURCE)) =
             resource["credit_source"].as_str()
         {
             reading["credit_source"] = credit_source.into();

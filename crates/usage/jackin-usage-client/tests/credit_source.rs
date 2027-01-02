@@ -30,7 +30,7 @@ fn credit_source_decodes_and_rejects_non_string_values() -> Result<(), ClientErr
                         "currency": "USD",
                         "available": 14000,
                         "exponent": 2,
-                        "credit_source": "profile + admin API"
+                        "credit_source": "profile + admin API estimate"
                     }
                 }
             }
@@ -55,7 +55,7 @@ fn credit_source_decodes_and_rejects_non_string_values() -> Result<(), ClientErr
     };
     assert_eq!(
         balance.credit_source.as_deref(),
-        Some("profile + admin API")
+        Some("profile + admin API estimate")
     );
 
     let invalid = serde_json::to_vec(&json!({

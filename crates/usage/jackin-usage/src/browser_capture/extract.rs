@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::accounts::UsageProvider;
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PageSnapshot {
     pub url: String,
@@ -51,6 +53,33 @@ fn parse_https_host(url: &str, expected_host: &str) -> Option<Url> {
             .host_str()
             .is_some_and(|host| host.eq_ignore_ascii_case(expected_host)))
     .then_some(parsed)
+}
+
+pub(crate) fn is_organization_request(url: &str) -> bool {
+    anthropic_console_url(url).is_some_and(|url| anthropic_org_from_path(&url).is_some())
+}
+
+pub(crate) fn is_billing_endpoint(provider: UsageProvider, url: &str, method: &str) -> bool {
+    match provider {
+        UsageProvider::AnthropicPlatform => {
+            method == "GET"
+                && anthropic_console_url(url).is_some_and(|url| {
+                    anthropic_org_from_path(&url)
+                        .is_some_and(|(_, suffix)| is_anthropic_credit_suffix(suffix))
+                })
+        }
+        UsageProvider::OpenAiPlatform => {
+            method == "GET"
+                && parse_https_host(url, "api.openai.com").is_some_and(|url| {
+                    is_openai_credit_grants(api_path(&url))
+                        || is_openai_data_sharing(api_path(&url))
+                })
+        }
+        UsageProvider::GoogleCloudBilling => {
+            Url::parse(url).is_ok_and(|url| google_credit_endpoint(&url, method).is_some())
+        }
+        _ => false,
+    }
 }
 
 pub fn detect_auth_or_challenge(page: &PageSnapshot) -> AuthGate {
@@ -144,18 +173,8 @@ fn ready(payload: &Value) -> ExtractOutcome {
     }
 }
 
-fn currency_exponent(currency: &str) -> u32 {
-    match currency.trim().to_ascii_uppercase().as_str() {
-        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "UGX" | "BIF" | "DJF" | "GNF" | "KMF" | "PYG"
-        | "RWF" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
-        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
-        _ => 2,
-    }
-}
-
 fn scale_to_minor(amount: f64, currency: &str) -> f64 {
-    let factor = 10_f64.powi(i32::try_from(currency_exponent(currency)).unwrap_or(2));
-    (amount * factor).round()
+    (amount * crate::credits::minor_scale(currency)).round()
 }
 
 fn clean_path(url: &Url) -> &str {
@@ -1113,6 +1132,10 @@ fn scan_money_tokens(line: &str) -> Result<Vec<ParsedMoney>, &'static str> {
     let bytes = line.as_bytes();
     let mut index = 0_usize;
     while index < bytes.len() {
+        if !line.is_char_boundary(index) {
+            index += 1;
+            continue;
+        }
         let negative_prefix = bytes[index] == b'-'
             && index + 1 < bytes.len()
             && matches!(bytes[index + 1], b'$' | 0xE2 | 0xC2);
@@ -1333,11 +1356,10 @@ fn parse_anthropic_dom_text(expected_org: &str, text: &str, now: i64) -> Extract
         .collect();
     let credit_parts = crate::credits::bound_raw_parts(raw_parts, now);
     let expires_at = promo_parts.iter().map(|(at, _)| *at).min();
-    let grants_verified = if available_minor == 0.0 || promo_total == 0.0 {
-        true
-    } else {
-        !saw_missing_grant_date && (active_promo_sum - promo_total).abs() <= 0.5
-    };
+    let grants_verified = !saw_missing_grant_date
+        && (available_minor == 0.0
+            || promo_total == 0.0
+            || (active_promo_sum - promo_total).abs() <= 0.5);
     let mut payload = json!({
         "source": "browser-snapshot",
         "identity": expected_org,
@@ -1400,8 +1422,24 @@ pub fn extract_anthropic_platform(
         }
         return parse_anthropic_json_response(&expected_org, response, now);
     }
+    let mut observed_expected = anthropic_org_from_path(&page_url).is_some();
+    for response in responses
+        .iter()
+        .filter(|response| (200..300).contains(&response.status))
+    {
+        let Some(url) = anthropic_console_url(&response.url) else {
+            continue;
+        };
+        let Some((org, _)) = anthropic_org_from_path(&url) else {
+            continue;
+        };
+        match crate::browser_capture::canonical_anthropic_org(org) {
+            Some(canonical) if canonical == expected_org => observed_expected = true,
+            _ => return mismatch(org),
+        }
+    }
     match page.text.as_deref() {
-        Some(text) => parse_anthropic_dom_text(&expected_org, text, now),
-        None => ExtractOutcome::Pending,
+        Some(text) if observed_expected => parse_anthropic_dom_text(&expected_org, text, now),
+        _ => ExtractOutcome::Pending,
     }
 }

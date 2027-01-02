@@ -1105,6 +1105,14 @@ impl AccountRegistry {
         if self.hub_link(id)?.is_some() {
             return Err(ConnectionError::HubManaged);
         }
+        let exists = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1)",
+            [id.to_string()],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if exists {
+            crate::profile_capture::remove_profile_dir(&self.directory, id)?;
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

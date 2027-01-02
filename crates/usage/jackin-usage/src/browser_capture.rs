@@ -17,7 +17,7 @@ pub fn canonical_anthropic_org(identity: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.len() > 128 || trimmed.contains('@') {
         return None;
     }
-    if let Ok(parsed) = uuid::Uuid::parse_str(trimmed) {
+    if let Ok(parsed) = uuid::Uuid::parse_str(trimmed.strip_prefix("org-").unwrap_or(trimmed)) {
         return Some(parsed.hyphenated().to_string());
     }
     let valid_org = trimmed.strip_prefix("org-").is_some_and(|suffix| {

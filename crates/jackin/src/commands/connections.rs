@@ -27,7 +27,9 @@ use jackin_usage::accounts::hubs::Hub;
 use jackin_usage::accounts::{AccountRegistry, ConnectedAccount, UsageProvider};
 use jackin_usage::browser_bridge::{install_native_messaging_hosts, run_browser_bridge_host};
 use jackin_usage::dashboard::DashboardMemory;
-use jackin_usage::onboarding::{LoginError, LoginPrompt, OwnedLogin, RefreshTrigger, open_browser};
+use jackin_usage::onboarding::{
+    LoginError, LoginPrompt, OwnedLogin, RefreshPath, RefreshTrigger, open_browser,
+};
 use jackin_usage::state::AcquisitionMode;
 use jackin_usage::view::{self, Ctx, ViewFilter};
 use jackin_usage::{LastOutcome, SkipReason};
@@ -280,6 +282,12 @@ pub(super) async fn account(
     let mut db = service(app)?.with_registry(Ok).await.map_err(failure)?;
     match command {
         UsageAccountCommand::Ls(_) | UsageAccountCommand::Connect { .. } => Ok(()),
+        UsageAccountCommand::ClearAdminKey { id } => {
+            if !db.list().map_err(failure)?.iter().any(|row| row.id == id) {
+                return Err(CommandError::Argument("unknown usage account".into()));
+            }
+            db.clear_admin_key(id).map_err(failure)
+        }
         UsageAccountCommand::SetAdminKey { id } => {
             let account = db
                 .list()
@@ -675,8 +683,27 @@ async fn browser_bridge(app: &mut App, args: BrowserBridgeArgs) -> Result<(), Co
 
 async fn login_profile(app: &mut App, account: Uuid) -> Result<(), CommandError> {
     let owned = service(app)?;
+    let terminal = app.terminal.as_mut().ok_or(CommandError::NoTerminal)?;
+    let _restore = terminal.enter_raw().map_err(CommandError::Terminal)?;
+    let io = &mut app.io;
+    let signed_in = async {
+        io.ask("Sign in in the opened browser window, then press Enter (Esc cancels): ");
+        loop {
+            match terminal.next_input().await {
+                TerminalInput::Closed => return false,
+                TerminalInput::Bytes(bytes) if bytes.iter().any(|b| matches!(b, 3 | 4 | 27)) => {
+                    return false;
+                }
+                TerminalInput::Bytes(bytes) if bytes.iter().any(|b| matches!(b, 10 | 13)) => {
+                    io.ask("\r\n");
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    };
     owned
-        .login_browser_account(account, &app.cancel)
+        .login_browser_account(account, signed_in, &app.cancel)
         .await
         .map_err(|error| {
             if matches!(error, LoginError::Cancelled) {
@@ -691,7 +718,6 @@ async fn login_profile(app: &mut App, account: Uuid) -> Result<(), CommandError>
 }
 
 async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
-    const CAPTURED: &str = "snapshot captured; jackin usage refresh will update this account while the browser extension is connected";
     let has_tty = app.terminal.is_some() || std::io::stdin().is_terminal();
     let owned = service(app)?;
     let row = owned
@@ -736,21 +762,20 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
     let work = owned.capture_browser_account(account, has_tty.then_some(tx), &cancel);
     tokio::pin!(work);
     let mut notes_open = has_tty;
-    loop {
+    let path = loop {
         tokio::select! {
             biased;
             result = &mut work => {
                 while let Ok(note) = rx.try_recv() {
                     app.io.note(&note);
                 }
-                result.map_err(|error| {
+                break result.map_err(|error| {
                     if matches!(error, LoginError::Cancelled) {
                         cancelled()
                     } else {
                         failure(error)
                     }
                 })?;
-                break;
             }
             note = rx.recv(), if notes_open => {
                 match note {
@@ -759,9 +784,19 @@ async fn capture(app: &mut App, account: Uuid) -> Result<(), CommandError> {
                 }
             }
         }
-    }
+    };
 
-    app.io.line(CAPTURED)
+    app.io.line(match path {
+        RefreshPath::AdminApi => {
+            "snapshot captured; jackin usage refresh will update spend through the Admin API"
+        }
+        RefreshPath::Profile => {
+            "snapshot captured; jackin usage refresh will recapture this account with its isolated browser profile"
+        }
+        RefreshPath::Extension => {
+            "snapshot captured; jackin usage refresh will update this account while the browser extension is connected"
+        }
+    })
 }
 
 async fn refresh(

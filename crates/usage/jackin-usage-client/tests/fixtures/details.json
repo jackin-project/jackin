@@ -3778,7 +3778,7 @@
         "resources": {
           "platformCredits": {
             "available": 20000,
-            "credit_source": "profile + admin API",
+            "credit_source": "profile + admin API estimate",
             "currency": "USD",
             "expires_at": 1798850880,
             "exponent": 2,

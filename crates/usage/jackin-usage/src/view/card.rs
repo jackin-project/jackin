@@ -725,13 +725,14 @@ pub fn note_parts(note: &Note, view: &UsageView) -> (String, Vec<String>) {
             remaining_usd,
             expires_at,
             credit_source,
+            read_at,
         } => subscription_credit_parts(
             *monthly_usd,
             *linked,
             *incomplete,
             *remaining_usd,
             *expires_at,
-            credit_source.as_deref(),
+            (credit_source.as_deref(), *read_at),
             view,
         ),
         Note::RemainingQuota {
@@ -866,7 +867,7 @@ fn subscription_credit_parts(
     incomplete: bool,
     remaining_usd: Option<f64>,
     expires_at: Option<Timestamp>,
-    credit_source: Option<&str>,
+    (credit_source, read_at): (Option<&str>, Option<Timestamp>),
     view: &UsageView,
 ) -> (String, Vec<String>) {
     let mut parts = Vec::new();
@@ -892,6 +893,12 @@ fn subscription_credit_parts(
     }
     if let Some(source) = credit_source {
         parts.push(source.to_owned());
+    }
+    if let Some(at) = read_at {
+        parts.push(format!(
+            "read {}",
+            text::date(at, view.now, view.utc_offset_secs)
+        ));
     }
     if linked {
         parts.push("linked".to_owned());

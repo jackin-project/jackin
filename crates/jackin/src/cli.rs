@@ -537,6 +537,11 @@ pub enum UsageAccountCommand {
         #[arg(help = "Stable usage account ID")]
         id: uuid::Uuid,
     },
+    #[command(about = "Remove the Admin API key from an Anthropic API or OpenAI API account")]
+    ClearAdminKey {
+        #[arg(help = "Stable usage account ID")]
+        id: uuid::Uuid,
+    },
     #[command(about = "Sign in again and keep the account settings")]
     Reconnect {
         #[arg(help = "Stable usage account ID")]

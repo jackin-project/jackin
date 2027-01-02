@@ -785,7 +785,7 @@ fn notes(
     let mut notes = balances(&projected, hidden);
     if let Some(credit) = credit.filter(|_| !hidden.contains("subscriptionApiCredits")) {
         let use_platform = credit.source.is_none().then_some(linked_platform).flatten();
-        let (linked, incomplete, remaining_usd, expires_at, credit_source) =
+        let (linked, incomplete, remaining_usd, expires_at, credit_source, read_at) =
             if let Some(platform) = use_platform {
                 (
                     true,
@@ -793,6 +793,7 @@ fn notes(
                     Some(platform.remaining_usd),
                     platform.expires_at.map(Timestamp),
                     platform.credit_source.clone(),
+                    platform.fetched_at.map(Timestamp),
                 )
             } else {
                 (
@@ -800,6 +801,7 @@ fn notes(
                     credit.guidance.is_some(),
                     credit.remaining_usd,
                     credit.expires_at.map(Timestamp),
+                    None,
                     None,
                 )
             };
@@ -810,6 +812,7 @@ fn notes(
             remaining_usd,
             expires_at,
             credit_source,
+            read_at,
         });
     }
     notes.extend(offers(body, hidden));

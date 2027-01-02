@@ -73,16 +73,9 @@ struct CaptureOffer {
 }
 
 fn currency_exponent(currency: &str) -> Option<u32> {
-    let code = currency.trim().to_ascii_uppercase();
-    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return None;
-    }
-    Some(match code.as_str() {
-        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "UGX" | "BIF" | "DJF" | "GNF" | "KMF" | "PYG"
-        | "RWF" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
-        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
-        _ => 2,
-    })
+    let code = currency.trim();
+    (code.len() == 3 && code.bytes().all(|b| b.is_ascii_alphabetic()))
+        .then(|| u32::from(credits::currency_exponent(code)))
 }
 
 pub const MAX_FUTURE_SKEW_SECS: i64 = 300;

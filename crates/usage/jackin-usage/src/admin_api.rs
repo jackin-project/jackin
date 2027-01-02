@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alexey Zhokhov
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jackin_core::{Secret, Timestamp};
 use jackin_usage_provider_core::{Auth, Http, ProviderError};
@@ -36,28 +36,52 @@ pub fn validate_admin_key(
     Ok(Secret::new(trimmed.to_owned()))
 }
 
-fn currency_scale(currency: &str) -> f64 {
-    let exp = match currency.trim().to_ascii_uppercase().as_str() {
-        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "UGX" | "BIF" | "DJF" | "GNF" | "KMF" | "PYG"
-        | "RWF" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
-        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
-        _ => 2,
-    };
-    10_f64.powi(exp)
+const DAY_SECS: i64 = 86_400;
+pub(crate) const ADMIN_CREDIT_SOURCE: &str = "profile + admin API estimate";
+
+pub(crate) struct DailySpend {
+    starting_at: i64,
+    minor: f64,
 }
 
-fn parse_anthropic_page(
-    body: &Value,
-    expected_currency: &str,
-) -> Result<(f64, Option<String>), ProviderError> {
+type SpendPage = (Vec<DailySpend>, Option<String>);
+
+fn next_page(body: &Value) -> Result<Option<String>, ProviderError> {
+    if body["has_more"].as_bool() != Some(true) {
+        return Ok(None);
+    }
+    body["next_page"]
+        .as_str()
+        .map(str::trim)
+        .filter(|page| !page.is_empty())
+        .map(|page| Some(page.to_owned()))
+        .ok_or(ProviderError::Decode(
+            "cost report has more pages but no cursor",
+        ))
+}
+
+fn parse_anthropic_page(body: &Value, expected_currency: &str) -> Result<SpendPage, ProviderError> {
     let buckets = body["data"].as_array().ok_or(ProviderError::Decode(
         "Anthropic cost report has no data array",
     ))?;
-    let mut sum = 0.0_f64;
+    let mut days = Vec::new();
     for bucket in buckets {
-        let Some(results) = bucket["results"].as_array() else {
+        let results = bucket["results"].as_array().ok_or(ProviderError::Decode(
+            "Anthropic cost report bucket has no results",
+        ))?;
+        if results.is_empty() {
             continue;
-        };
+        }
+        let starting_at = bucket["starting_at"]
+            .as_str()
+            .and_then(|at| {
+                time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()
+            })
+            .ok_or(ProviderError::Decode(
+                "Anthropic cost report bucket has no valid start",
+            ))?
+            .unix_timestamp();
+        let mut sum = 0.0_f64;
         for item in results {
             if let Some(code) = item["currency"].as_str()
                 && !code.eq_ignore_ascii_case(expected_currency)
@@ -80,32 +104,31 @@ fn parse_anthropic_page(
             ))?;
             sum = credits::checked_add_finite(sum, cents).ok_or(ProviderError::OUT_OF_RANGE)?;
         }
+        days.push(DailySpend {
+            starting_at,
+            minor: sum,
+        });
     }
-    let next = if body["has_more"].as_bool() == Some(true) {
-        body["next_page"]
-            .as_str()
-            .map(str::trim)
-            .filter(|page| !page.is_empty())
-            .map(str::to_owned)
-    } else {
-        None
-    };
-    Ok((sum, next))
+    Ok((days, next_page(body)?))
 }
 
-fn parse_openai_page(
-    body: &Value,
-    expected_currency: &str,
-) -> Result<(f64, Option<String>), ProviderError> {
+fn parse_openai_page(body: &Value, expected_currency: &str) -> Result<SpendPage, ProviderError> {
     let buckets = body["data"].as_array().ok_or(ProviderError::Decode(
         "OpenAI costs response has no data array",
     ))?;
-    let scale = currency_scale(expected_currency);
-    let mut sum = 0.0_f64;
+    let scale = credits::minor_scale(expected_currency);
+    let mut days = Vec::new();
     for bucket in buckets {
-        let Some(results) = bucket["results"].as_array() else {
+        let results = bucket["results"]
+            .as_array()
+            .ok_or(ProviderError::Decode("OpenAI costs bucket has no results"))?;
+        if results.is_empty() {
             continue;
-        };
+        }
+        let starting_at = bucket["start_time"].as_i64().ok_or(ProviderError::Decode(
+            "OpenAI costs bucket has no valid start",
+        ))?;
+        let mut sum = 0.0_f64;
         for item in results {
             let amount = &item["amount"];
             if let Some(code) = amount["currency"].as_str()
@@ -130,31 +153,28 @@ fn parse_openai_page(
             }
             sum = credits::checked_add_finite(sum, minor).ok_or(ProviderError::OUT_OF_RANGE)?;
         }
+        days.push(DailySpend {
+            starting_at,
+            minor: sum,
+        });
     }
-    let next = if body["has_more"].as_bool() == Some(true) {
-        body["next_page"]
-            .as_str()
-            .map(str::trim)
-            .filter(|page| !page.is_empty())
-            .map(str::to_owned)
-    } else {
-        None
-    };
-    Ok((sum, next))
+    Ok((days, next_page(body)?))
 }
 
-pub(crate) async fn fetch_spend_minor(
+pub(crate) async fn fetch_daily_spend(
     provider: UsageProvider,
     http: &Http,
     key: &Secret,
     currency: &str,
-    starting_at: i64,
-    ending_at: i64,
-) -> Result<f64, ProviderError> {
+    captured_at: i64,
+    now: i64,
+) -> Result<Vec<DailySpend>, ProviderError> {
+    let starting_at = captured_at - captured_at.rem_euclid(DAY_SECS);
+    let ending_at = now - now.rem_euclid(DAY_SECS) + DAY_SECS;
     if ending_at <= starting_at {
-        return Ok(0.0);
+        return Ok(Vec::new());
     }
-    let mut total_minor = 0.0_f64;
+    let mut days = Vec::new();
     let mut page: Option<String> = None;
     let mut seen_pages = BTreeSet::new();
     for _ in 0..MAX_PAGES {
@@ -164,6 +184,7 @@ pub(crate) async fn fetch_spend_minor(
                 query.append_pair("starting_at", &Timestamp(starting_at).rfc3339());
                 query.append_pair("ending_at", &Timestamp(ending_at).rfc3339());
                 query.append_pair("bucket_width", "1d");
+                query.append_pair("limit", "31");
                 if let Some(cursor) = page.as_deref() {
                     query.append_pair("page", cursor);
                 }
@@ -181,6 +202,7 @@ pub(crate) async fn fetch_spend_minor(
                 query.append_pair("start_time", &starting_at.to_string());
                 query.append_pair("end_time", &ending_at.to_string());
                 query.append_pair("bucket_width", "1d");
+                query.append_pair("limit", "31");
                 if let Some(cursor) = page.as_deref() {
                     query.append_pair("page", cursor);
                 }
@@ -197,7 +219,7 @@ pub(crate) async fn fetch_spend_minor(
             }
         };
         let body = http.get(&url, auth, headers).await?;
-        let (page_minor, next_page) = match provider {
+        let (page_days, cursor) = match provider {
             UsageProvider::AnthropicPlatform => parse_anthropic_page(&body, currency)?,
             UsageProvider::OpenAiPlatform => parse_openai_page(&body, currency)?,
             _ => {
@@ -206,10 +228,10 @@ pub(crate) async fn fetch_spend_minor(
                 ));
             }
         };
-        total_minor = credits::checked_add_finite(total_minor, page_minor)
-            .ok_or(ProviderError::OUT_OF_RANGE)?;
-        let Some(cursor) = next_page else {
-            return Ok(total_minor);
+        days.extend(page_days);
+        let Some(cursor) = cursor else {
+            days.sort_by_key(|day: &DailySpend| day.starting_at);
+            return Ok(days);
         };
         if !seen_pages.insert(cursor.clone()) {
             return Err(ProviderError::Decode(
@@ -223,74 +245,79 @@ pub(crate) async fn fetch_spend_minor(
     ))
 }
 
-pub(crate) fn apply_spend_delta(snapshot: &Value, spend_minor: f64, now: i64) -> Option<Value> {
-    if !spend_minor.is_finite() || spend_minor < 0.0 {
-        return None;
-    }
+pub(crate) fn apply_spend_delta(snapshot: &Value, days: &[DailySpend], now: i64) -> Option<Value> {
     let mut updated = snapshot.clone();
     let resource = updated.pointer_mut("/resources/platformCredits")?;
     let baseline = resource["baseline_available_minor"]
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 0.0)?;
-    let remaining_total = (baseline - spend_minor).max(0.0);
-    resource["available"] = json!(remaining_total);
-    if let Some(baseline_parts) = resource
-        .get("baseline_credit_parts")
-        .and_then(Value::as_array)
-        .cloned()
-    {
-        let mut active: Vec<(i64, f64)> = baseline_parts
-            .iter()
-            .filter_map(|part| {
-                let at = part["expires_at"].as_i64()?;
-                let avail = part["available"]
-                    .as_f64()
-                    .filter(|value| value.is_finite() && *value > 0.0)?;
-                (at > now).then_some((at, avail))
-            })
-            .collect();
-        active.sort_by_key(|(at, _)| *at);
-        let mut to_drain = spend_minor;
-        let mut remaining_parts = Vec::new();
-        for (at, avail) in active {
-            if remaining_total <= 0.0 {
-                break;
+    let mut parts: Vec<(i64, f64)> = resource["baseline_credit_parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| {
+            let at = part["expires_at"].as_i64()?;
+            let avail = part["available"]
+                .as_f64()
+                .filter(|value| value.is_finite() && *value > 0.0)?;
+            Some((at, avail))
+        })
+        .collect();
+    parts.sort_by_key(|(at, _)| *at);
+    let mut spend = 0.0_f64;
+    for day in days {
+        spend = credits::checked_add_finite(spend, day.minor)?;
+        let mut to_drain = day.minor;
+        for (at, left) in &mut parts {
+            if *at > day.starting_at {
+                let drained = left.min(to_drain);
+                *left -= drained;
+                to_drain -= drained;
             }
-            if to_drain >= avail {
-                to_drain -= avail;
-            } else {
-                let left = avail - to_drain;
-                to_drain = 0.0;
-                if left > 0.0 {
-                    remaining_parts.push(json!({"expires_at": at, "available": left}));
-                }
-            }
-        }
-        let next_expiry = remaining_parts
-            .first()
-            .and_then(|part| part["expires_at"].as_i64());
-        resource["credit_parts"] = Value::Array(remaining_parts);
-        resource["expires_at"] = match next_expiry {
-            Some(at) => json!(at),
-            None => Value::Null,
-        };
-        if let Some(obj) = resource.as_object_mut() {
-            match next_expiry {
-                Some(at) => {
-                    obj.insert("next_expires_at".to_owned(), json!(at));
-                }
-                None => {
-                    obj.remove("next_expires_at");
-                }
-            }
-        }
-    } else if remaining_total <= 0.0 {
-        resource["expires_at"] = Value::Null;
-        if let Some(obj) = resource.as_object_mut() {
-            obj.remove("next_expires_at");
         }
     }
-    resource["credit_source"] = json!("profile + admin API");
+    let (expired, active): (Vec<_>, Vec<_>) = parts
+        .into_iter()
+        .filter(|(_, left)| *left > 0.0)
+        .partition(|(at, _)| *at <= now);
+    let unused_expired: f64 = expired.iter().map(|(_, left)| left).sum();
+    let remaining_total = (baseline - spend - unused_expired).max(0.0);
+    resource["available"] = json!(remaining_total);
+    let listed = |parts: &[(i64, f64)]| -> Value {
+        parts
+            .iter()
+            .map(|(at, left)| json!({"expires_at": at, "available": left}))
+            .collect()
+    };
+    if !expired.is_empty() {
+        let mut history: BTreeMap<i64, f64> = resource["expired_parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| Some((part["expires_at"].as_i64()?, part["available"].as_f64()?)))
+            .collect();
+        history.extend(expired);
+        resource["expired_parts"] = listed(&history.into_iter().collect::<Vec<_>>());
+    }
+    if resource["baseline_credit_parts"].is_array() {
+        let active = if remaining_total > 0.0 {
+            active
+        } else {
+            Vec::new()
+        };
+        let next_expiry = active.first().map(|(at, _)| *at);
+        resource["credit_parts"] = listed(&active);
+        resource["expires_at"] = json!(next_expiry);
+        let fields = resource.as_object_mut()?;
+        match next_expiry {
+            Some(at) => fields.insert("next_expires_at".to_owned(), json!(at)),
+            None => fields.remove("next_expires_at"),
+        };
+    } else if remaining_total <= 0.0 {
+        resource["expires_at"] = Value::Null;
+        resource.as_object_mut()?.remove("next_expires_at");
+    }
+    resource["credit_source"] = json!(ADMIN_CREDIT_SOURCE);
     resource["admin_synced_at"] = json!(now);
     Some(updated)
 }

@@ -11,7 +11,8 @@ use std::sync::{
 
 use jackin_core::{Clock, CriticalWrite, Secret, SecretBytes, Timestamp};
 use jackin_testkit::{
-    FakeClock, MemoryVault, ProcessReply, ScriptedProcessRunner, ScriptedProgram,
+    FakeClock, MemoryVault, ProcessReply, ScriptedProcessRunner, ScriptedProgram, SeenCall,
+    SeenStdin,
 };
 use jackin_usage::accounts::{
     AccountRegistry, CandidateIdentity, ConnectionError, FailureKind, UsageProvider,
@@ -20,8 +21,8 @@ use jackin_usage::browser_capture::extract::{
     CapturedResponse, ExtractOutcome, PageSnapshot, extract_anthropic_platform,
 };
 use jackin_usage::export::{apply_anthropic_credit_links, export_account};
-use jackin_usage::onboarding::{LoginError, OwnedLogin, RefreshTrigger};
-use jackin_usage::profile_capture::{ensure_private_profile_dir, profile_dir};
+use jackin_usage::onboarding::{LoginError, OwnedLogin, RefreshPath, RefreshTrigger};
+use jackin_usage::profile_capture::{ensure_private_profile_dir, profile_dir, profile_ready};
 use jackin_usage::view::{self, Note, ViewFilter};
 use jackin_usage::{AcquisitionMode, LastOutcome, ProviderEndpoints, SkipReason};
 use serde_json::{Value, json};
@@ -61,16 +62,145 @@ fn stored_snapshot(path: &Path, id: Uuid) -> Result<Value> {
         .ok_or_else(|| "missing stored snapshot".into())
 }
 
-fn batch_stdout(url: &str, text: &str, requests: Value) -> Vec<u8> {
-    serde_json::to_vec(&json!([
-        {"index": 0, "success": true, "result": {"url": url}},
-        {"index": 1, "success": true, "result": {}},
-        {"index": 2, "success": true, "result": {"url": url}},
-        {"index": 3, "success": true, "result": {"text": text}},
-        {"index": 4, "success": true, "result": {"requests": requests}},
-        {"index": 5, "success": true, "result": {}}
-    ]))
-    .unwrap_or_default()
+#[derive(Clone)]
+struct FakePage {
+    url: String,
+    text: String,
+    requests: Vec<Value>,
+    profile_ignored: bool,
+}
+
+impl FakePage {
+    fn new(url: &str, text: &str) -> Self {
+        Self {
+            url: url.to_owned(),
+            text: text.to_owned(),
+            requests: Vec::new(),
+            profile_ignored: false,
+        }
+    }
+
+    fn step(&self, command: &[Value]) -> std::result::Result<Value, &'static str> {
+        let word = |index: usize| command.get(index).and_then(Value::as_str);
+        Ok(match (word(0), word(1)) {
+            (Some("open"), _) if self.profile_ignored => json!({"lifecycle": {"settings": {
+                "changes": [{"option": "profile", "effect": "ignored"}]
+            }}}),
+            (Some("get"), Some("url")) => json!({"url": self.url}),
+            (Some("get"), Some("text")) => json!({"text": self.text}),
+            (Some("network"), Some("requests")) => {
+                let listed: Vec<Value> = self
+                    .requests
+                    .iter()
+                    .cloned()
+                    .map(|mut request| {
+                        if let Some(fields) = request.as_object_mut() {
+                            fields.remove("responseBody");
+                            fields.remove("postData");
+                        }
+                        request
+                    })
+                    .collect();
+                json!({"requests": listed})
+            }
+            (Some("network"), Some("request")) => self
+                .requests
+                .iter()
+                .find(|request| request["requestId"].as_str() == word(2))
+                .cloned()
+                .ok_or("Request not found")?,
+            _ => json!({}),
+        })
+    }
+}
+
+const ANTHROPIC_BILLING: &str = "https://platform.claude.com/settings/billing";
+
+fn org_request(org: &str, status: u16) -> Value {
+    json!({
+        "requestId": format!("org-{status}-{org}"), "method": "GET", "status": status,
+        "url": format!("https://platform.claude.com/api/organizations/{org}/members?limit=1")
+    })
+}
+
+fn org_response(org: &str, status: u16) -> CapturedResponse {
+    CapturedResponse {
+        url: format!("https://platform.claude.com/api/organizations/{org}/members"),
+        status,
+        request_method: "GET".to_owned(),
+        request_org_header: None,
+        request_billing_account_id: None,
+        body: String::new(),
+    }
+}
+
+fn anthropic_page(text: &str) -> FakePage {
+    let mut page = FakePage::new(ANTHROPIC_BILLING, text);
+    page.requests = vec![org_request(ORG_UUID, 200)];
+    page
+}
+
+fn install_browser(runner: &ScriptedProcessRunner, page: FakePage) {
+    runner.expect_fn(ScriptedProgram::AgentBrowser, &["--config"], move |call| {
+        let SeenStdin::Bytes(stdin) = &call.stdin else {
+            return ProcessReply::exited(0, b"", b"");
+        };
+        let commands: Vec<Vec<Value>> = serde_json::from_slice(stdin).unwrap_or_default();
+        let mut code = 0;
+        let rows: Vec<Value> = commands
+            .iter()
+            .enumerate()
+            .map(|(index, command)| match page.step(command) {
+                Ok(result) => json!({"index": index, "success": true, "result": result}),
+                Err(error) => {
+                    code = 1;
+                    json!({"index": index, "success": false, "error": error})
+                }
+            })
+            .collect();
+        ProcessReply::exited(code, &serde_json::to_vec(&rows).unwrap_or_default(), b"")
+    });
+}
+
+fn stdin_text(call: &SeenCall) -> String {
+    match &call.stdin {
+        SeenStdin::Bytes(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        _ => String::new(),
+    }
+}
+
+fn assert_isolated_and_closed(calls: &[SeenCall]) {
+    let session = |call: &SeenCall| {
+        call.args
+            .iter()
+            .position(|arg| arg == "--session")
+            .and_then(|at| call.args.get(at + 1))
+            .cloned()
+    };
+    for call in calls {
+        assert_eq!(call.env_remove_prefixes, ["AGENT_BROWSER_"]);
+        assert!(call.args.iter().any(|arg| arg == "--no-auto-connect"));
+        assert_eq!(session(call), calls.first().and_then(session));
+        if let Some(at) = call.args.iter().position(|arg| arg == "--profile") {
+            let id = session(call)
+                .and_then(|name| name.strip_prefix("jackin-usage-").map(str::to_owned));
+            assert!(
+                id.is_some_and(|id| call
+                    .args
+                    .get(at + 1)
+                    .is_some_and(|dir| dir.ends_with(&format!("/profiles/{id}")))),
+                "{:?}",
+                call.args
+            );
+        }
+    }
+    assert_eq!(
+        calls
+            .last()
+            .and_then(|call| call.args.last())
+            .map(String::as_str),
+        Some("close")
+    );
 }
 
 fn anthropic_snapshot(org: &str, captured_at: i64, available_minor: i64, parts: Value) -> Vec<u8> {
@@ -161,6 +291,25 @@ fn anthropic_platform_canonicalizes_identities_and_rejects_invalid_ones() -> Res
     );
     assert!(matches!(
         db.add_browser_snapshot_account(UsageProvider::AnthropicPlatform, None, "Dup", ORG_UUID,),
+        Err(ConnectionError::Duplicate)
+    ));
+    let prefixed = db.add_browser_snapshot_account(
+        UsageProvider::AnthropicPlatform,
+        None,
+        "Prefixed",
+        &format!("org-{OTHER_ORG_UUID}"),
+    )?;
+    assert_eq!(
+        db.identities()?.get(&prefixed).map(String::as_str),
+        Some(OTHER_ORG_UUID)
+    );
+    assert!(matches!(
+        db.add_browser_snapshot_account(
+            UsageProvider::AnthropicPlatform,
+            None,
+            "Bare",
+            OTHER_ORG_UUID,
+        ),
         Err(ConnectionError::Duplicate)
     ));
     let org_id = db.add_browser_snapshot_account(
@@ -303,6 +452,7 @@ fn anthropic_platform_links_matching_primary_org_without_double_counting_balance
         Note::SubscriptionCredit {
             linked: true,
             remaining_usd: Some(rem),
+            read_at: Some(Timestamp(NOW)),
             ..
         } if (*rem - 200.0).abs() < 1e-6
     )));
@@ -367,6 +517,52 @@ fn anthropic_platform_links_matching_primary_org_without_double_counting_balance
 }
 
 #[test]
+fn extract_anthropic_dom_needs_an_observed_org_and_dated_grants() -> Result<()> {
+    let page = PageSnapshot {
+        url: ANTHROPIC_BILLING.to_owned(),
+        text: Some("Credit balance\n$10.00".to_owned()),
+    };
+    let seen = [org_response(ORG_UUID, 200)];
+    for (responses, mismatched) in [
+        (vec![], false),
+        (vec![org_response(ORG_UUID, 403)], false),
+        (vec![org_response(OTHER_ORG_UUID, 200)], true),
+        (
+            vec![
+                org_response(ORG_UUID, 200),
+                org_response(OTHER_ORG_UUID, 200),
+            ],
+            true,
+        ),
+    ] {
+        let outcome = extract_anthropic_platform(ORG_UUID, &page, &responses, NOW);
+        if mismatched {
+            assert!(matches!(outcome, ExtractOutcome::IdentityMismatch { .. }));
+        } else {
+            assert_eq!(outcome, ExtractOutcome::Pending);
+        }
+    }
+    let undated = PageSnapshot {
+        url: ANTHROPIC_BILLING.to_owned(),
+        text: Some("Credit balance\n$0.00\nPromotional credits\n$50.00".to_owned()),
+    };
+    let empty = PageSnapshot {
+        url: ANTHROPIC_BILLING.to_owned(),
+        text: Some("Credit balance\n$0.00".to_owned()),
+    };
+    for (zero, verified) in [(&undated, false), (&empty, true)] {
+        let ExtractOutcome::Ready(bytes) = extract_anthropic_platform(ORG_UUID, zero, &seen, NOW)
+        else {
+            return Err("expected Ready for a zero balance".into());
+        };
+        let payload: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(payload["balance"]["available_minor"], 0.0);
+        assert_eq!(payload["grants_verified"], verified);
+    }
+    Ok(())
+}
+
+#[test]
 fn extract_anthropic_handles_json_dom_timezone_auth_mismatch_and_parse_errors() -> Result<()> {
     let page = PageSnapshot {
         url: "https://platform.claude.com/settings/billing".to_owned(),
@@ -375,7 +571,9 @@ fn extract_anthropic_handles_json_dom_timezone_auth_mismatch_and_parse_errors() 
                 .to_owned(),
         ),
     };
-    let ExtractOutcome::Ready(bytes) = extract_anthropic_platform(ORG_UUID, &page, &[], NOW) else {
+    let seen = [org_response(ORG_UUID, 200)];
+    let ExtractOutcome::Ready(bytes) = extract_anthropic_platform(ORG_UUID, &page, &seen, NOW)
+    else {
         return Err("expected Ready from DOM text".into());
     };
     let payload: Value = serde_json::from_slice(&bytes)?;
@@ -387,6 +585,18 @@ fn extract_anthropic_handles_json_dom_timezone_auth_mismatch_and_parse_errors() 
         payload["balance"]["credit_parts"].as_array().map(Vec::len),
         Some(1)
     );
+
+    let accented = PageSnapshot {
+        url: "https://platform.claude.com/settings/billing".to_owned(),
+        text: Some("Credit balance\ncaf\u{e9} $10.00".to_owned()),
+    };
+    let ExtractOutcome::Ready(accented_bytes) =
+        extract_anthropic_platform(ORG_UUID, &accented, &seen, NOW)
+    else {
+        return Err("expected Ready from non-ASCII DOM text".into());
+    };
+    let accented_payload: Value = serde_json::from_slice(&accented_bytes)?;
+    assert_eq!(accented_payload["balance"]["available_minor"], 1000.0);
 
     let json_resp = CapturedResponse {
         url: format!("https://platform.claude.com/api/organizations/{ORG_UUID}/prepaid/credits"),
@@ -475,7 +685,7 @@ fn extract_anthropic_handles_json_dom_timezone_auth_mismatch_and_parse_errors() 
         };
         assert!(
             matches!(
-                extract_anthropic_platform(ORG_UUID, &bad_page, &[], NOW),
+                extract_anthropic_platform(ORG_UUID, &bad_page, &seen, NOW),
                 ExtractOutcome::ParseError(_)
             ),
             "{bad_text}"
@@ -514,40 +724,24 @@ async fn profile_capture_enforces_0700_rejects_symlinks_and_preserves_prior_on_f
     let dir = ensure_private_profile_dir(&path, id)?;
     assert_eq!(std::fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
 
-    runner.expect(
-        ScriptedProgram::AgentBrowser,
-        &["--session"],
-        ProcessReply::exited(
-            0,
-            &batch_stdout(
-                "https://platform.claude.com/settings/billing",
-                "Credit balance\n$0.00\n$200.00 promotional credit available\nPromotional credits\n$200.00\nJan 2, 2027 at 7:48 AM GMT+7",
-                json!([]),
-            ),
-            b"",
+    install_browser(
+        &runner,
+        anthropic_page(
+            "Credit balance\n$0.00\n$200.00 promotional credit available\nPromotional credits\n$200.00\nJan 2, 2027 at 7:48 AM GMT+7",
         ),
     );
     let cancel = CancellationToken::new();
     service.capture_browser_account(id, None, &cancel).await?;
-    assert_eq!(runner.seen().len(), 1);
+    assert_eq!(runner.seen().len(), 2);
     let before = stored_snapshot(&path, id)?;
     assert_eq!(
         before["resources"]["platformCredits"]["credit_source"],
         "profile"
     );
 
-    runner.expect(
-        ScriptedProgram::AgentBrowser,
-        &["--session"],
-        ProcessReply::exited(
-            0,
-            &batch_stdout(
-                "https://platform.claude.com/login",
-                "Continue with Google",
-                json!([]),
-            ),
-            b"",
-        ),
+    install_browser(
+        &runner,
+        FakePage::new("https://platform.claude.com/login", "Continue with Google"),
     );
     let Err(auth_err) = service.capture_browser_account(id, None, &cancel).await else {
         return Err("expected auth required error".into());
@@ -563,19 +757,20 @@ async fn profile_capture_enforces_0700_rejects_symlinks_and_preserves_prior_on_f
 
     runner.expect(
         ScriptedProgram::AgentBrowser,
-        &["--session"],
+        &["--config"],
         ProcessReply::exited(1, b"", b"boom"),
     );
     assert!(
         service
             .capture_browser_account(id, None, &cancel)
             .await
+            .map(drop)
             .is_err()
     );
 
     runner.expect(
         ScriptedProgram::AgentBrowser,
-        &["--session"],
+        &["--config"],
         ProcessReply::spawn("agent-browser not found"),
     );
     assert!(matches!(
@@ -585,7 +780,7 @@ async fn profile_capture_enforces_0700_rejects_symlinks_and_preserves_prior_on_f
 
     runner.expect(
         ScriptedProgram::AgentBrowser,
-        &["--session"],
+        &["--config"],
         ProcessReply::timeout(),
     );
     assert!(matches!(
@@ -595,26 +790,28 @@ async fn profile_capture_enforces_0700_rejects_symlinks_and_preserves_prior_on_f
 
     runner.expect(
         ScriptedProgram::AgentBrowser,
-        &["--session"],
+        &["--config"],
         ProcessReply::exited(0, b"{malformed", b""),
     );
     assert!(
         service
             .capture_browser_account(id, None, &cancel)
             .await
+            .map(drop)
             .is_err()
     );
 
     let oversized = vec![b' '; jackin_usage::profile_capture::MAX_CAPTURE_STDOUT_BYTES + 1];
     runner.expect(
         ScriptedProgram::AgentBrowser,
-        &["--session"],
+        &["--config"],
         ProcessReply::exited(0, &oversized, b""),
     );
     assert!(
         service
             .capture_browser_account(id, None, &cancel)
             .await
+            .map(drop)
             .is_err()
     );
 
@@ -636,6 +833,10 @@ async fn profile_capture_enforces_0700_rejects_symlinks_and_preserves_prior_on_f
         Err(ConnectionError::Private)
     ));
     Ok(())
+}
+
+fn today() -> String {
+    Timestamp(NOW - NOW % DAY).rfc3339()
 }
 
 async fn spawn_admin_servers(
@@ -670,7 +871,7 @@ async fn spawn_admin_servers(
                 200,
                 vec![],
                 json!({
-                    "data": [{"results": [{"amount": "1000.00", "currency": "USD"}]}],
+                    "data": [{"starting_at": today(), "results": [{"amount": "1000.00", "currency": "USD"}]}],
                     "has_more": false
                 })
                 .to_string(),
@@ -680,7 +881,7 @@ async fn spawn_admin_servers(
                 200,
                 vec![],
                 json!({
-                    "data": [{"results": [{"amount": "5000.00", "currency": "USD"}]}],
+                    "data": [{"starting_at": today(), "results": [{"amount": "5000.00", "currency": "USD"}]}],
                     "has_more": true,
                     "next_page": "p2"
                 })
@@ -699,7 +900,7 @@ async fn spawn_admin_servers(
                 200,
                 vec![],
                 json!({
-                    "data": [{"results": [{"amount": {"value": 12.5, "currency": "usd"}}]}],
+                    "data": [{"start_time": NOW, "results": [{"amount": {"value": 12.5, "currency": "usd"}}]}],
                     "has_more": false
                 })
                 .to_string(),
@@ -709,7 +910,7 @@ async fn spawn_admin_servers(
                 200,
                 vec![],
                 json!({
-                    "data": [{"results": [{"amount": {"value": 25.0, "currency": "usd"}}]}],
+                    "data": [{"start_time": NOW, "results": [{"amount": {"value": 25.0, "currency": "usd"}}]}],
                     "has_more": true,
                     "next_page": "o2"
                 })
@@ -927,7 +1128,7 @@ async fn admin_api_drains_fifo_idempotently_with_zero_browser_calls_and_keeps_sn
     );
     assert_eq!(
         after_first["resources"]["platformCredits"]["credit_source"],
-        "profile + admin API"
+        "profile + admin API estimate"
     );
     assert_eq!(
         after_first["resources"]["platformCredits"]["baseline_available_minor"],
@@ -967,16 +1168,471 @@ async fn admin_api_drains_fifo_idempotently_with_zero_browser_calls_and_keeps_sn
             &cancel,
         )
         .await;
-    assert_eq!(runner.seen().len(), 1);
+    assert_eq!(runner.seen().len(), 2);
 
     let account = accounts
         .iter()
         .find(|a| a.id == anthropic_id)
         .ok_or("missing anthropic account")?;
+    install_browser(
+        &runner,
+        FakePage::new("https://platform.claude.com/login", "Continue with Google"),
+    );
     assert_admin_errors_and_reset(&service, &path, anthropic_id, account, &mode, t2, &cancel)
         .await?;
 
     server_a.abort();
     server_o.abort();
+    Ok(())
+}
+
+struct Harness {
+    _temp: tempfile::TempDir,
+    path: std::path::PathBuf,
+    runner: Arc<ScriptedProcessRunner>,
+    service: OwnedLogin,
+}
+
+fn harness(endpoints: ProviderEndpoints) -> Result<Harness> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let runner = Arc::new(ScriptedProcessRunner::new());
+    let runner_clone = Arc::clone(&runner);
+    let runner_dyn: Arc<dyn jackin_core::ProcessRunner> = runner_clone;
+    let service = OwnedLogin::new(
+        path.clone(),
+        endpoints,
+        make_clock(NOW),
+        MemoryVault::shared(),
+    )
+    .with_runner(runner_dyn);
+    Ok(Harness {
+        _temp: temp,
+        path,
+        runner,
+        service,
+    })
+}
+
+async fn add_account(
+    service: &OwnedLogin,
+    provider: UsageProvider,
+    identity: &str,
+) -> Result<Uuid> {
+    let identity = identity.to_owned();
+    Ok(service
+        .with_registry(move |mut db| {
+            db.add_browser_snapshot_account(provider, None, "Account", &identity)
+        })
+        .await?)
+}
+
+#[tokio::test]
+async fn google_profile_capture_reads_request_bodies_and_fails_closed_on_ignored_profile()
+-> Result<()> {
+    const BILLING: &str = "012345-ABCDEF-678901";
+    let test = harness(ProviderEndpoints::real())?;
+    let id = add_account(&test.service, UsageProvider::GoogleCloudBilling, BILLING).await?;
+    let mut page = FakePage::new(
+        &format!("https://console.cloud.google.com/billing/{BILLING}"),
+        "Billing",
+    );
+    page.requests = vec![
+        json!({
+            "requestId": "1.1", "method": "GET", "status": 200,
+            "url": "https://console.cloud.google.com/m/telemetry",
+            "responseBody": "{}"
+        }),
+        json!({
+            "requestId": "1.2", "method": "GET", "status": 200,
+            "url": format!("https://cloudbilling.clients6.google.com/v1/billingAccounts/{BILLING}/credits?key=abc"),
+            "responseBody": format!(")]}}'\n{{\"billingAccountIds\":[\"{BILLING}\"],\"remainingAmount\":12.5,\"currencyCode\":\"USD\"}}")
+        }),
+    ];
+    install_browser(&test.runner, page.clone());
+    let cancel = CancellationToken::new();
+    test.service
+        .login_browser_account(id, async { true }, &cancel)
+        .await?;
+    let before_capture = test.runner.seen().len();
+    let path = test
+        .service
+        .capture_browser_account(id, None, &cancel)
+        .await?;
+    assert_eq!(path, RefreshPath::Profile);
+    let snapshot = stored_snapshot(&test.path, id)?;
+    assert_eq!(snapshot["resources"]["cloudCredits"]["available"], 1250.0);
+    let calls = test.runner.seen().split_off(before_capture);
+    assert_isolated_and_closed(&calls);
+    assert!(calls.iter().any(|call| stdin_text(call).contains("1.2")));
+    assert!(!calls.iter().any(|call| stdin_text(call).contains("1.1")));
+
+    page.profile_ignored = true;
+    page.requests[1]["responseBody"] = json!("{}");
+    install_browser(&test.runner, page);
+    let before_ignored = test.runner.seen().len();
+    let Err(error) = test
+        .service
+        .capture_browser_account(id, None, &cancel)
+        .await
+    else {
+        return Err("expected the ignored profile to fail".into());
+    };
+    assert!(
+        error.to_string().contains("ignored the isolated profile"),
+        "{error}"
+    );
+    assert_eq!(stored_snapshot(&test.path, id)?, snapshot);
+    assert_isolated_and_closed(&test.runner.seen().split_off(before_ignored));
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_billing_detail_records_the_failure_and_keeps_the_snapshot() -> Result<()> {
+    let test = harness(ProviderEndpoints::real())?;
+    let id = add_account(&test.service, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    let billing = "https://platform.claude.com/settings/billing";
+    let cancel = CancellationToken::new();
+    install_browser(&test.runner, anthropic_page("Credit balance\n$10.00"));
+    test.service
+        .capture_browser_account(id, None, &cancel)
+        .await?;
+    let before = stored_snapshot(&test.path, id)?;
+    for (status, kind) in [
+        (401, FailureKind::Authentication),
+        (429, FailureKind::RateLimited),
+    ] {
+        let mut page = FakePage::new(billing, "Credit balance\n$99.00");
+        page.requests = vec![json!({
+            "requestId": "2.1", "method": "GET", "status": status,
+            "url": format!("https://platform.claude.com/api/organizations/{ORG_UUID}/prepaid/credits")
+        })];
+        install_browser(&test.runner, page);
+        assert!(
+            test.service
+                .capture_browser_account(id, None, &cancel)
+                .await
+                .map(drop)
+                .is_err()
+        );
+        let db = registry(&test.path)?;
+        assert_eq!(db.failure(id)?.ok_or("missing failure")?.kind, kind);
+        assert_eq!(stored_snapshot(&test.path, id)?, before);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_verified_sign_in_switches_an_account_to_the_profile() -> Result<()> {
+    let test = harness(ProviderEndpoints::real())?;
+    let id = add_account(
+        &test.service,
+        UsageProvider::OpenAiPlatform,
+        "org-openai-test",
+    )
+    .await?;
+    let cancel = CancellationToken::new();
+    install_browser(
+        &test.runner,
+        FakePage::new("https://platform.openai.com/login", "Log in"),
+    );
+    assert!(matches!(
+        test.service
+            .login_browser_account(id, async { true }, &cancel)
+            .await,
+        Err(LoginError::Capture(_))
+    ));
+    assert_isolated_and_closed(&test.runner.seen());
+    assert!(matches!(
+        test.service
+            .login_browser_account(id, async { false }, &cancel)
+            .await,
+        Err(LoginError::Cancelled)
+    ));
+    assert_isolated_and_closed(&test.runner.seen());
+    assert!(!profile_ready(&test.path, id));
+    let calls = test.runner.seen().len();
+    let Err(extension) = test
+        .service
+        .capture_browser_account(id, None, &cancel)
+        .await
+    else {
+        return Err("expected the unconnected extension path".into());
+    };
+    assert!(extension.to_string().contains("extension"), "{extension}");
+    assert_eq!(test.runner.seen().len(), calls);
+
+    install_browser(
+        &test.runner,
+        FakePage::new(
+            "https://platform.openai.com/settings/organization/billing/overview",
+            "Billing",
+        ),
+    );
+    test.service
+        .login_browser_account(id, async { true }, &cancel)
+        .await?;
+    assert!(profile_ready(&test.path, id));
+    assert_isolated_and_closed(&test.runner.seen());
+    Ok(())
+}
+
+#[tokio::test]
+async fn spend_drains_a_grant_only_before_it_lapses_and_unused_credit_leaves_the_balance()
+-> Result<()> {
+    let captured = NOW - 5 * DAY;
+    let day = captured - captured % DAY;
+    let lapses = day + 2 * DAY;
+    let query = format!(
+        "starting_at={}&ending_at={}",
+        Timestamp(day).rfc3339(),
+        Timestamp(NOW - NOW % DAY + DAY).rfc3339()
+    )
+    .replace(':', "%3A");
+    let (base, server) = spawn_http_server(move |path, _| {
+        if !path.contains(&query) || !path.contains("limit=31") {
+            return (500, vec![], String::new());
+        }
+        let bucket = |at: i64, cents: &str| {
+            json!({"starting_at": Timestamp(at).rfc3339(), "results": [{"amount": cents, "currency": "USD"}]})
+        };
+        (
+            200,
+            vec![],
+            json!({"data": [bucket(day, "1000"), bucket(day + 3 * DAY, "2000")], "has_more": false})
+                .to_string(),
+        )
+    })
+    .await?;
+    let test = harness(ProviderEndpoints::real().with_anthropic_billing_base(base))?;
+    let id = add_account(&test.service, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    test.service
+        .with_registry(move |mut db| {
+            db.set_admin_key(
+                &CriticalWrite::begin(),
+                id,
+                &Secret::new("sk-ant-admin-test".to_owned()),
+            )
+        })
+        .await?;
+    test.service
+        .import_browser_snapshot(
+            id,
+            &anthropic_snapshot(
+                ORG_UUID,
+                captured,
+                20000,
+                json!([
+                    {"available": 5000.0, "expires_at": lapses},
+                    {"available": 10000.0, "expires_at": NOW + 20 * DAY}
+                ]),
+            ),
+        )
+        .await?;
+
+    let shown = |now: i64| -> Result<String> {
+        let db = registry(&test.path)?;
+        let view = view::build(&db, &ViewFilter::default(), Timestamp(now), 0)?;
+        Ok(view::balance_rows(&view)
+            .first()
+            .ok_or("missing balance row")?
+            .balance
+            .clone())
+    };
+    assert!(shown(captured)?.contains("200"), "{}", shown(captured)?);
+    assert!(shown(NOW)?.contains("200"), "{}", shown(NOW)?);
+
+    let account = registry(&test.path)?.list()?;
+    let cancel = CancellationToken::new();
+    for _ in 0..2 {
+        let results = test
+            .service
+            .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+            .await;
+        assert!(matches!(results.get(&id), Some(Ok(None))));
+        let snapshot = stored_snapshot(&test.path, id)?;
+        let resource = &snapshot["resources"]["platformCredits"];
+        assert_eq!(resource["available"], 13000.0);
+        assert_eq!(
+            resource["expired_parts"],
+            json!([{"available": 4000.0, "expires_at": lapses}])
+        );
+    }
+    assert!(shown(NOW)?.contains("130"), "{}", shown(NOW)?);
+    let later = NOW + 21 * DAY;
+    assert!(shown(later)?.starts_with("50 USD"), "{}", shown(later)?);
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn removing_an_account_deletes_only_its_private_profile() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("usage/accounts.sqlite3");
+    let mut db = registry(&path)?;
+    let add = |db: &mut AccountRegistry, org: &str| {
+        db.add_browser_snapshot_account(UsageProvider::AnthropicPlatform, None, org, org)
+    };
+    let removed = add(&mut db, "org-removed")?;
+    let kept = add(&mut db, "org-kept")?;
+    let linked = add(&mut db, "org-linked")?;
+    let removed_dir = ensure_private_profile_dir(&path, removed)?;
+    std::fs::write(removed_dir.join("Cookies"), b"cookie")?;
+    let kept_dir = ensure_private_profile_dir(&path, kept)?;
+    let outside = temp.path().join("outside");
+    std::fs::create_dir(&outside)?;
+    std::fs::write(outside.join("keep"), b"keep")?;
+    std::os::unix::fs::symlink(&outside, profile_dir(&path, linked)?)?;
+
+    db.remove(removed)?;
+    assert!(!removed_dir.exists());
+    assert!(kept_dir.exists());
+    assert!(matches!(db.remove(linked), Err(ConnectionError::Private)));
+    assert!(db.list()?.iter().any(|account| account.id == linked));
+    assert!(outside.join("keep").exists());
+    Ok(())
+}
+
+async fn admin_account(test: &Harness, provider: UsageProvider, identity: &str) -> Result<Uuid> {
+    let id = add_account(&test.service, provider, identity).await?;
+    let key = match provider {
+        UsageProvider::OpenAiPlatform => "sk-admin-test",
+        _ => "sk-ant-admin-test",
+    };
+    test.service
+        .with_registry(move |mut db| {
+            db.set_admin_key(&CriticalWrite::begin(), id, &Secret::new(key.to_owned()))
+        })
+        .await?;
+    test.service
+        .import_browser_snapshot(
+            id,
+            &anthropic_snapshot(
+                identity,
+                NOW - 60,
+                20000,
+                json!([{"available": 20000.0, "expires_at": NOW + 20 * DAY}]),
+            ),
+        )
+        .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn an_incomplete_cost_report_fails_and_keeps_the_snapshot() -> Result<()> {
+    let good = json!({"starting_at": today(), "results": [{"amount": "700", "currency": "USD"}]});
+    for (provider, identity, report) in [
+        (
+            UsageProvider::AnthropicPlatform,
+            ORG_UUID,
+            json!({"data": [good], "has_more": true}),
+        ),
+        (
+            UsageProvider::AnthropicPlatform,
+            ORG_UUID,
+            json!({"data": [good, {"starting_at": today()}], "has_more": false}),
+        ),
+        (
+            UsageProvider::OpenAiPlatform,
+            "org-openai-test",
+            json!({"data": [{"start_time": NOW}], "has_more": false}),
+        ),
+    ] {
+        let body = report.to_string();
+        let (base, server) = spawn_http_server(move |_, _| (200, vec![], body.clone())).await?;
+        let endpoints = ProviderEndpoints::real()
+            .with_anthropic_billing_base(base.clone())
+            .with_openai_billing_base(base);
+        let test = harness(endpoints)?;
+        let id = admin_account(&test, provider, identity).await?;
+        let before = stored_snapshot(&test.path, id)?;
+        let account = registry(&test.path)?.list()?;
+        let results = test
+            .service
+            .refresh_browser_accounts(&account, RefreshTrigger::Manual, &CancellationToken::new())
+            .await;
+        assert!(matches!(
+            results.get(&id),
+            Some(Err(LoginError::Provider(_)))
+        ));
+        assert_eq!(stored_snapshot(&test.path, id)?, before);
+        server.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_admin_key_falls_back_to_the_profile_only_on_manual_refresh() -> Result<()> {
+    let status = Arc::new(AtomicUsize::new(401));
+    let served = Arc::clone(&status);
+    let (base, server) = spawn_http_server(move |_, _| {
+        let status = u16::try_from(served.load(Ordering::SeqCst)).unwrap_or(500);
+        (status, vec![], json!({"error": "refused"}).to_string())
+    })
+    .await?;
+    let endpoints = ProviderEndpoints::real()
+        .with_anthropic_billing_base(base.clone())
+        .with_openai_billing_base(base);
+    let test = harness(endpoints)?;
+    let id = admin_account(&test, UsageProvider::AnthropicPlatform, ORG_UUID).await?;
+    install_browser(&test.runner, anthropic_page("Credit balance\n$33.00"));
+    let cancel = CancellationToken::new();
+    let account = registry(&test.path)?.list()?;
+
+    test.service
+        .refresh_browser_accounts(&account, RefreshTrigger::Scheduled, &cancel)
+        .await;
+    assert_eq!(
+        registry(&test.path)?
+            .failure(id)?
+            .ok_or("missing failure")?
+            .kind,
+        FailureKind::Authentication
+    );
+    assert!(test.runner.seen().is_empty());
+
+    status.store(500, Ordering::SeqCst);
+    test.service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(test.runner.seen().is_empty());
+
+    status.store(401, Ordering::SeqCst);
+    let results = test
+        .service
+        .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(matches!(results.get(&id), Some(Ok(None))));
+    let snapshot = stored_snapshot(&test.path, id)?;
+    assert_eq!(
+        snapshot["resources"]["platformCredits"]["available"],
+        3300.0
+    );
+    assert_eq!(
+        snapshot["resources"]["platformCredits"]["credit_source"],
+        "profile"
+    );
+    assert!(registry(&test.path)?.failure(id)?.is_none());
+    assert_eq!(
+        test.service
+            .capture_browser_account(id, None, &cancel)
+            .await?,
+        RefreshPath::AdminApi
+    );
+
+    let openai = admin_account(&test, UsageProvider::OpenAiPlatform, "org-openai-test").await?;
+    let calls = test.runner.seen().len();
+    let only_openai: Vec<_> = registry(&test.path)?
+        .list()?
+        .into_iter()
+        .filter(|row| row.id == openai)
+        .collect();
+    let results = test
+        .service
+        .refresh_browser_accounts(&only_openai, RefreshTrigger::Manual, &cancel)
+        .await;
+    assert!(matches!(results.get(&openai), Some(Err(_))));
+    assert_eq!(test.runner.seen().len(), calls);
+    server.abort();
     Ok(())
 }

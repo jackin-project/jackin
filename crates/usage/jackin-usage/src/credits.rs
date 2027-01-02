@@ -36,6 +36,19 @@ pub(crate) fn sanitized_label(value: &str) -> String {
     truncate_label(&plain).to_owned()
 }
 
+pub(crate) fn currency_exponent(currency: &str) -> u8 {
+    match currency.trim().to_ascii_uppercase().as_str() {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "UGX" | "BIF" | "DJF" | "GNF" | "KMF" | "PYG"
+        | "RWF" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+        _ => 2,
+    }
+}
+
+pub(crate) fn minor_scale(currency: &str) -> f64 {
+    10_f64.powi(i32::from(currency_exponent(currency)))
+}
+
 pub(crate) fn format_minor(minor: i64) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let magnitude = minor.unsigned_abs();
@@ -403,6 +416,19 @@ pub(crate) fn join(
 
 fn split(row: &mut Value, now: i64) {
     let (mut expired, part_overflow) = amounts(&row[PARTS]);
+    if row["credit_source"] == crate::admin_api::ADMIN_CREDIT_SOURCE
+        && let Some(observed) = row["captured_at"].as_i64()
+        && let Some(available) = row["available"].as_f64()
+    {
+        let lapsed: f64 = expired
+            .iter()
+            .filter(|(at, _)| **at > observed && **at <= now)
+            .map(|(_, amount)| amount)
+            .sum();
+        if lapsed > 0.0 {
+            row["available"] = json!((available - lapsed).max(0.0));
+        }
+    }
     let mut open = expired.split_off(&now.saturating_add(1));
     let overflow_open: Dates = part_overflow
         .into_iter()
@@ -665,7 +691,7 @@ pub(crate) fn active_platform_credit(
     }
     let credit_source = resource["credit_source"]
         .as_str()
-        .filter(|source| matches!(*source, "profile" | "profile + admin API"))
+        .filter(|source| matches!(*source, "profile" | crate::admin_api::ADMIN_CREDIT_SOURCE))
         .map(str::to_owned);
     Some(LinkedPlatformCredit {
         remaining_usd,

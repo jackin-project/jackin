@@ -888,6 +888,7 @@ impl OwnedLogin {
     pub async fn login_browser_account(
         &self,
         id: Uuid,
+        signed_in: impl Future<Output = bool> + Send,
         cancel: &CancellationToken,
     ) -> Result<(), LoginError> {
         let (account, identity) = self
@@ -916,6 +917,7 @@ impl OwnedLogin {
             id,
             account.provider,
             identity.as_deref(),
+            signed_in,
             cancel,
         )
         .await
@@ -1089,7 +1091,7 @@ impl OwnedLogin {
         let result = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(LoginError::Cancelled),
-            res = crate::admin_api::fetch_spend_minor(
+            res = crate::admin_api::fetch_daily_spend(
                 account.provider,
                 &http,
                 &key,
@@ -1099,8 +1101,8 @@ impl OwnedLogin {
             ) => res,
         };
         match result {
-            Ok(spend_minor) => {
-                let updated = crate::admin_api::apply_spend_delta(&snapshot, spend_minor, now)
+            Ok(days) => {
+                let updated = crate::admin_api::apply_spend_delta(&snapshot, &days, now)
                     .ok_or_else(|| {
                         LoginError::Capture(
                             "could not apply Admin API spend delta to browser baseline".to_owned(),
@@ -1130,7 +1132,7 @@ impl OwnedLogin {
         id: Uuid,
         progress: Option<mpsc::Sender<String>>,
         cancel: &CancellationToken,
-    ) -> Result<(), LoginError> {
+    ) -> Result<RefreshPath, LoginError> {
         let account = self
             .with_registry(move |db| {
                 db.list()?
@@ -1140,7 +1142,7 @@ impl OwnedLogin {
             })
             .await?;
         if account.provider == UsageProvider::AnthropicPlatform
-            || crate::profile_capture::profile_exists(self.database(), id)
+            || crate::profile_capture::profile_ready(self.database(), id)
         {
             if let Some(progress) = progress {
                 let _sent = progress
@@ -1148,7 +1150,14 @@ impl OwnedLogin {
                     .await;
             }
             let _skipped = self.capture_via_profile_account(&account, cancel).await?;
-            return Ok(());
+            let has_admin_key = self
+                .with_registry(move |db| Ok(db.admin_key_account_ids()?.contains(&id)))
+                .await?;
+            return Ok(if has_admin_key {
+                RefreshPath::AdminApi
+            } else {
+                RefreshPath::Profile
+            });
         }
         if let Some(progress) = progress {
             let _sent = progress
@@ -1166,7 +1175,7 @@ impl OwnedLogin {
             return Err(LoginError::Cancelled);
         }
         match outcomes.remove(&id).ok_or(ConnectionError::Changed)?? {
-            None => Ok(()),
+            None => Ok(RefreshPath::Extension),
             Some(SkipReason::BrowserNotConnected) => Err(LoginError::Capture(
                 "browser extension bridge is not connected; run jackin usage browser-bridge install --extension-id <id> and open a Chromium browser with the extension installed".to_owned(),
             )),
@@ -1257,7 +1266,7 @@ impl OwnedLogin {
             } else if !manual {
                 outcomes.insert(account.id, Ok(Some(SkipReason::BrowserOnDemandOnly)));
             } else if account.provider == UsageProvider::AnthropicPlatform
-                || crate::profile_capture::profile_exists(self.database(), account.id)
+                || crate::profile_capture::profile_ready(self.database(), account.id)
             {
                 profile_accounts.push(account);
             } else {
@@ -1265,9 +1274,23 @@ impl OwnedLogin {
             }
         }
         for account in admin_accounts {
-            let outcome = self
+            let mut outcome = self
                 .refresh_admin_api_account(&account, trigger, cancel)
                 .await;
+            let refused = matches!(
+                &outcome,
+                Err(error) if matches!(
+                    error.failure_class(),
+                    Some((FailureKind::Authentication, _))
+                )
+            );
+            if manual
+                && refused
+                && (account.provider == UsageProvider::AnthropicPlatform
+                    || crate::profile_capture::profile_ready(self.database(), account.id))
+            {
+                outcome = self.capture_via_profile_account(&account, cancel).await;
+            }
             outcomes.insert(account.id, outcome);
         }
         for account in profile_accounts {
@@ -1899,6 +1922,13 @@ fn persist_discovered_identity(
         db.update_missing_oauth_identity(id, identity)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshPath {
+    AdminApi,
+    Profile,
+    Extension,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

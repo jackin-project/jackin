@@ -74,14 +74,6 @@ impl ProviderEndpoints {
         }
     }
 
-    pub fn billing_http(&self, provider: UsageProvider) -> Result<Http, ProviderError> {
-        let http = Http::new(self.timeout);
-        match self.billing_base(provider) {
-            Some(base) => http.with_base(base),
-            None => Ok(http),
-        }
-    }
-
     pub(crate) fn base(&self, provider: Provider) -> Option<&str> {
         self.bases.get(&provider).map(String::as_str)
     }
