@@ -25,6 +25,7 @@ use jackin_usage::onboarding::{LoginError, OwnedLogin, RefreshPath, RefreshTrigg
 use jackin_usage::profile_capture::{ensure_private_profile_dir, profile_dir, profile_ready};
 use jackin_usage::view::{self, Note, ViewFilter};
 use jackin_usage::{AcquisitionMode, LastOutcome, ProviderEndpoints, SkipReason};
+use jackin_usage_provider_core::ProviderError;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -1724,18 +1725,21 @@ async fn an_incomplete_cost_report_fails_and_keeps_the_snapshot() -> Result<()> 
 async fn a_refused_admin_key_falls_back_to_the_profile_only_on_manual_refresh() -> Result<()> {
     let status = Arc::new(AtomicUsize::new(200));
     let served = Arc::clone(&status);
-    let (base, server) = spawn_http_server(move |_, _| {
+    let (base, server) = spawn_http_server(move |path, _| {
         let status = u16::try_from(served.load(Ordering::SeqCst)).unwrap_or(500);
         if status == 200 {
-            return (
-                status,
-                vec![],
+            let body = if path.contains("cost_report") {
                 json!({
                     "data": [{"starting_at": today(), "results": [{"amount": "0.00", "currency": "USD"}]}],
                     "has_more": false
                 })
-                .to_string(),
-            );
+            } else {
+                json!({
+                    "data": [{"start_time": NOW, "results": [{"amount": {"value": 0.0, "currency": "usd"}}]}],
+                    "has_more": false
+                })
+            };
+            return (status, vec![], body.to_string());
         }
         (status, vec![], json!({"error": "refused"}).to_string())
     })
@@ -1791,7 +1795,14 @@ async fn a_refused_admin_key_falls_back_to_the_profile_only_on_manual_refresh() 
         RefreshPath::AdminApi
     );
 
+    status.store(200, Ordering::SeqCst);
     let openai = admin_account(&test, UsageProvider::OpenAiPlatform, "org-openai-test").await?;
+    let openai_snapshot = stored_snapshot(&test.path, openai)?;
+    assert_eq!(
+        openai_snapshot["resources"]["platformCredits"]["baseline_spend_minor"],
+        0.0
+    );
+    status.store(401, Ordering::SeqCst);
     let calls = test.runner.seen().len();
     let only_openai: Vec<_> = registry(&test.path)?
         .list()?
@@ -1802,7 +1813,18 @@ async fn a_refused_admin_key_falls_back_to_the_profile_only_on_manual_refresh() 
         .service
         .refresh_browser_accounts(&only_openai, RefreshTrigger::Manual, &cancel)
         .await;
-    assert!(matches!(results.get(&openai), Some(Err(_))));
+    assert!(matches!(
+        results.get(&openai),
+        Some(Err(LoginError::Provider(ProviderError::Unauthorized)))
+    ));
+    assert_eq!(
+        registry(&test.path)?
+            .failure(openai)?
+            .ok_or("missing failure")?
+            .kind,
+        FailureKind::Authentication
+    );
+    assert_eq!(stored_snapshot(&test.path, openai)?, openai_snapshot);
     assert_eq!(test.runner.seen().len(), calls);
     server.abort();
     Ok(())
@@ -2375,7 +2397,15 @@ async fn admin_refresh_without_a_capture_time_spend_baseline_stays_refused_on_la
         .service
         .refresh_browser_accounts(&account, RefreshTrigger::Manual, &cancel)
         .await;
-    assert!(matches!(manual.get(&id), Some(Err(LoginError::Capture(_)))));
+    match manual.get(&id) {
+        Some(Err(LoginError::Capture(message))) => assert_eq!(
+            *message,
+            format!(
+                "capture a fresh browser baseline now that the Admin API key is attached; run jackin usage capture {id}"
+            )
+        ),
+        other => return Err(format!("expected a fresh-capture error, got {other:?}").into()),
+    }
     assert_eq!(stored_snapshot(&test.path, id)?, captured);
     let scheduled = test
         .service
